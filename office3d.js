@@ -181,8 +181,9 @@ function buildPerson(id){
    sc.position.y=.65;sc.rotation.x=Math.PI/2.25;sc.castShadow=true;hips.add(sc);
    const tail=box(.09,.3,.03,L.scarf,.13,.42,.17);tail.rotation.z=.1;hips.add(tail)}
  /* head: smooth oval face, aligned features, nose clear of mouth */
- const head=new THREE.Group();head.position.y=.80;head.scale.setScalar(L.female?.552:.528);hips.add(cyl(.055,.07,.18,L.skin,0,.70,0));hips.add(head); // heads 40% smaller than previous .92/.88
- head.add(cyl(.06,.075,.17,L.skin,0,-.19,0));
+ const head=new THREE.Group();head.position.y=.845;head.scale.setScalar(L.female?.607:.581);hips.add(head); // heads +10% from .552/.528
+ hips.add(cyl(.042,.052,.17,L.skin,0,.735,0)); // short visible neck between shoulders and head
+ head.add(cyl(.05,.062,.14,L.skin,0,-.20,0));
  head.add(sph(.225,L.skin,0,0,0,L.female?.84:.92,1.16,.98));               // cranium/face, one smooth mass
  head.add(sph(.145,L.skin,0,-.145,.01,.78,.9,.8));          // jaw
  head.add(sph(.055,L.skin,0,-.23,.06,.85,.55,.7));             // chin
@@ -345,13 +346,13 @@ function deskUnit(c){
  g.traverse(o=>o.userData.colleagueId=c.id);
  return g}
 function eveningLights(scene,present){
- scene.add(new THREE.AmbientLight(0xffe2bc,present?.42:.4));
- const key=new THREE.DirectionalLight(0xffe4ba,present?.5:.52);
+ scene.add(new THREE.AmbientLight(0xffe2bc,present?.42:.29));
+ const key=new THREE.DirectionalLight(0xffe4ba,present?.5:.39);
  key.position.set(4,8,7);key.castShadow=true;
  key.shadow.mapSize.set(1024,1024);scene.add(key);
- const warm=new THREE.PointLight(0xffc98a,present?.4:.42,22);
+ const warm=new THREE.PointLight(0xffc98a,present?.4:.31,22);
  warm.position.set(0,3.8,1.5);scene.add(warm);
- const teal=new THREE.PointLight(0x7fd8c8,.14,16);
+ const teal=new THREE.PointLight(0x7fd8c8,present?.14:.09,16);
  teal.position.set(0,3.2,-3);scene.add(teal);
  if(present){const face=new THREE.PointLight(0xffe8cc,.3,9);
   face.position.set(0,2.1,2.6);scene.add(face)}}
@@ -388,9 +389,39 @@ function room(scene){
    scene.add(sph(.42,0x1e9a6a,x,1.0,-5.8));scene.add(sph(.3,0x17b978,x+.28,.78,-5.65))});
  [-5.35,5.35].forEach(x=>{scene.add(box(.75,1.15,1.9,0x5a5f65,x,.6,.7,.7));
    for(let i=0;i<3;i++)scene.add(box(.06,.05,.55,0x33373d,x-Math.sign(x)*.4,.36+i*.36,.2))});
- const sofa=new THREE.Group();sofa.position.set(-5.35,0,6.9);sofa.rotation.y=.25;
- sofa.add(box(1.9,.42,.8,0x3d4c30,0,.36,0,.85));sofa.add(box(1.9,.65,.22,0x3d4c30,0,.8,-.32,.85));
- scene.add(sofa);
+ /* front rest area: rug, long sofa facing the office, armchairs, side tables, lamp */
+ const lounge=new THREE.Group();lounge.position.z=-.58;lounge.scale.setScalar(.94);scene.add(lounge);
+ lounge.add(box(5.6,.03,2.15,0x1f3d36,0,.015,8.45,.95));
+ lounge.add(box(5.75,.018,2.3,0x8f6f38,0,.006,8.45,.8));
+ const sofa=new THREE.Group();sofa.position.set(0,0,8.75);sofa.rotation.y=Math.PI;lounge.add(sofa); // facing camera so resting colleagues are visible
+ sofa.add(box(3.5,.4,.88,0x3d4c30,0,.38,0,.9));
+ sofa.add(box(3.5,.72,.24,0x35452a,0,.84,.36,.9));
+ [-1.82,1.82].forEach(x=>sofa.add(box(.28,.62,.92,0x35452a,x,.58,0,.9)));
+ [-1.12,0,1.12].forEach((x,i)=>{sofa.add(box(1.02,.16,.72,i===1?0x4a5a38:0x435434,x,.62,-.04,.92));
+   const cush=box(.52,.52,.14,[0xb46a45,0x2b6a62,0xc9a15e][i],x,.88,.22,.92);cush.rotation.x=-.16;sofa.add(cush)});
+ [-1.55,1.55].forEach(x=>[-.32,.32].forEach(z=>sofa.add(cyl(.035,.035,.2,0x2a1c10,x,.1,z))));
+ const plaque=new THREE.Mesh(new THREE.PlaneGeometry(1.35,.34),
+   new THREE.MeshBasicMaterial({map:canvasTex(512,128,g=>{g.fillStyle="#1c1c1e";g.fillRect(0,0,512,128);
+     g.strokeStyle="#2dd4bf";g.lineWidth=6;g.strokeRect(8,8,496,112);
+     g.fillStyle="#eaffd8";g.font="bold 64px sans-serif";g.textAlign="center";g.fillText("休息區",256,88)}),transparent:true}));
+ plaque.position.set(0,.42,9.22);lounge.add(plaque);
+ [-2.75,2.75].forEach(x=>{const chair=new THREE.Group();chair.position.set(x,0,8.35);
+   chair.rotation.y=Math.PI+(x<0?-.5:.5);lounge.add(chair);
+   chair.add(box(.95,.38,.82,0x5a4632,0,.37,0,.9));
+   chair.add(box(.95,.68,.22,0x4e3c2a,0,.8,.34,.9));
+   [-.55,.55].forEach(ax=>chair.add(box(.2,.55,.85,0x4e3c2a,ax,.55,0,.9)));
+   chair.add(box(.62,.14,.62,0x6a543c,0,.6,-.05,.92))});
+ [-2.05,2.05].forEach(x=>{lounge.add(cyl(.3,.34,.05,0x6e4a26,x,.56,9.05));
+   lounge.add(cyl(.04,.05,.54,0x3a2814,x,.28,9.05));
+   lounge.add(cyl(.045,.04,.1,0x2dd4bf,x+.1,.64,9.0));
+   lounge.add(box(.24,.035,.32,0x8f4038,x-.08,.6,9.12))});
+ lounge.add(cyl(.035,.05,1.55,0x2c2c30,-3.55,.78,9.05));
+ const shade=new THREE.Mesh(new THREE.CylinderGeometry(.2,.3,.42,20,1,true),
+   new THREE.MeshBasicMaterial({color:0xffd9a0,side:THREE.DoubleSide}));
+ shade.position.set(-3.55,1.68,9.05);lounge.add(shade);
+ const lamp=new THREE.PointLight(0xffc98a,.22,6.5);lamp.position.set(-3.55,1.6,9.05);lounge.add(lamp);
+ lounge.add(cyl(.2,.26,.42,0x6e3c22,3.55,.21,9.05));
+ lounge.add(sph(.4,0x1e7a52,3.55,.95,9.05));lounge.add(sph(.28,0x17a06a,3.82,.72,8.92));
  eveningLights(scene,false)}
 
 let office=null,presenter=null;
@@ -427,7 +458,7 @@ function initOffice(el,colleagues,onTap){
  document.querySelectorAll(".office-seg button").forEach(b=>b.onclick=()=>{
    document.querySelectorAll(".office-seg button").forEach(x=>x.classList.toggle("on",x===b));
    if(b.dataset.seg==="團隊")document.querySelector('[data-view="people"]')?.click();
-   else if(b.dataset.seg==="休息區"){camera.position.set(-4.2,3.8,9.6);camera.lookAt(-4.4,.6,4.6)}
+   else if(b.dataset.seg==="休息區"){camera.position.set(4.8,3.7,12.4);camera.lookAt(0,.55,8.45)}
    else{camera.position.copy(HOME.pos);camera.lookAt(HOME.look)}});
  const ray=new THREE.Raycaster(),ptr=new THREE.Vector2();let downAt=0;
  renderer.domElement.addEventListener("pointerdown",()=>downAt=Date.now());
@@ -441,16 +472,27 @@ function initOffice(el,colleagues,onTap){
  function resize(){const w=el.clientWidth,h=el.clientHeight;
    renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()}
  new ResizeObserver(resize).observe(el);resize();
- let nextWalk=performance.now()+6000;
+ let nextWalk=performance.now()+4500,walkCount=0;
+ const REST_SEATS=[-1.12,0,1.12];
  function startWalk(now){
    const ids=Object.keys(people).filter(id=>!people[id].walk);
    const id=ids[Math.floor(Math.random()*ids.length)],w=people[id],h=w.home;
    const sideX=h.x===0?1.25:Math.sign(h.x)*.68;
-   const aisleZ=-4.7+Math.random()*6.2;
-   w.walk={pts:[new THREE.Vector3(sideX,0,h.z),new THREE.Vector3(sideX,0,aisleZ),
-     new THREE.Vector3(0,0,aisleZ),new THREE.Vector3(sideX,0,aisleZ),
-     new THREE.Vector3(sideX,0,h.z),h.clone()],i:0};
-   nextWalk=now+14000+Math.random()*10000}
+   walkCount++;
+   if(walkCount%2===1){ /* every other outing: rest on the front lounge sofa */
+     const seatX=REST_SEATS[Math.floor(Math.random()*REST_SEATS.length)];
+     w.walk={rest:true,resting:false,restUntil:0,restIdx:2,pts:[
+       new THREE.Vector3(sideX,0,h.z),new THREE.Vector3(sideX,0,7.25),
+       new THREE.Vector3(seatX,0,7.55),new THREE.Vector3(seatX,0,8.18),
+       new THREE.Vector3(seatX,0,7.55),new THREE.Vector3(sideX,0,7.25),
+       new THREE.Vector3(sideX,0,h.z),h.clone()],i:0};
+   }else{
+     const aisleZ=-4.7+Math.random()*6.2;
+     w.walk={pts:[new THREE.Vector3(sideX,0,h.z),new THREE.Vector3(sideX,0,aisleZ),
+       new THREE.Vector3(0,0,aisleZ),new THREE.Vector3(sideX,0,aisleZ),
+       new THREE.Vector3(sideX,0,h.z),h.clone()],i:0};
+   }
+   nextWalk=now+15000+Math.random()*10000}
  const clock=new THREE.Clock();
  (function loop(){
    requestAnimationFrame(loop);
@@ -458,11 +500,23 @@ function initOffice(el,colleagues,onTap){
    const t=clock.getElapsedTime(),now=performance.now();
    if(now>nextWalk)startWalk(now);
    Object.values(people).forEach(w=>{
-     if(w.walk){
+     if(w.walk&&w.walk.resting){
+       w.seat=Math.min(1,w.seat+.05);w.p.rotation.y=0;setPose(w.p,w.seat,t);
+       const u=w.p.userData; /* relaxed on sofa, not typing */
+       u.arms.L.sh.rotation.x=-.25;u.arms.R.sh.rotation.x=-.25;
+       u.arms.L.el.rotation.x=-.35;u.arms.R.el.rotation.x=-.35;
+       u.head.rotation.x=-.06+Math.sin(t*.7+u.phase)*.025;
+       if(now>w.walk.restUntil){w.walk.resting=false;w.walk.i++}
+     }else if(w.walk){
        w.seat=Math.max(0,w.seat-.04);
        const target=w.walk.pts[w.walk.i],d=target.clone().sub(w.p.position);d.y=0;
        if(w.seat<=0){
-         if(d.length()<.08){if(++w.walk.i>=w.walk.pts.length){w.walk=null;w.p.rotation.y=0}}
+         if(d.length()<.08){
+           if(w.walk.rest&&w.walk.i===w.walk.restIdx){
+             w.walk.resting=true;w.walk.restUntil=now+7000+Math.random()*5000;
+             w.p.rotation.y=0;
+           }else if(++w.walk.i>=w.walk.pts.length){w.walk=null;w.p.rotation.y=0}
+         }
          else{const dir=d.normalize();w.p.position.add(dir.multiplyScalar(.021));
            w.p.rotation.y=Math.atan2(dir.x,dir.z)}}
        setPose(w.p,w.seat,t);
