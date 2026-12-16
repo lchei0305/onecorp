@@ -1,184 +1,369 @@
 "use strict";
 const COLLEAGUES=[
-{id:"claire",name:"Claire",role:"幕僚長 COS",bg:"#e8c39a",duty:"每日簡報、餐廳搜尋",keys:["餐廳","簡報","總結","安排","計劃"]},
-{id:"marcus",name:"Marcus",role:"財務長 CFO",bg:"#b8c7d9",duty:"記帳、預算、風險",keys:["記帳","錢","預算","開支","付款","風險"]},
-{id:"evelyn",name:"Evelyn",role:"投資長 CIO",bg:"#d9b8c7",duty:"股票盯盤、投資建議",keys:["股票","投資","股價","買入","賣出"]},
-{id:"alan",name:"Dr. Alan",role:"私人導師",bg:"#c7d9b8",duty:"教學、教材",keys:["教","學","解釋","功課"]},
+{id:"claire",name:"Claire",role:"幕僚長 COS",bg:"#e8c39a",duty:"每日簡報、餐廳搜尋",keys:["餐廳","簡報","總結","安排","計劃","排名"]},
+{id:"marcus",name:"Marcus",role:"財務長 CFO",bg:"#b8c7d9",duty:"記帳、預算、風險",keys:["記帳","錢","預算","開支","付款","風險","對數"]},
+{id:"evelyn",name:"Evelyn",role:"投資長 CIO",bg:"#d9b8c7",duty:"股票盯盤、投資建議",keys:["股票","投資","股價","買入","賣出","盯盤"]},
+{id:"alan",name:"Dr. Alan",role:"私人導師",bg:"#c7d9b8",duty:"教學、教材庫",keys:["教","學","解釋","功課","ppt","podcast"]},
 {id:"vance",name:"Master Vance",role:"風水師",bg:"#d9cfa8",duty:"風水、擇日",keys:["風水","擇日","運程"]},
-{id:"nathan",name:"Nathan",role:"營運長 COO",bg:"#a8d0d9",duty:"交通、行程、營運",keys:["交通","巴士","地鐵","行程","去邊"]},
-{id:"lucas",name:"Lucas",role:"編劇導演",bg:"#d9a8a8",duty:"短劇、劇本",keys:["短劇","劇本","拍片","故事"]},
-{id:"victoria",name:"Victoria",role:"Career Coach",bg:"#e6d3a3",duty:"事業、面試",keys:["工作","事業","面試","履歷","CV"]},
-{id:"harrison",name:"Dr. Harrison",role:"心理醫生",bg:"#b8b8d9",duty:"心理、情緒",keys:["心情","壓力","唔開心","焦慮"]},
-{id:"sophie",name:"Sophie",role:"秘書",bg:"#f0c8a8",duty:"自動分派、跟進",keys:[]},
-{id:"ryan",name:"Coach Ryan",role:"健身教練",bg:"#a8d9b0",duty:"運動、健康習慣",keys:["運動","健身","跑步","健康","減肥"]}];
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+{id:"nathan",name:"Nathan",role:"營運長 COO",bg:"#a8d0d9",duty:"交通、行程、營運",keys:["交通","巴士","地鐵","行程","去邊","營運"]},
+{id:"lucas",name:"Lucas",role:"編劇導演",bg:"#d9a8a8",duty:"AI 短劇工作室",keys:["短劇","劇本","拍片","故事","短片"]},
+{id:"victoria",name:"Victoria",role:"Career Coach",bg:"#e6d3a3",duty:"事業、面試",keys:["工作","事業","面試","履歷","cv"]},
+{id:"harrison",name:"Dr. Harrison",role:"心理醫生",bg:"#b8b8d9",duty:"心理、情緒",keys:["心情","壓力","唔開心","焦慮","情緒"]},
+{id:"sophie",name:"Sophie",role:"秘書",bg:"#f0c8a8",duty:"自動分派、跟進匯報",keys:[]},
+{id:"ryan",name:"Coach Ryan",role:"健身教練",bg:"#a8d9b0",duty:"運動、健康習慣",keys:["運動","健身","跑步","健康","減肥","訓練"]}];
+const RESTAURANTS=[
+["Pica Pica","西營盤","西班牙","約 HK$425–443（未計飲品）","官方餐牌已核實；份量要留意"],
+["Flames","黃埔","西餐","約 HK$403","餐湯要確認非海鮮；除夕每人 HK$100 信用卡保證"],
+["Wow Pasta","土瓜灣","意粉","約 HK$515","前菜要確認換非海鮮"],
+["Yappari Steak","尖沙咀","石燒牛扒","約 HK$418","全肉路線；氣氛較 casual"],
+["鳥貴族","尖沙咀","燒鳥","約 HK$471","避明太子同海鮮串；可能排隊"],
+["Samsen 泰館","上環","泰國菜","約 HK$561","兩個人大機會 walk-in；調味先問"],
+["Fugazzi Pizzeria Napoletana","啟德","薄餅意粉","約 HK$520","單點控制預算"],
+["天澗壽喜屋","尖沙咀","壽喜燒","約 HK$566","刺身要確認換非海鮮"],
+["Comfy by Chef's Stage","觀塘","西餐","約 HK$466–491","蜆湯／明太子要確認換走"],
+["Corner 90","觀塘","西餐","約 HK$466–491","估計價，條款未核實"],
+["BÀRBAR","灣仔","西班牙","約 HK$590","控制點餐先入預算"],
+["Outdark","尖沙咀","韓國菜","約 HK$596","部分舊價，要再核實"]];
+const SLIDES=[["OneCorp 點用","11 位同事坐喺辦公室，撳邊位就吩咐邊位。"],["同事分工","Claire 簡報、Marcus 記帳、Evelyn 盯盤、Sophie 分派、Ryan 教練。"],["點吩咐","撳底部 ＋ 搵 Sophie，或者直接撳同事打字。"],["自動工作","每日 08:30 開工，可開關、改時間、即刻做。"],["Marcus 記帳","貼通知、截圖或捷徑連結，先出草稿，你確認先入帳。"],["Evelyn + Marcus","盯盤建議交 Marcus 查風險，Claire 再總結。"],["報告批准","結論先行、精簡卡片；下面俾老闆意見叫同事改。"],["定時工作","排程會即刻確認，可暫停、改頻率、取消。"],["紅線","郁錢、買賣、訂位停低等你批准；唔虛構資料。"],["開工","有咩想做，撳 ＋ 交俾 Sophie。"]];
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))??d}catch{return d}},
- set(k,v){localStorage.setItem("onecorp:"+k,JSON.stringify(v)); syncToFirestore(k,v)}};
-// Firestore 預留：AI Studio 接 Firebase 後，喺呢度用 doc(db,"users",uid,"data",k) 寫入；未接就本機 fallback。
-async function syncToFirestore(k,v){ if(window.__onecorpFirestoreSync) try{await window.__onecorpFirestoreSync(k,v)}catch(e){console.warn(e)} }
-let tasks=store.get("tasks",[]), drafts=store.get("drafts",[]), expenses=store.get("expenses",[]),
- watch=store.get("watch",[]), duties=store.get("duties",null);
-if(!duties){duties=COLLEAGUES.map(c=>({id:c.id,on:true,schedule:c.id==="claire"?"每日 08:30":c.id==="evelyn"?"交易時段":c.id==="marcus"?"每晚 21:00":c.id==="ryan"?"朝早訓練／20:00 check":"每日"}));store.set("duties",duties)}
-const esc=s=>String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
-const money=n=>"HK$"+Number(n).toFixed(2);
+ set(k,v){localStorage.setItem("onecorp:"+k,JSON.stringify(v));if(window.__onecorpFirestoreSync)window.__onecorpFirestoreSync(k,v).catch(()=>{})}};
+let tasks=store.get("tasks",[]),drafts=store.get("drafts",[]),expenses=store.get("expenses",[]),
+ watch=store.get("watch",[{code:"NVDA",buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"}]),
+ duties=store.get("duties",null),fitness=store.get("fitness",{}),episodes=store.get("episodes",[]),
+ memorySeed=store.get("memory",null),toolTab="money",taskFilter="全部",tablePage=0,slideIdx=0;
+if(!duties){duties=COLLEAGUES.map(c=>({id:c.id,on:true,schedule:c.id==="claire"?"每日 08:30":c.id==="evelyn"?"交易時段":c.id==="marcus"?"每晚 21:00 對數":c.id==="ryan"?"朝早訓練／20:00 check":c.id==="sophie"?"全日跟進":"每日"}));store.set("duties",duties)}
+if(!memorySeed){memorySeed={avoid:"生蠔、海鮮為主",budget:"二人約 HK$600",style:"電話優先、精簡卡片、結論先行"};store.set("memory",memorySeed)}
+const esc=s=>String(s??"").replace(/[&<>\"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
+const money=n=>"HK$"+Number(n).toFixed(2), byId=id=>COLLEAGUES.find(c=>c.id===id);
+const todayKey=()=>new Date().toISOString().slice(0,10);
 
-/* 付款通知解析 */
+/* ---- Marcus 付款解析 ---- */
 function parsePayment(text){
-  const t=String(text||"").trim(); if(!t) return null;
-  let m=t.match(/\[AlipayHK\][\s\S]*?(?:支付|付款|扣款)\s*HKD\s*([\d,]+\.?\d*)/i)
-      ||t.match(/AlipayHK[\s\S]*?HKD\s*([\d,]+\.?\d*)/i);
-  if(m) return {amount:+m[1].replace(/,/g,""),merchant:(t.match(/通過\s*(.+?)\s*授權/)||[])[1]||"AlipayHK",source:"AlipayHK 短訊",raw:t};
+  const t=String(text||"").trim();if(!t)return null;
+  if(/退款|退回|refund/i.test(t)){const m=t.match(/(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i);
+    if(m)return{amount:+m[1].replace(/,/g,""),merchant:"退款（唔當開支）",source:"退款通知",raw:t,refund:true}}
+  let m=t.match(/\[AlipayHK\][\s\S]*?(?:支付|付款|扣款)\s*HKD\s*([\d,]+\.?\d*)/i)||t.match(/AlipayHK[\s\S]*?HKD\s*([\d,]+\.?\d*)/i);
+  if(m)return{amount:+m[1].replace(/,/g,""),merchant:(t.match(/通過\s*(.+?)\s*授權/)||[])[1]||"AlipayHK",source:"AlipayHK 短訊",raw:t};
   m=t.match(/你已付款給\s*(.+?)(?:\s|。|\n)[\s\S]*?港幣\s*([\d,]+\.?\d*)/);
-  if(m) return {amount:+m[2].replace(/,/g,""),merchant:m[1].trim(),source:"PayMe Gmail",raw:t};
+  if(m)return{amount:+m[2].replace(/,/g,""),merchant:m[1].trim(),source:"PayMe Gmail",raw:t};
   m=t.match(/增值[：:]\s*\+?HK\$\s*([\d,]+\.?\d*)/);
-  if(m) return {amount:+m[1].replace(/,/g,""),merchant:"八達通增值",source:"八達通",raw:t};
-  if(/八達通/.test(t)&&/沒有收費/.test(t)) return {amount:0,merchant:"八達通（沒有收費）",source:"八達通",raw:t,ignore:true};
+  if(m)return{amount:+m[1].replace(/,/g,""),merchant:"八達通增值",source:"八達通",raw:t};
+  if(/八達通/.test(t)&&/沒有收費/.test(t))return{amount:0,merchant:"八達通（沒有收費）",source:"八達通",raw:t,ignore:true};
   m=t.match(/(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i);
-  if(m) return {amount:+m[1].replace(/,/g,""),merchant:"未識別商戶",source:"通知",raw:t};
-  return null;
-}
-function addDraft(text){
+  if(m)return{amount:+m[1].replace(/,/g,""),merchant:"未識別商戶",source:"通知",raw:t};
+  return null}
+function addDraft(text,silent){
   const p=parsePayment(text);
-  if(!p){alert("認唔到金額，請貼完整付款通知。");return}
-  if(p.ignore){alert("呢筆沒有收費，唔使記帳。");return}
+  if(!p){if(!silent)alert("認唔到金額，請貼完整付款通知。");return false}
+  if(p.ignore){if(!silent)alert("呢筆沒有收費，唔使記帳。");return false}
   const now=Date.now();
   const dup=[...drafts,...expenses].some(x=>x.amount===p.amount&&x.merchant===p.merchant&&Math.abs(now-(x.at||0))<10*60*1000);
-  drafts.unshift({...p,id:now,at:now,status:dup?"疑似重複":"待確認"});
-  store.set("drafts",drafts); renderMoney();
-  if(dup) alert("疑似重複：同一金額商戶短時間出現兩次，請確認先入帳。");
-}
+  drafts.unshift({...p,id:now,at:now,status:p.refund?"退款待確認":dup?"疑似重複":"待確認"});
+  store.set("drafts",drafts);renderAll();
+  if(dup&&!silent)alert("疑似重複：同一金額商戶短時間出現兩次，請確認先入帳。");
+  return true}
 
-/* Gemini 接入點：只經後端 endpoint，唔喺前端放 key */
+/* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
 async function askGemini(colleague,prompt){
-  const ep=window.ONECORP_CONFIG?.geminiEndpoint;
-  if(!ep) return null;
-  const r=await fetch(ep,{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({colleague:colleague.id,role:colleague.role,prompt})});
-  if(!r.ok) throw new Error("Gemini endpoint "+r.status);
-  return (await r.json()).text;
-}
-function assign(text){
-  let best=null,score=0;
-  for(const c of COLLEAGUES){const s=c.keys.filter(k=>text.toLowerCase().includes(k.toLowerCase())).length;
-    if(s>score){score=s;best=c}}
-  return best||COLLEAGUES[0];
-}
-async function createTask(colleague,text){
-  const task={id:Date.now(),colleague:colleague.id,text,at:Date.now(),status:"進行中",report:"",feedback:[]};
-  tasks.unshift(task);store.set("tasks",tasks);renderTasks();
-  let report=null;
-  try{report=await askGemini(colleague,text)}catch(e){console.warn(e)}
-  task.report=report||`結論先行：已收到「${text}」。\n${colleague.name}（${colleague.role}）會跟進；未接 Gemini 後端之前，呢度係本機示範報告，唔會虛構資料。涉及郁錢、買賣、訂位會停低等你批准。`;
-  task.status="等你批准";store.set("tasks",tasks);renderTasks();openReport(task);
-}
-function openSheet(html){$("#sheetBody").innerHTML=html;$("#sheet").classList.remove("hidden")}
-function colleagueSheet(c){
-  const last=tasks.find(t=>t.colleague===c.id);
-  openSheet(`<div class="present-stage" id="presentStage"></div>
-  <h2 style="text-align:center;margin:12px 0 2px">${c.name}</h2>
-  <p style="text-align:center;margin:0" class="hint">${c.role}｜${c.duty}</p>
-  <div class="report-cards">
-    <div class="rc"><b>結論先行</b>${last?esc(last.report.split("\n")[0]):"未有報告，吩咐我開工啦。"}</div>
-    <div class="rc"><b>狀態</b>${last?esc(last.status):"待命・自動工作已排程"}</div>
-    <div class="rc"><b>紅線</b>郁錢／買賣／訂位等你批准</div>
-    <div class="rc"><b>匯報方式</b>精簡卡片，詳細先展開</div>
-  </div>
-  <textarea id="fbText" rows="2" placeholder="老闆意見：對報告有咩要改？"></textarea>
-  <textarea id="orderText" rows="3" placeholder="吩咐 ${c.name} 做咩？"></textarea>
-  <button class="primary" id="orderBtn" style="width:100%">交俾 ${c.name}</button>`);
-  if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
-  $("#orderBtn").onclick=()=>{const v=$("#orderText").value.trim();if(v)createTask(c,v)};
-}
+  const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
+  const headers={"Content-Type":"application/json"};
+  if(window.__onecorpIdToken)headers.Authorization="Bearer "+await window.__onecorpIdToken();
+  const r=await fetch(ep,{method:"POST",headers,body:JSON.stringify({colleague:colleague.id,role:colleague.role,prompt,memory:memorySeed})});
+  if(!r.ok)throw new Error("Gemini endpoint "+r.status);
+  return(await r.json()).text}
+function assign(text){let best=null,score=0;
+  for(const c of COLLEAGUES){const s=c.keys.filter(k=>text.toLowerCase().includes(k)).length;if(s>score){score=s;best=c}}
+  return best||byId("claire")}
+function relayFor(c,text){
+  if(c.id==="evelyn")return["marcus","claire"];
+  if(c.id==="claire"&&/餐廳/.test(text))return["marcus"];
+  if(c.id==="marcus")return["claire"];
+  if(c.id==="ryan")return["harrison"];
+  return[]}
+async function createTask(colleague,text,viaSophie){
+  const task={id:Date.now(),colleague:colleague.id,text,at:Date.now(),status:"進行中",report:"",feedback:[],relay:relayFor(colleague,text)};
+  tasks.unshift(task);store.set("tasks",tasks);renderAll();
+  let report=null;try{report=await askGemini(colleague,text)}catch(e){console.warn(e)}
+  const relayTxt=task.relay.length?`\n接力：${task.relay.map(id=>byId(id).name).join(" → ")} 會跟進查核同總結。`:"";
+  task.report=report||`結論先行：已收到「${text}」，${colleague.name} 開工跟進。\n狀態：${viaSophie?"Sophie 已分派俾 "+colleague.name+"，":""}未接 Gemini 後端之前係本機示範報告，唔會虛構資料。${relayTxt}\n紅線：郁錢、買賣、訂位停低等你批准。`;
+  task.status="等你批准";store.set("tasks",tasks);renderAll();openReport(task);
+  return task}
+function runDuty(c){
+  const map={claire:"每日簡報：今日待批准、記帳草稿同自動工作狀態一次過總結。",
+    marcus:"每晚對數：檢查待確認草稿同疑似重複，退款唔當開支。",
+    evelyn:"盯盤掃描：查 watchlist，未接行情標未能核實，交 Marcus 查風險。",
+    ryan:"朝早訓練計劃同 20:00 習慣 check。",sophie:"跟進未完成任務，提醒等批准事項。"};
+  createTask(c,map[c.id]||`${c.name} 自動工作：${c.duty}`)}
+
+/* ---- 匯報場景 + 分頁 ---- */
+function openSheet(html){$("#sheetBody").innerHTML=html;$("#sheet").classList.remove("hidden");$("#sheetCardScroll")?.scrollTo(0,0)}
+function tabsHtml(active){return`<div class="tabs">${["簡報","表格","對話","更多"].map(t=>`<button data-tab="${t}" class="${t===active?"on":""}">${t}</button>`).join("")}</div>`}
+function colleagueSheet(c,tab="簡報"){
+  const last=tasks.find(t=>t.colleague===c.id),duty=duties.find(d=>d.id===c.id);
+  let body="";
+  if(tab==="簡報")body=`
+    <div class="present-stage" id="presentStage"></div>
+    <h2 style="text-align:center;margin:12px 0 2px">${c.name}</h2>
+    <p style="text-align:center;margin:0" class="hint">${c.role}｜${c.duty}</p>
+    <div class="report-cards">
+      <div class="rc"><b>結論先行</b>${last?esc(last.report.split("\n")[0]):"未有報告，吩咐我開工啦。"}</div>
+      <div class="rc"><b>狀態</b>${last?esc(last.status):"待命・自動工作已排程"}</div>
+      <div class="rc"><b>自動工作</b>${duty.on?"開":"關"}｜${esc(duty.schedule)}</div>
+      <div class="rc"><b>紅線</b>郁錢／買賣／訂位等你批准</div>
+    </div>
+    ${last?`<details><summary>睇詳細報告</summary><div class="board">${esc(last.report).replace(/\n/g,"<br>")}</div></details>`:""}
+    <div class="chip-row">${["做得好，繼續","太長，精簡啲","加多啲數據","改方向"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
+    <textarea id="fbText" rows="2" placeholder="老闆意見：對報告有咩要改？"></textarea>
+    <button id="fbBtn" style="width:100%">俾意見，叫 ${c.name} 改</button>
+    <textarea id="orderText" rows="3" placeholder="吩咐 ${c.name} 做咩？"></textarea>
+    <button class="primary" id="orderBtn" style="width:100%">交俾 ${c.name}</button>`;
+  else if(tab==="表格")body=`<h2>${c.name} 表格</h2>${tableHtml(c)}`;
+  else if(tab==="對話"){const mine=tasks.filter(t=>t.colleague===c.id);
+    body=`<h2>同 ${c.name} 對話</h2>${mine.length?mine.map(t=>`<div class="card"><b>老闆：</b>${esc(t.text)}<br><small>${new Date(t.at).toLocaleString("zh-HK")}｜${esc(t.status)}</small><div class="board">${esc(t.report).replace(/\n/g,"<br>")}</div>${t.feedback.map(f=>`<p>老闆意見：${esc(f)}</p>`).join("")}</div>`).join(""):'<p class="hint">未有對話，返簡報吩咐佢。</p>'}`}
+  else body=`<h2>${c.name} 更多</h2>${moreHtml(c,duty)}`;
+  openSheet(tabsHtml(tab)+body);
+  $$("[data-tab]").forEach(b=>b.onclick=()=>colleagueSheet(c,b.dataset.tab));
+  if(tab==="簡報"){
+    if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
+    $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
+    $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;
+      if(last){last.feedback.push(v);last.report+="\n已按老闆意見修訂："+v;last.status="等你批准";store.set("tasks",tasks);renderAll()}
+      colleagueSheet(c,"簡報")};
+    $("#orderBtn").onclick=()=>{const v=$("#orderText").value.trim();if(v)createTask(c,v)}}
+  if(tab==="表格")bindTable(c);
+  if(tab==="更多")bindMore(c)}
+function tableHtml(c){
+  if(c.id==="claire"){
+    const per=4,pages=Math.ceil(RESTAURANTS.length/per),rows=RESTAURANTS.slice(tablePage*per,tablePage*per+per);
+    return`<p class="hint">12月31日晚餐候選（清單共 47 間，呢度顯示排名前 ${RESTAURANTS.length} 間）。二人約 HK$600、唔食生蠔海鮮；空位同節日條款未核實，未訂位。</p>
+    ${rows.map(r=>`<div class="card" style="margin:10px 0"><b>${esc(r[0])}</b>｜${esc(r[1])}・${esc(r[2])}
+    <div class="kv"><span>估計二人</span><b>${esc(r[3])}</b></div>
+    <p class="hint">${esc(r[4])}</p>
+    <div class="row"><a target="_blank" rel="noopener" href="https://www.openrice.com/zh/hongkong/restaurants?what=${encodeURIComponent(r[0])}"><button style="width:100%">OpenRice</button></a>
+    <a target="_blank" rel="noopener" href="https://www.instagram.com/explore/search/keyword/?q=${encodeURIComponent(r[0]+" Hong Kong")}"><button style="width:100%">IG</button></a></div></div>`).join("")}
+    <div class="row" style="margin-top:10px"><button id="pgPrev" ${tablePage===0?"disabled":""}>上一頁</button>
+    <button disabled>第 ${tablePage+1}／${pages} 頁</button>
+    <button id="pgNext" ${tablePage>=pages-1?"disabled":""}>下一頁</button></div>
+    <button class="primary" id="csvBtn" style="width:100%;margin-top:10px">下載 CSV</button>`}
+  if(c.id==="marcus")return`<table><tr><th>項目</th><th>金額</th><th>狀態</th></tr>
+    ${[...drafts,...expenses].slice(0,12).map(x=>`<tr><td>${esc(x.merchant)}</td><td>${money(x.amount)}</td><td>${esc(x.status||"已入帳")}</td></tr>`).join("")||'<tr><td colspan="3">未有記錄</td></tr>'}</table>`;
+  if(c.id==="evelyn")return watchHtml();
+  return`<table><tr><th>項目</th><th>內容</th></tr><tr><td>職責</td><td>${c.duty}</td></tr>
+  <tr><td>自動工作</td><td>${esc(duties.find(d=>d.id===c.id).schedule)}</td></tr>
+  <tr><td>紅線</td><td>郁錢／買賣／訂位等老闆批准</td></tr></table>`}
+function bindTable(c){
+  if(c.id!=="claire")return;
+  const prev=$("#pgPrev"),next=$("#pgNext");
+  if(prev)prev.onclick=()=>{tablePage--;colleagueSheet(c,"表格")};
+  if(next)next.onclick=()=>{tablePage++;colleagueSheet(c,"表格")};
+  $("#csvBtn").onclick=()=>{
+    const csv="餐廳,地區,菜式,估計二人,備註\n"+RESTAURANTS.map(r=>r.map(x=>'"'+x.replace(/"/g,'""')+'"').join(",")).join("\n");
+    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv"}));
+    a.download="onecorp-restaurants.csv";a.click();URL.revokeObjectURL(a.href)}}
+function watchHtml(){
+  return`<p class="warn">未接行情 API：價格未能核實（來源：待接行情，時間：—），唔虛構、唔自動買賣。</p>
+  ${watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> <span class="warn">價格未能核實</span>
+   <div class="kv"><span>建議買入區</span><b>${esc(w.buy)}</b></div>
+   <div class="kv"><span>目標賣出價</span><b>${esc(w.target)}</b></div>
+   <div class="kv"><span>止蝕</span><b>${esc(w.stop)}</b></div>
+   <div class="kv"><span>注碼</span><b>${esc(w.position)}</b></div>
+   <div class="kv"><span>最壞虧損</span><b>${esc(w.worst)}</b></div>
+   <div class="kv"><span>風險</span><b>${esc(w.risk)}</b></div>
+   <canvas class="spark" width="320" height="70" style="width:100%"></canvas>
+   <small>實線：歷史（示意，未接行情）；虛線：預測範圍，預測唔係保證。</small>
+   <br><button data-delstock="${i}">移除</button></div>`).join("")}
+  <div class="row"><input id="stockCode" placeholder="股票代號 例 NVDA"><button class="primary" id="addStock">加入盯盤</button></div>`}
+function drawSparks(){$$(".spark").forEach(cv=>{const g=cv.getContext("2d");g.clearRect(0,0,320,70);
+  g.strokeStyle="#14b8a6";g.lineWidth=2;g.beginPath();
+  [50,44,47,36,39,30].forEach((y,i)=>i?g.lineTo(10+i*34,y):g.moveTo(10,y));g.stroke();
+  g.strokeStyle="#e3b45c";g.setLineDash([5,5]);g.beginPath();g.moveTo(180,30);g.lineTo(310,16);g.stroke();
+  g.beginPath();g.moveTo(180,30);g.lineTo(310,44);g.stroke()})}
+function moreHtml(c,duty){
+  let extra="";
+  if(c.id==="alan")extra=`<div class="card"><h3>教材庫</h3>
+    <div class="slide"><small>第 ${slideIdx+1}／${SLIDES.length} 頁</small><b>${SLIDES[slideIdx][0]}</b><p>${SLIDES[slideIdx][1]}</p></div>
+    <div class="row" style="margin-top:10px"><button id="slidePrev">上一頁</button><button id="slideNext">下一頁</button></div>
+    <h4>Podcast</h4><p class="hint">教學 podcast 錄音未放入 web app；語音系統只支援普通話，冇廣東話聲線，唔會扮廣東話。文字稿即係上面 10 頁內容。</p></div>`;
+  if(c.id==="lucas")extra=`<div class="card"><h3>短劇工作室</h3>
+    <textarea id="dramaIdea" rows="2" placeholder="俾個短劇意念 Lucas"></textarea>
+    <button class="primary" id="dramaBtn" style="width:100%">生成劇本＋分鏡</button>
+    <div id="episodeList">${episodes.map(e=>`<p><b>${esc(e.title)}</b><br><small>${esc(e.scenes)}</small><br><span class="warn">AI 短片生成要接後端，未接之前唔扮有片播。</span></p>`).join("")}</div></div>`;
+  if(c.id==="ryan"){const done=fitness[todayKey()];
+    extra=`<div class="card"><h3>今日訓練</h3><p>朝早：快走 20 分鐘＋深蹲 3 組。夜晚 20:00 習慣 check。</p>
+    <button class="${done?"approve":"primary"}" id="fitBtn" style="width:100%">${done?"今日已打卡 ✓":"完成打卡"}</button>
+    <p class="hint">連續記錄：${Object.keys(fitness).length} 日</p></div>`}
+  if(c.id==="marcus")extra=moneyHtml();
+  if(c.id==="evelyn")extra=watchHtml();
+  return`<div class="card"><h3>自動工作</h3>
+   <div class="duty"><div><b>${c.duty}</b><br><small>${esc(duty.schedule)}</small></div>
+   <button class="switch ${duty.on?"on":""}" id="dutyToggle"><i></i></button></div>
+   <label><small>時間表</small><select id="dutySchedule">
+   ${["每日 08:30","每日","交易時段","每晚 21:00 對數","朝早訓練／20:00 check","全日跟進","每星期一 08:30"].map(s=>`<option ${s===duty.schedule?"selected":""}>${s}</option>`).join("")}
+   </select></label>
+   <button class="primary" id="dutyRun" style="width:100%">即刻做</button></div>${extra}`}
+function bindMore(c){
+  const duty=duties.find(d=>d.id===c.id);
+  $("#dutyToggle").onclick=()=>{duty.on=!duty.on;store.set("duties",duties);colleagueSheet(c,"更多");renderAll()};
+  $("#dutySchedule").onchange=e=>{duty.schedule=e.target.value;store.set("duties",duties);renderAll()};
+  $("#dutyRun").onclick=()=>runDuty(c);
+  if(c.id==="alan"){$("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;colleagueSheet(c,"更多")};
+    $("#slideNext").onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;colleagueSheet(c,"更多")}}
+  if(c.id==="lucas")$("#dramaBtn").onclick=()=>{const v=$("#dramaIdea").value.trim();if(!v)return;
+    episodes.unshift({title:v,scenes:"第1幕開場 → 第2幕衝突 → 第3幕反轉 → 第4幕結尾（分鏡待生成短片）"});
+    store.set("episodes",episodes);colleagueSheet(c,"更多")};
+  if(c.id==="ryan")$("#fitBtn").onclick=()=>{fitness[todayKey()]=!fitness[todayKey()];store.set("fitness",fitness);colleagueSheet(c,"更多")};
+  if(c.id==="marcus")bindMoney(()=>colleagueSheet(c,"更多"));
+  if(c.id==="evelyn")bindWatch(()=>colleagueSheet(c,"更多"))}
+function moneyHtml(){
+  const total=expenses.filter(e=>!e.refund).reduce((s,e)=>s+e.amount,0);
+  return`<div class="card"><h3>Marcus 快速記帳</h3>
+   <p class="hint">貼通知、揀截圖、或用捷徑連結 <code>?import=通知文字</code>，先出待確認草稿；退款唔當開支；確認先入帳。</p>
+   <textarea id="importText" rows="3" placeholder="例：[AlipayHK]於…支付 HKD58.00"></textarea>
+   <div class="row"><button class="primary" id="importBtn">整草稿</button>
+   <label style="flex:1"><span class="chip" style="display:block;text-align:center;padding:11px">揀截圖</span>
+   <input id="shotFile" type="file" accept="image/*" hidden></label></div>
+   <div id="shotPreview"></div>
+   <div class="chip-row">${[20,50,100,200].map(n=>`<button class="chip amt-chip" data-amt="${n}">HK$${n}</button>`).join("")}</div>
+   <h4>待確認草稿（${drafts.length}）</h4><div id="draftList">
+   ${drafts.map(d=>`<div class="card ${d.status==="疑似重複"?"attention":""}"><b>${money(d.amount)}</b> ${esc(d.merchant)}
+     <br><small>${esc(d.source)}｜${esc(d.status)}</small>
+     <div class="row"><button class="primary" data-confirm="${d.id}">確認入帳</button><button data-drop="${d.id}">掉棄</button></div></div>`).join("")||'<p class="hint">未有草稿。</p>'}</div>
+   <h4>已入帳・合共 ${money(total)}</h4>
+   ${expenses.map(e=>`<p>${money(e.amount)}｜${esc(e.merchant)} <small>${new Date(e.at).toLocaleString("zh-HK")}</small></p>`).join("")||'<p class="hint">未有入帳。</p>'}
+   <div class="card attention"><b>每晚對數提醒 21:00</b><br><small>未確認草稿 ${drafts.length} 筆；疑似重複 ${drafts.filter(d=>d.status==="疑似重複").length} 筆。</small></div></div>`}
+function bindMoney(refresh){
+  $("#importBtn").onclick=()=>{if(addDraft($("#importText").value))refresh()};
+  $$(".amt-chip").forEach(b=>b.onclick=()=>{addDraft("HK$"+b.dataset.amt+" 手動記帳");refresh()});
+  const f=$("#shotFile");if(f)f.onchange=()=>{const file=f.files[0];if(!file)return;
+    $("#shotPreview").innerHTML=`<img src="${URL.createObjectURL(file)}" style="width:100%;border-radius:14px" alt="付款截圖">
+    <p class="hint">截圖已載入；未接 OCR，請喺上面貼通知文字或撳金額 chip，Marcus 先出草稿俾你確認。</p>`};
+  $$("[data-confirm]").forEach(b=>b.onclick=()=>{const i=drafts.findIndex(d=>d.id==b.dataset.confirm);
+    expenses.unshift(drafts.splice(i,1)[0]);store.set("drafts",drafts);store.set("expenses",expenses);renderAll();refresh()});
+  $$("[data-drop]").forEach(b=>b.onclick=()=>{drafts=drafts.filter(d=>d.id!=b.dataset.drop);store.set("drafts",drafts);renderAll();refresh()})}
+function bindWatch(refresh){
+  drawSparks();
+  const add=$("#addStock");if(add)add.onclick=()=>{const code=$("#stockCode").value.trim().toUpperCase();if(!code)return;
+    watch.unshift({code,buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"});
+    store.set("watch",watch);renderAll();refresh()};
+  $$("[data-delstock]").forEach(b=>b.onclick=()=>{watch.splice(+b.dataset.delstock,1);store.set("watch",watch);refresh()})}
 function openReport(task){
-  const c=COLLEAGUES.find(x=>x.id===task.colleague)||COLLEAGUES[0];
+  const c=byId(task.colleague)||COLLEAGUES[0];
   openSheet(`<div class="present-stage" id="presentStage"></div>
   <h2 style="text-align:center;margin:12px 0 8px">${c.name} 匯報</h2>
   <div class="board">${esc(task.report).replace(/\n/g,"<br>")}</div>
-  <p>狀態：${esc(task.status)}</p>
+  <p>狀態：<b>${esc(task.status)}</b>${task.relay?.length?`｜接力：${task.relay.map(id=>byId(id).name).join(" → ")}`:""}</p>
+  <div class="chip-row">${["做得好","太長，精簡啲","加數據","改方向"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
   <textarea id="fbText" rows="2" placeholder="老闆意見：叫佢點改？"></textarea>
   <div class="row"><button class="approve" id="approveBtn">批准</button><button id="fbBtn">俾意見改</button></div>
   ${task.feedback.map(f=>`<p>老闆：${esc(f)}</p>`).join("")}`);
   if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
-  $("#approveBtn").onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderTasks();openReport(task)};
+  $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
+  $("#approveBtn").onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderAll();openReport(task)};
   $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;task.feedback.push(v);
-    task.report+="\n已按老闆意見修訂："+v;task.status="等你批准";store.set("tasks",tasks);renderTasks();openReport(task)};
-}
+    task.report+="\n已按老闆意見修訂："+v;task.status="等你批准";store.set("tasks",tasks);renderAll();openReport(task)}}
+
+/* ---- 主畫面渲染 ---- */
 let officeStarted=false;
-function renderOffice(){
+function renderAll(){
+  const pending=tasks.filter(t=>t.status==="等你批准").length;
+  $("#statRow").innerHTML=`
+   <div class="stat"><b>11</b><span>同事在座</span></div>
+   <div class="stat"><b>${pending}</b><span>等你批准</span></div>
+   <div class="stat"><b>${drafts.length}</b><span>記帳草稿</span></div>`;
+  $("#pendingBox").innerHTML=pending?`<div class="card attention">有 ${pending} 件等你批准，入任務中心睇。</div>`:"";
+  $("#todayBox").innerHTML=`
+   <div class="kv"><span>Claire 每日簡報</span><b>08:30 自動</b></div>
+   <div class="kv"><span>Evelyn 盯盤</span><b>${watch.length} 隻・未接行情</b></div>
+   <div class="kv"><span>Marcus 對數</span><b>每晚 21:00</b></div>
+   <div class="kv"><span>Ryan 今日訓練</span><b>${fitness[todayKey()]?"已打卡 ✓":"未打卡"}</b></div>`;
   if(!officeStarted&&window.OneCorp3D){officeStarted=true;
-    OneCorp3D.initOffice($("#office3d"),COLLEAGUES,id=>colleagueSheet(COLLEAGUES.find(c=>c.id===id)))}
+    OneCorp3D.initOffice($("#office3d"),COLLEAGUES,id=>colleagueSheet(byId(id)))}
   $("#peopleList").innerHTML=COLLEAGUES.map(c=>`<button class="person" data-id="${c.id}">
     <div class="avatar" style="background:${c.bg}">${c.name.replace("Dr. ","").replace("Master ","").replace("Coach ","")[0]}</div>
     <b>${c.name}</b><br>${c.role}<br><small>${c.duty}</small></button>`).join("");
-  $$("[data-id]").forEach(b=>b.onclick=()=>colleagueSheet(COLLEAGUES.find(c=>c.id===b.dataset.id)));
-  const pending=tasks.filter(t=>t.status==="等你批准").length;
-  $("#pendingBox").innerHTML=pending?`<div class="card attention">有 ${pending} 件等你批准，入任務中心睇。</div>`:"";
-}
-function renderTasks(){
-  $("#taskList").innerHTML=tasks.length?tasks.map(t=>{const c=COLLEAGUES.find(x=>x.id===t.colleague);
-    return `<div class="task"><b>${c?c.name:""}</b>｜${esc(t.status)}<br>${esc(t.text)}
-    <br><button data-task="${t.id}">睇匯報</button></div>`}).join(""):"<p class='hint'>未有任務，撳 ＋ 搵 Sophie。</p>";
+  $$("[data-id]").forEach(b=>b.onclick=()=>colleagueSheet(byId(b.dataset.id)));
+  $("#taskFilter").innerHTML=["全部","等你批准","已批准","進行中"].map(f=>
+    `<button class="chip ${f===taskFilter?"on":""}" data-filter="${f}">${f}</button>`).join("");
+  $$("[data-filter]").forEach(b=>b.onclick=()=>{taskFilter=b.dataset.filter;renderAll()});
+  const shown=tasks.filter(t=>taskFilter==="全部"||t.status===taskFilter);
+  $("#taskList").innerHTML=shown.length?shown.map(t=>{const c=byId(t.colleague);
+    return`<div class="task ${t.status==="等你批准"?"attention":""}"><b>${c?c.name:""}</b>｜${esc(t.status)}
+    <br>${esc(t.text)}<br><small>${new Date(t.at).toLocaleString("zh-HK")}</small>
+    <br><button data-task="${t.id}" style="margin-top:8px">睇匯報</button></div>`}).join("")
+    :'<p class="hint">未有任務，撳底部 ＋ 搵 Sophie。</p>';
   $$("[data-task]").forEach(b=>b.onclick=()=>openReport(tasks.find(t=>t.id==b.dataset.task)));
-  renderOffice();
-}
-function renderMoney(){
-  $("#draftList").innerHTML=drafts.map(d=>`<div class="card"><b>${money(d.amount)}</b> ${esc(d.merchant)}
-    <br><small>${esc(d.source)}｜${esc(d.status)}</small>
-    <div class="row"><button class="primary" data-confirm="${d.id}">確認入帳</button><button data-drop="${d.id}">掉棄</button></div></div>`).join("");
-  $("#expenseList").innerHTML=expenses.map(e=>`<p>${money(e.amount)}｜${esc(e.merchant)} <small>${new Date(e.at).toLocaleString("zh-HK")}</small></p>`).join("")||"<p class='hint'>未有入帳。</p>";
-  $$("[data-confirm]").forEach(b=>b.onclick=()=>{const i=drafts.findIndex(d=>d.id==b.dataset.confirm);
-    expenses.unshift(drafts.splice(i,1)[0]);store.set("drafts",drafts);store.set("expenses",expenses);renderMoney()});
-  $$("[data-drop]").forEach(b=>b.onclick=()=>{drafts=drafts.filter(d=>d.id!=b.dataset.drop);store.set("drafts",drafts);renderMoney()});
-}
-function renderWatch(){
-  $("#watchList").innerHTML=watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> <span class="warn">價格未能核實</span>
-   <br>建議買入區：${esc(w.buy||"待 Evelyn 分析")}｜目標賣出：${esc(w.target||"—")}｜止蝕：${esc(w.stop||"—")}
-   <br>注碼／最壞虧損／風險：${esc(w.risk||"待 Marcus 評估")}｜唔自動買賣，要你批准
-   <br><button data-delstock="${i}">移除</button></div>`).join("");
-  $$("[data-delstock]").forEach(b=>b.onclick=()=>{watch.splice(+b.dataset.delstock,1);store.set("watch",watch);renderWatch()});
-}
-function renderDuties(){
-  $("#dutyList").innerHTML=duties.map((d,i)=>{const c=COLLEAGUES.find(x=>x.id===d.id);
-   return `<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${d.schedule}</small></div>
-   <button class="switch ${d.on?"on":""}" data-duty="${i}" aria-label="開關"><i></i></button></div>`}).join("");
-  $$("[data-duty]").forEach(b=>b.onclick=()=>{const d=duties[+b.dataset.duty];d.on=!d.on;store.set("duties",duties);renderDuties()});
-}
-/* 導覽 + Sophie */
+  renderTools()}
+function renderTools(){
+  const tabs=[["money","記帳"],["watch","盯盤"],["duties","自動工作"],["materials","教材庫"],["more","更多"]];
+  $("#toolTabs").innerHTML=tabs.map(([k,v])=>`<button class="chip ${k===toolTab?"on":""}" data-tool="${k}">${v}</button>`).join("");
+  $$("[data-tool]").forEach(b=>b.onclick=()=>{toolTab=b.dataset.tool;renderTools()});
+  const body=$("#toolBody");
+  if(toolTab==="money"){body.innerHTML=moneyHtml();bindMoney(renderTools)}
+  else if(toolTab==="watch"){body.innerHTML=`<div class="card"><h3>Evelyn 盯盤</h3>${watchHtml()}</div>`;bindWatch(renderTools)}
+  else if(toolTab==="duties"){body.innerHTML=`<div class="card"><h3>自動工作</h3>
+    <p class="hint">每日 08:30 全公司開工；可開關、改時間表、即刻做。</p>
+    ${duties.map((d,i)=>{const c=byId(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}</small></div>
+    <div class="row" style="flex:0 0 auto"><button data-run="${i}">即刻做</button>
+    <button class="switch ${d.on?"on":""}" data-duty="${i}"><i></i></button></div></div>`}).join("")}</div>`;
+    $$("[data-duty]").forEach(b=>b.onclick=()=>{const d=duties[+b.dataset.duty];d.on=!d.on;store.set("duties",duties);renderTools()});
+    $$("[data-run]").forEach(b=>b.onclick=()=>runDuty(byId(duties[+b.dataset.run].id)))}
+  else if(toolTab==="materials"){body.innerHTML=`<div class="card"><h3>Dr. Alan 教材庫</h3>
+    <div class="slide"><small>第 ${slideIdx+1}／${SLIDES.length} 頁</small><b>${SLIDES[slideIdx][0]}</b><p>${SLIDES[slideIdx][1]}</p></div>
+    <div class="row" style="margin-top:10px"><button id="slidePrev">上一頁</button><button id="slideNext">下一頁</button></div>
+    <h4>Podcast</h4><p class="hint">錄音未放入 web app；語音只支援普通話，冇廣東話聲線，唔扮廣東話。文字稿即上面內容。</p></div>`;
+    $("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderTools()};
+    $("#slideNext").onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;renderTools()}}
+  else{body.innerHTML=`
+   <div class="card"><h3>公司記憶</h3>
+    <label><small>唔食咩</small><input id="memAvoid" value="${esc(memorySeed.avoid)}"></label>
+    <label><small>預算</small><input id="memBudget" value="${esc(memorySeed.budget)}"></label>
+    <label><small>喜好</small><input id="memStyle" value="${esc(memorySeed.style)}"></label>
+    <button class="primary" id="memSave" style="width:100%">儲存記憶</button>
+    <p class="hint">完整種子檔：memory-seed.json，Gemini 做嘢時會餵返俾佢。</p></div>
+   <div class="card"><h3>登入</h3><p id="authState" class="hint">未接 Firebase：本機模式，資料存呢部裝置。接好 Auth／Firestore 後雲端同步。</p>
+    <input id="email" type="email" placeholder="Email" autocomplete="email">
+    <input id="password" type="password" placeholder="密碼" autocomplete="current-password">
+    <div class="row"><button id="loginBtn" class="primary">登入</button><button id="registerBtn">註冊</button><button id="logoutBtn">登出</button></div></div>
+   <div class="card"><h3>紅線</h3><p class="hint">郁錢、股票買賣、訂位：同事只建議，等你批准。股價新聞未核實標明，唔虛構。Gemini key 只放後端 Secret，唔入前端。</p></div>`;
+    $("#memSave").onclick=()=>{memorySeed={avoid:$("#memAvoid").value,budget:$("#memBudget").value,style:$("#memStyle").value};
+      store.set("memory",memorySeed);alert("記憶已儲存")};
+    const auth=async kind=>{
+      if(window.__onecorpAuth){try{await window.__onecorpAuth(kind,$("#email").value,$("#password").value);
+        $("#authState").textContent="已登入，資料同步 Firestore。";$("#modeBadge").textContent="雲端模式";return}
+        catch(e){alert(e.message);return}}
+      alert("未接 Firebase Auth，而家係本機模式。填好 config.js 並接 Auth 後就用到 email 登入。")};
+    $("#loginBtn").onclick=()=>auth("login");$("#registerBtn").onclick=()=>auth("register");$("#logoutBtn").onclick=()=>auth("logout")}}
+
+/* ---- 導覽 / Sophie / 啟動 ---- */
 $$("nav [data-view]").forEach(b=>b.onclick=()=>{
   $$("nav [data-view]").forEach(x=>x.classList.toggle("active",x===b));
   $$(".view").forEach(v=>v.classList.toggle("active",v.id==="view-"+b.dataset.view))});
 $("#sophieBtn").onclick=()=>{
-  openSheet(`<div class="present-stage" id="presentStage"></div><h2 style="text-align:center">Sophie 秘書</h2>
-  <p>話我知想做咩，我自動分派俾合適同事跟進。</p></div>
-  <textarea id="sophieText" rows="3" placeholder="例：幫我搵餐廳／記帳／睇股票"></textarea>
+  openSheet(`<div class="present-stage" id="presentStage"></div>
+  <h2 style="text-align:center;margin:12px 0 4px">Sophie 秘書</h2>
+  <p class="hint" style="text-align:center">話我知想做咩，我自動分派俾合適同事，跟進到匯報。</p>
+  <div class="chip-row">${["搵餐廳","幫我記帳","睇股票","安排訓練","教我用 OneCorp"].map(x=>`<button class="chip sophie-chip">${x}</button>`).join("")}</div>
+  <textarea id="sophieText" rows="3" placeholder="例：幫我搵12月31號餐廳"></textarea>
   <button class="primary" id="sophieGo" style="width:100%">交低俾 Sophie</button>`);
-  if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),COLLEAGUES.find(c=>c.id==="sophie"));
+  if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),byId("sophie"));
+  $$(".sophie-chip").forEach(b=>b.onclick=()=>{$("#sophieText").value=b.textContent});
   $("#sophieGo").onclick=()=>{const v=$("#sophieText").value.trim();if(!v)return;
-    const c=assign(v);createTask(c,v+"（Sophie 分派俾 "+c.name+"）")}};
+    createTask(assign(v),v,true)}};
 $("#sheetClose").onclick=()=>$("#sheet").classList.add("hidden");
-$("#importBtn").onclick=()=>addDraft($("#importText").value);
-$("#addStock").onclick=()=>{const code=$("#stockCode").value.trim().toUpperCase();if(!code)return;
-  watch.unshift({code});store.set("watch",watch);$("#stockCode").value="";renderWatch()};
-/* 登入預留：AI Studio 接 Firebase Auth 後填 window.__onecorpAuth */
-async function authAction(kind){
-  if(window.__onecorpAuth){try{await window.__onecorpAuth(kind,$("#email").value,$("#password").value);
-    $("#authState").textContent="已登入，資料同步 Firestore。";$("#modeBadge").textContent="雲端模式";return}
-    catch(e){alert(e.message);return}}
-  alert("未接 Firebase Auth，而家係本機模式。AI Studio 接好 config.js 後就用到 email 登入。");
-}
-$("#loginBtn").onclick=()=>authAction("login");
-$("#registerBtn").onclick=()=>authAction("register");
-$("#logoutBtn").onclick=()=>authAction("logout");
-/* 啟動 */
+$("#sheet").addEventListener("click",e=>{if(e.target.id==="sheet")$("#sheet").classList.add("hidden")});
+const hour=new Date().getHours();
+$("#greet").textContent=(hour<12?"早晨":hour<18?"午安":"晚安")+"，Lam";
 $("#dateLine").textContent=new Date().toLocaleDateString("zh-HK",{month:"long",day:"numeric",weekday:"short"})+"・OneCorp";
-renderOffice();renderTasks();renderMoney();renderWatch();renderDuties();
-const imp=new URLSearchParams(location.search).get("import");
-if(imp){document.querySelector('[data-view="tools"]').click();addDraft(imp)}
-const splash=$("#splash"),hide=()=>{splash.style.opacity=0;setTimeout(()=>splash.remove(),480)};
+renderAll();
+const qs=new URLSearchParams(location.search),imp=qs.get("import");
+if(imp){toolTab="money";document.querySelector('[data-view="tools"]').click();addDraft(imp,true);renderAll()}
+const splash=$("#splash"),hide=()=>{if(!splash.isConnected)return;splash.style.opacity=0;setTimeout(()=>splash.remove(),480)};
 splash.onclick=hide;
-const qs=new URLSearchParams(location.search);
-if(qs.has("preview")){splash.remove();
-  const pc=COLLEAGUES.find(c=>c.id===qs.get("present"));if(pc)colleagueSheet(pc)}
+if(qs.has("preview")||imp){splash.remove();
+  const pc=byId(qs.get("present"));if(pc)colleagueSheet(pc,qs.get("tab")||"簡報");
+  if(qs.get("view"))document.querySelector(`[data-view="${qs.get("view")}"]`)?.click();
+  if(qs.get("tool")){toolTab=qs.get("tool");renderTools()}}
 else setTimeout(hide,2900);
 if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
-window.OneCorp={parsePayment,assign,COLLEAGUES};
+window.OneCorp={parsePayment,assign,COLLEAGUES,RESTAURANTS};

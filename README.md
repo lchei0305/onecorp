@@ -1,44 +1,43 @@
 # OneCorp Web App
 
-Lam 嘅個人 AI 公司：11 位同事真 3D 木色辦公室（黑底 app、Three.js 本地打包 three.min.js）、秘書 Sophie 自動分派、
-Marcus 記帳、Evelyn 盯盤、自動工作、匯報＋老闆意見。手機優先 PWA。
+Lam 嘅個人 AI 公司，照 Muse Space 版規格重做：黑底 app、木色 3D 辦公室、
+深灰卡、白字、青綠主按鈕、金色批准提示。手機優先 PWA。
 
-## 而家用到（本機模式）
-直接開 `index.html` 或部署到任何靜態 hosting：
-- 辦公室撳同事吩咐、底部 ＋ 搵 Sophie 自動分派
-- 任務中心睇匯報、俾意見、批准
-- Marcus 貼付款通知整草稿（AlipayHK 短訊／PayMe Gmail／八達通增值），
-  疑似重複會標示，確認先入帳；捷徑連結：`你的網址/?import=<通知文字>`
-- Evelyn 盯盤清單（未接行情，價格標「未能核實」，唔自動買賣）
-- 自動工作開關；資料存 localStorage
+## 版面
+- 細置中封面：四盞天花燈近至遠逐盞開、遠處門打開、粗體 OneCorp 貼門口，撳一下跳過
+- 木色辦公室：11 位同事各有樣（Claire 金色波浪髮、Evelyn 黑 bob 眼鏡、Victoria 馬尾雀斑、
+  Sophie 髻加珊瑚頸巾等），大部分坐枱打字／睇文件，偶然行走廊唔穿枱，名牌細唔遮樣
+- 底部中間 ＋ 快捷搵秘書 Sophie，上面冇重複秘書橫額
+- 撳同事：匯報場景企喺板旁、置中全身連鞋、頭頂留空；分頁 簡報／表格／對話／更多
+- 報告結論先行、精簡卡片、詳細先展開；下面老闆意見輸入欄＋快捷 chips
 
-## Google AI Studio 接 Firebase 步驟
-1. AI Studio 連 GitHub repo `lchei0305/onecorp`，拎呢包 code。
-2. Firebase project：`onecorp-de24a`（已開）。開 Authentication → Email/密碼；
-   Firestore Database（asia-east2 香港）；Hosting。
-3. 專案設定 → 加 Web app，複製 firebaseConfig 填入 `config.js`
-   （apiKey 係公開識別碼，唔係秘密；真正保安靠 `firestore.rules`）。
-4. 用 Firebase JS SDK 接 Auth，設定 `window.__onecorpAuth(kind,email,password)`
-   同 `window.__onecorpFirestoreSync(key,value)`（寫去 `users/{uid}/data/{key}`），
-   app.js 已預留呢兩個接入點，未接就自動本機 fallback。
-5. Gemini：**唔好將 API key 放前端**。部署 `functions/`，
-   `firebase functions:secrets:set GEMINI_API_KEY`，
-   之後將 function 網址填入 `config.js` 嘅 `geminiEndpoint`。
-   用戶吩咐同事時前端會 POST 去後端，Gemini 做腦寫報告。
-6. 自動工作：`functions/index.js` 有每日 08:30 排程範例，
-   按需要加 Evelyn 盯盤、Marcus 每晚對數等排程。
-7. 部署：`firebase deploy`。之後 iPhone Safari 開網址 →
-   分享 → 加至主畫面，就有 app icon；捷徑自動記帳連結亦即刻用到。
+## 功能（本機模式即用）
+- Sophie 自動分派＋跟進；同事接力（Evelyn→Marcus→Claire 等）
+- Claire 餐廳可點擊表格（OpenRice／IG 連結、分頁、CSV 下載）
+- Marcus 記帳：貼通知／截圖／金額 chip／`?import=` 捷徑連結，先出待確認草稿，
+  疑似重複標示、退款唔當開支、每晚 21:00 對數提醒，確認先入帳
+- Evelyn 盯盤：買入區／目標賣出／止蝕／注碼／最壞虧損／風險，
+  未接行情標「價格未能核實」連來源時間欄，虛線預測標明唔係保證，唔自動買賣
+- 自動工作：開關／時間表／即刻做，每日 08:30 全公司開工
+- Dr. Alan 教材庫 10 頁投影片；podcast 未放入，語音只支援普通話冇廣東話聲線
+- Lucas 短劇工作室（意念→劇本分鏡，AI 短片要接後端）、Coach Ryan 打卡、
+  Vance／Nathan／Victoria／Harrison 各自職責同自動工作
+- 公司記憶：`memory-seed.json`＋工具頁可改，Gemini 做嘢時餵返
 
-## 檔案
-- `index.html` / `styles.css` / `app.js` — PWA 本體（無框架，AI Studio 易改）
-- `office3d.js` + `three.min.js` — 3D 辦公室同匯報場景（唔好刪，刪咗會變平面）
-- `preview/` — 手機／桌面預覽截圖
-- `config.js` — Firebase / Gemini endpoint 設定（無秘密）
-- `firebase.json` / `firestore.rules` — Hosting + 資料保安規則
-- `functions/` — Gemini 後端 + 定時自動工作範例
-- `tests/parser.test.js` — 付款通知解析測試：`node tests/parser.test.js`
+## 接 Firebase + Gemini（唔使 Google AI Studio 都得）
+1. Firebase project `onecorp-de24a`：開 Authentication（Email/密碼）、
+   Firestore（asia-east2）、Hosting。
+2. 加 Web app，firebaseConfig 填入 `config.js`（apiKey 係公開識別碼；
+   保安靠 `firestore.rules`，用戶只讀寫自己 `users/{uid}/data/{key}`）。
+3. 接 Auth 後設定 `window.__onecorpAuth`、`window.__onecorpFirestoreSync`、
+   `window.__onecorpIdToken`（app.js 已預留，未接自動本機 fallback）。
+4. Gemini 只經後端：部署 `functions/`，
+   `firebase functions:secrets:set GEMINI_API_KEY`，key 只放 Firebase Secret，
+   唔入前端／GitHub。`askGemini` 已驗證 Firebase Auth ID token，
+   未登入唔可以用。endpoint 填入 `config.js` 嘅 `geminiEndpoint`。
+5. `firebase deploy` 後 iPhone Safari 開網址 → 分享 → 加至主畫面；
+   捷徑自動記帳連結即刻用到。
+6. 如要升級 Blaze 或任何收費，先停低確認費用。
 
 ## 紅線
-郁錢、股票買賣、訂位：同事只會建議同等老闆批准，唔會自動執行。
-股價新聞未核實會標明，唔虛構。
+郁錢、股票買賣、訂位：同事只建議，等 Lam 批准。股價新聞未核實標明，唔虛構。

@@ -1,0 +1,9 @@
+{
+  "owner": "Lam",
+  "language": "zh-HK",
+  "timezone": "Asia/Hong_Kong",
+  "preferences": ["電話優先、圖像主導、版面精簡", "報告結論先行、精簡卡片、詳細先展開", "黑底 app、木色辦公室、深灰卡、青綠按鈕、金色批准提示"],
+  "dinner_2026_12_31": {"people": 2, "budget_hkd_total": 600, "avoid": ["生蠔", "海鮮為主"], "booking": "未訂位，訂位付款前必須等 Lam 批准"},
+  "payment_sources": ["AlipayHK 短訊", "PayMe Gmail", "八達通通知"],
+  "red_lines": ["唔自動郁錢", "唔自動買賣股票", "唔自動訂位付款", "股價新聞未核實要標明，唔虛構"]
+}

@@ -9,50 +9,31 @@
   <div class="lamp l1"></div><div class="lamp l2"></div><div class="lamp l3"></div><div class="lamp l4"></div>
   <div class="door"><i></i></div><div class="splash-name">OneCorp</div>
 </div></div>
-
-<header><div><small id="dateLine"></small><h1>午安，Lam</h1></div><span id="modeBadge" class="badge">本機模式</span></header>
-
+<header><div><small id="dateLine"></small><h1 id="greet">午安，Lam</h1></div><span id="modeBadge" class="badge">本機模式</span></header>
 <main>
 <section id="view-office" class="view active">
-  <div class="office" id="office3d" aria-label="OneCorp 3D 辦公室，撳同事吩咐佢"></div>
-  <p class="hint">撳同事吩咐佢；底部中間 ＋ 快捷搵秘書 Sophie。</p>
+  <div class="office-wrap"><div class="office" id="office3d" aria-label="OneCorp 木色辦公室，撳同事吩咐佢"></div>
+  <div class="office-tag">十一名同事・開工</div></div>
+  <div class="stat-row" id="statRow"></div>
   <div id="pendingBox"></div>
+  <div class="card slim"><h3>今日公司</h3><div id="todayBox"></div></div>
 </section>
-
-<section id="view-people" class="view"><h2>同事</h2><div id="peopleList" class="grid"></div></section>
-
-<section id="view-tasks" class="view"><h2>任務中心</h2><div id="taskList"></div></section>
-
+<section id="view-people" class="view"><h2>同事</h2><p class="hint">撳同事入匯報場景，企喺板旁向你匯報。</p><div id="peopleList" class="grid"></div></section>
+<section id="view-tasks" class="view"><h2>任務中心</h2><div class="chip-row" id="taskFilter"></div><div id="taskList"></div></section>
 <section id="view-tools" class="view"><h2>工具</h2>
-  <div class="card"><h3>Marcus 快速記帳</h3>
-    <p>貼付款通知文字，整待確認草稿；確認先入帳。捷徑可用 <code>?import=通知文字</code> 連結自動開。</p>
-    <textarea id="importText" rows="3" placeholder="例：[AlipayHK]於…支付 HKD58.00"></textarea>
-    <button class="primary" id="importBtn">整草稿</button>
-    <div id="draftList"></div><h4>已入帳</h4><div id="expenseList"></div>
-  </div>
-  <div class="card"><h3>Evelyn 盯盤</h3><p class="warn">未接行情 API：價格未能核實，唔會虛構。唔自動買賣。</p>
-    <div class="row"><input id="stockCode" placeholder="股票代號 例 NVDA"><button id="addStock">加入</button></div>
-    <div id="watchList"></div>
-  </div>
-  <div class="card"><h3>自動工作</h3><div id="dutyList"></div></div>
-  <div class="card"><h3>登入</h3><p id="authState">未接 Firebase：而家用本機模式，資料存呢部裝置。</p>
-    <input id="email" type="email" placeholder="Email" autocomplete="email">
-    <input id="password" type="password" placeholder="密碼" autocomplete="current-password">
-    <div class="row"><button id="loginBtn" class="primary">登入</button><button id="registerBtn">註冊</button><button id="logoutBtn">登出</button></div>
-  </div>
+  <div class="chip-row" id="toolTabs"></div>
+  <div id="toolBody"></div>
 </section>
 </main>
-
 <div id="sheet" class="sheet hidden"><div class="sheet-card">
-  <button class="close" id="sheetClose">✕</button><div id="sheetBody"></div>
+  <button class="close" id="sheetClose" aria-label="關閉">✕</button><div id="sheetBody"></div>
 </div></div>
-
 <nav>
-  <button data-view="office" class="active">辦公室</button>
-  <button data-view="people">同事</button>
+  <button data-view="office" class="active"><span>⌂</span>辦公室</button>
+  <button data-view="people"><span>◎</span>同事</button>
   <button id="sophieBtn" class="plus" aria-label="吩咐秘書 Sophie">＋</button>
-  <button data-view="tasks">任務中心</button>
-  <button data-view="tools">工具</button>
+  <button data-view="tasks"><span>▤</span>任務中心</button>
+  <button data-view="tools"><span>⚙</span>工具</button>
 </nav>
 <script src="three.min.js"></script>
 <script src="config.js"></script><script src="office3d.js"></script><script src="app.js"></script>
