@@ -9,31 +9,37 @@
   <div class="lamp l1"></div><div class="lamp l2"></div><div class="lamp l3"></div><div class="lamp l4"></div>
   <div class="door"><i></i></div><div class="splash-name">OneCorp</div>
 </div></div>
-<header><div><small id="dateLine"></small><h1 id="greet">午安，Lam</h1></div><span id="modeBadge" class="badge">本機模式</span></header>
+<header id="appHeader"><div><small id="dateLine"></small><h1 id="greet">晚安，Lam</h1></div>
+<button id="approvePill" class="approve-pill">3 件等你批准</button><span id="modeBadge" hidden>本機模式</span></header>
 <main>
 <section id="view-office" class="view active">
-  <div class="office-wrap"><div class="office" id="office3d" aria-label="OneCorp 木色辦公室，撳同事吩咐佢"></div>
-  <div class="office-tag">十一名同事・開工</div></div>
-  <div class="stat-row" id="statRow"></div>
+  <div class="office-wrap"><div class="office" id="office3d" aria-label="OneCorp 木色辦公室，撳同事名牌吩咐佢"></div>
+    <div class="seated-badge"><i></i>十一位同事在座</div>
+    <div class="office-seg" role="tablist">
+      <button data-seg="全景" class="on">全景</button><button data-seg="團隊">團隊</button><button data-seg="休息區">休息區</button>
+    </div>
+    <div id="nameplates"></div>
+  </div>
+  <p class="office-caption">撳同事名牌就入去吩咐佢・大部分時間佢哋坐喺自己枱做嘢</p>
   <div id="pendingBox"></div>
+</section>
+<section id="view-people" class="view"><div id="peopleList" class="name-grid"></div><div id="colleagueBody"></div></section>
+<section id="view-tasks" class="view"><h2>任務中心</h2>
+  <div class="stat-row" id="statRow"></div>
   <div class="card slim"><h3>今日公司</h3><div id="todayBox"></div></div>
-</section>
-<section id="view-people" class="view"><h2>同事</h2><p class="hint">撳同事入匯報場景，企喺板旁向你匯報。</p><div id="peopleList" class="grid"></div></section>
-<section id="view-tasks" class="view"><h2>任務中心</h2><div class="chip-row" id="taskFilter"></div><div id="taskList"></div></section>
+  <div class="chip-row" id="taskFilter"></div><div id="taskList"></div></section>
 <section id="view-tools" class="view"><h2>工具</h2>
-  <div class="chip-row" id="toolTabs"></div>
-  <div id="toolBody"></div>
-</section>
+  <div class="chip-row" id="toolTabs"></div><div id="toolBody"></div></section>
 </main>
 <div id="sheet" class="sheet hidden"><div class="sheet-card">
   <button class="close" id="sheetClose" aria-label="關閉">✕</button><div id="sheetBody"></div>
 </div></div>
 <nav>
-  <button data-view="office" class="active"><span>⌂</span>辦公室</button>
-  <button data-view="people"><span>◎</span>同事</button>
-  <button id="sophieBtn" class="plus" aria-label="吩咐秘書 Sophie">＋</button>
-  <button data-view="tasks"><span>▤</span>任務中心</button>
-  <button data-view="tools"><span>⚙</span>工具</button>
+  <button data-view="office" class="active"><span class="nav-ic">⌂</span>辦公室</button>
+  <button data-view="people"><span class="nav-ic">👥</span>同事</button>
+  <button id="sophieBtn" class="plus-wrap" aria-label="吩咐秘書 Sophie"><span class="plus">＋</span><small>Sophie</small></button>
+  <button data-view="tasks"><span class="nav-ic">▤<em id="taskBadge" class="nav-badge">3</em></span>任務中心</button>
+  <button data-view="tools"><span class="nav-ic">🔧</span>工具</button>
 </nav>
 <script src="three.min.js"></script>
 <script src="config.js"></script><script src="office3d.js"></script><script src="app.js"></script>
