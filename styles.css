@@ -74,19 +74,15 @@ a{color:#5eead4}
 body{padding:18px 14px 108px;max-width:520px}
 header{align-items:start}
 header small{font-size:15px;color:#d6d6da;letter-spacing:.02em}
-h1{font-size:38px;font-weight:900;margin:4px 0 14px;letter-spacing:.01em}
+h1{font-size:30px;font-weight:900;margin:4px 0 14px;letter-spacing:.01em}
 .approve-pill{background:var(--teal-bright);color:#06231f;border:0;border-radius:10px;
  font-size:16px;font-weight:800;padding:11px 14px;margin-top:26px;white-space:nowrap}
 .office-wrap{position:relative}
 .office{height:min(96vw,500px);min-height:400px;border-radius:22px;border:1px solid #3a2a1a}
-.seated-badge{position:absolute;top:14px;left:14px;z-index:3;background:rgba(10,8,6,.78);
- color:#f3d9ae;font-weight:700;font-size:15px;padding:9px 13px;border-radius:10px;
- display:flex;align-items:center;gap:8px}
-.seated-badge i{width:13px;height:13px;border-radius:50%;background:#fff;display:block}
-.office-seg{position:absolute;top:12px;right:12px;z-index:3;display:flex;gap:2px;
- background:rgba(8,8,8,.82);border:1px solid #2c2c2e;border-radius:14px;padding:4px}
-.office-seg button{background:none;border:0;color:#f3d9ae;font-size:16px;font-weight:700;
- padding:10px 13px;border-radius:10px}
+.office-seg{position:absolute;top:12px;right:12px;z-index:3;display:flex;gap:1px;
+ background:rgba(8,8,8,.82);border:1px solid #2c2c2e;border-radius:10px;padding:3px}
+.office-seg button{background:none;border:0;color:#f3d9ae;font-size:11px;font-weight:700;line-height:1.2;
+ padding:6px 8px;border-radius:7px;min-height:0}
 .office-seg button.on{background:var(--teal-bright);color:#06231f}
 #nameplates{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden;border-radius:22px}
 .nameplate{position:absolute;transform:translate(-50%,-100%);pointer-events:auto;cursor:pointer;
@@ -129,9 +125,8 @@ nav .plus-wrap{background:none;border:0;display:flex;flex-direction:column;align
 nav .plus{background:var(--teal-bright);color:#06231f;width:62px;height:62px;border-radius:50%;
  font-size:34px;font-weight:800;margin-top:-34px;display:grid;place-items:center;border:4px solid #111113}
 nav .plus-wrap small{display:none}
-@media(max-width:420px){h1{font-size:34px}.office{height:430px;min-height:430px}
- .office-seg button{font-size:14.5px;padding:9px 10px}.seated-badge{font-size:13.5px}
- .name-grid button{font-size:14px;padding:15px 2px}.present-stage{height:310px}}
+@media(max-width:420px){h1{font-size:27px}.office{height:430px;min-height:430px}
+ .office-seg button{font-size:11px;padding:6px 8px} .name-grid button{font-size:14px;padding:15px 2px}.present-stage{height:310px}}
 
 .office{height:460px;min-height:460px}.office-caption{font-size:14.5px}
 @media(max-width:420px){.office{height:438px;min-height:438px}}
@@ -141,10 +136,10 @@ nav .plus-wrap small{display:none}
 .nameplate b{font-size:6.8px;letter-spacing:.1px}.nameplate span{font-size:5.5px}
 .nameplate .st{position:static;display:block;transform:none;font-size:5.5px;padding:0 2px;border-radius:3px;margin-bottom:1px}
 #nameplates.plates-off{display:none}
-.plate-toggle{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:3;
- display:flex;align-items:center;gap:6px;background:rgba(8,8,8,.82);color:#f3d9ae;
- border:1px solid #2c2c2e;border-radius:999px;padding:7px 13px;font-size:13px;font-weight:700;cursor:pointer}
-.plate-toggle svg{width:17px;height:17px;display:block}
+.plate-toggle{position:absolute;left:12px;top:12px;z-index:3;
+ display:grid;place-items:center;width:36px;height:36px;min-height:0;padding:0;background:rgba(8,8,8,.82);color:#f3d9ae;
+ border:1px solid #2c2c2e;border-radius:50%;cursor:pointer}
+.plate-toggle svg{width:19px;height:19px;display:block}
 .plate-toggle[aria-pressed="false"]{color:#8e8e93}
 .plate-toggle[aria-pressed="false"] svg{opacity:.55}
 /* no visible scrollbar strip beside presenter/office (scroll still works) */
@@ -161,7 +156,7 @@ html::-webkit-scrollbar,body::-webkit-scrollbar,*::-webkit-scrollbar{width:0;hei
    Display 34/900 · Title 22/800 · Heading 17/800 · Body 15/400 ·
    Secondary 14 · Caption 13 · Micro-label 12. Weights: 400/600/700/800/900. */
 body{font-size:15px;line-height:1.55;letter-spacing:.01em}
-h1{font-size:34px;font-weight:900;line-height:1.2;letter-spacing:.01em;margin:4px 0 14px}
+h1{font-size:27px;font-weight:900;line-height:1.2;letter-spacing:.01em;margin:4px 0 14px}
 h2{font-size:22px;font-weight:800;line-height:1.3;margin:4px 0 10px}
 h3{font-size:17px;font-weight:800;line-height:1.35;margin:0 0 8px}
 h4{font-size:15px;font-weight:700;line-height:1.4;margin:14px 0 6px}
@@ -181,8 +176,8 @@ header small{font-size:14px;font-weight:600;letter-spacing:.02em}
 button{font-size:15px;font-weight:600;line-height:1.35}
 button.primary,button.approve{font-weight:800}
 .tabs button,.chip{font-size:14px;font-weight:700}
-.office-seg button,.person-tabs button,.name-grid button{font-size:15px;font-weight:700;line-height:1.3}
-.seated-badge{font-size:14px;font-weight:700}
+.person-tabs button,.name-grid button{font-size:15px;font-weight:700;line-height:1.3}
+.office-seg button{font-size:11px;font-weight:700;line-height:1.2}
 .approve-pill{font-size:15px;font-weight:800}
 .office-caption{font-size:14px;line-height:1.55;text-align:center}
 .present-name{font-size:15px;font-weight:800}
@@ -198,7 +193,75 @@ nav button{font-size:12px;font-weight:600;line-height:1.3}
 nav button.active{font-weight:800}
 .avatar{font-size:20px;font-weight:900}
 @media(max-width:420px){
- h1{font-size:32px}
- .office-seg button,.person-tabs button,.name-grid button{font-size:14px}
- .seated-badge{font-size:13px}
-}
+ h1{font-size:26px}
+ .person-tabs button,.name-grid button{font-size:14px}
+ .office-seg button{font-size:11px}
+ }
+
+/* ===== Video audit fixes: no overlap/truncation, unified teal selection ===== */
+img,canvas{max-width:100%}
+h2,h3,.task-title,.task-name{overflow-wrap:anywhere;line-height:1.4}
+.task-title{font-size:20px;margin:2px 34px 12px 0}
+.name-grid button{min-width:0;min-height:52px;overflow-wrap:anywhere;padding:12px 3px}
+.person-tabs button{min-width:0;overflow-wrap:anywhere;padding:12px 2px}
+.chip-row{scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch}
+.chip{scroll-snap-align:start;white-space:nowrap}
+.present-wrap{position:sticky;top:8px;z-index:5;box-shadow:0 10px 24px #000a}
+.present-stage{height:300px}
+.conclusion{clear:both;overflow-wrap:anywhere}
+.report-card,.card,.task{overflow-wrap:anywhere}
+.pager{align-items:stretch}.pager button{flex:1;min-width:0}
+.pager-n{align-self:center;color:var(--muted);font-size:13px;white-space:nowrap}
+a.btn{display:block;text-align:center;background:var(--card2);color:#5eead4;border:1px solid var(--border2);
+ border-radius:12px;padding:11px 8px;font-size:15px;font-weight:700;text-decoration:none;min-width:0}
+.rest-row{display:flex;gap:12px;align-items:flex-start}
+.rank{flex:0 0 auto;width:30px;height:30px;border-radius:9px;background:var(--teal-bright);color:#06231f;
+ display:grid;place-items:center;font-weight:900}
+.rest-main{flex:1;min-width:0}
+.guide{border-top:1px solid var(--border);margin-top:16px;padding-top:14px}
+.guide ol{padding-left:22px;margin:10px 0}.guide li{margin:8px 0;overflow-wrap:anywhere}
+.attention-box{border:1px solid var(--gold);border-radius:14px;padding:13px;margin-top:14px;line-height:1.55}
+.card .card{margin:10px 0;padding:13px}
+.conv details{margin-top:8px}.conv summary{cursor:pointer;color:#5eead4;font-weight:700;padding:6px 0}
+.fb-line{color:var(--gold-soft)}
+.long-text{white-space:normal;line-height:1.7}
+button.danger{background:#3a1712;color:#ff9d8f;border-color:#7a352a;font-weight:800}
+.empty{text-align:center;padding:26px 16px}
+.duty{flex-wrap:wrap}.duty>div:first-child{flex:1;min-width:170px;overflow-wrap:anywhere}
+.kv b{overflow-wrap:anywhere;min-width:0}
+table{display:block;overflow-x:auto}
+.sheet-card{padding-bottom:calc(34px + env(safe-area-inset-bottom))}
+.sticky-actions{position:sticky;bottom:0;background:var(--card);padding:10px 0 calc(6px + env(safe-area-inset-bottom));z-index:4}
+label{display:block;min-width:0}
+@media(max-width:420px){.present-stage{height:285px}.person-tabs button{font-size:13.5px}}
+
+/* ===== Typography first (Lam): one scale, comfortable phone reading =====
+   Display 32/900 · Page 22/800 · Card title 17/800 · Body 15/400 lh1.65
+   Secondary 14 · Caption 13 · Micro 12. No letter-spacing on Chinese. */
+body{font-size:15px;line-height:1.65;letter-spacing:0}
+h1{font-size:26px;line-height:1.25;margin:2px 0 12px}
+h2{font-size:22px;line-height:1.35;margin:2px 0 12px}
+h3{font-size:17px;line-height:1.4;margin:0 0 8px}
+h4{font-size:15px;line-height:1.45;margin:16px 0 8px}
+p{margin:8px 0;line-height:1.65}
+small{font-size:13px;line-height:1.55}
+.hint{font-size:13px;line-height:1.65;margin:6px 0 10px}
+.card,.task,.report-card{padding:16px;margin:12px 0;line-height:1.65}
+.board{padding:14px;line-height:1.7}
+.rc{padding:12px;line-height:1.6}
+button{min-height:44px;padding:10px 14px;line-height:1.4}
+.chip,.tabs button{min-height:40px;padding:9px 15px}
+input,textarea,select{padding:12px 13px;line-height:1.55;margin:6px 0 10px}
+textarea{resize:vertical}
+.conclusion{font-size:17px;line-height:1.55;padding:16px;margin:12px 0}
+.kv,.duty{padding:10px 0;line-height:1.6}
+.name-grid button,.person-tabs button{line-height:1.35}
+.office-seg button{line-height:1.2}
+.office-caption{font-size:13px;line-height:1.5;margin:10px 2px 4px;white-space:nowrap;text-wrap:nowrap}
+.guide{line-height:1.7}
+.slide{padding:20px}.slide p{line-height:1.65}
+nav button{min-height:0}
+h1,h2,h3,.conclusion,.task-title{text-wrap:balance}
+.guide code{font-size:12.5px;line-height:1.6}
+.export-row{display:grid;grid-template-columns:1fr 1fr}
+.export-row button{min-width:0;white-space:nowrap}

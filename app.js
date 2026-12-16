@@ -31,7 +31,7 @@ const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))?
 let tasks=store.get("tasks",[]),drafts=store.get("drafts",[]),expenses=store.get("expenses",[]),
  watch=store.get("watch",[{code:"NVDA",buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"}]),
  duties=store.get("duties",null),fitness=store.get("fitness",{}),episodes=store.get("episodes",[]),
- memorySeed=store.get("memory",null),toolTab="money",taskFilter="全部",tablePage=0,slideIdx=0;
+ memorySeed=store.get("memory",null),toolTab="money",taskFilter="全部",taskColleague="全部",reportTab="簡報",tablePage=0,slideIdx=0;
 if(!duties){duties=COLLEAGUES.map(c=>({id:c.id,on:true,schedule:c.id==="claire"?"每日 08:30":c.id==="evelyn"?"交易時段":c.id==="marcus"?"每晚 21:00 對數":c.id==="ryan"?"朝早訓練／20:00 check":c.id==="sophie"?"全日跟進":"每日"}));store.set("duties",duties)}
 if(!memorySeed){memorySeed={avoid:"生蠔、海鮮為主",budget:"二人約 HK$600",style:"電話優先、精簡卡片、結論先行"};store.set("memory",memorySeed)}
 if(!tasks.length){tasks=[
@@ -158,7 +158,7 @@ function renderPeople(){
         <div class="rc"><b>紅線</b>郁錢／買賣／訂位等你批准</div>
       </div>
       <div class="board"><b>${esc(reportPages(c,last)[Math.min(reportPage,reportPages(c,last).length-1)].title)}</b><br>${reportPages(c,last)[Math.min(reportPage,reportPages(c,last).length-1)].lines.map(esc).join("<br>")}</div>
-      <div class="pager"><button id="rpPrev">上一頁</button><button id="rpNext">下一頁</button></div>
+      <div class="pager"><button id="rpPrev">← 上一頁</button><span class="pager-n">${reportPage+1}／${reportPages(c,last).length}</span><button class="primary" id="rpNext">下一頁 →</button></div>
       ${exportRowHtml()}
       <div class="chip-row">${["做得好，繼續","太長，精簡啲","加多啲數據","改方向"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
       <textarea id="fbText" rows="2" placeholder="老闆意見：對報告有咩要改？"></textarea>
@@ -189,18 +189,20 @@ function renderPeople(){
     const wb=$("#workBody");
     if(workSub==="表格"){wb.innerHTML=`<h3>${c.name} 表格</h3>`+tableHtml(c);bindTable(c)}
     else if(workSub==="對話"){const mine=tasks.filter(t=>t.colleague===c.id);
-      wb.innerHTML=mine.length?mine.map(t=>`<div class="card"><b>老闆：</b>${esc(t.text)}<br><small>${new Date(t.at).toLocaleString("zh-HK")}｜${esc(t.status)}</small><div class="board">${esc(t.report).replace(/\n/g,"<br>")}</div>${t.feedback.map(f=>`<p>老闆意見：${esc(f)}</p>`).join("")}</div>`).join(""):'<p class="hint">未有對話。</p>'}
+      wb.innerHTML=mine.length?mine.map(t=>`<div class="card conv"><b>老闆：</b>${esc(t.text)}<br><small>${new Date(t.at).toLocaleString("zh-HK")}｜${esc(t.status)}</small><details><summary>展開 ${c.name} 回覆</summary><div class="board">${esc(t.report).replace(/\n/g,"<br>")}</div></details>${t.feedback.map(f=>`<p class="fb-line">老闆意見：${esc(f)}</p>`).join("")}</div>`).join("")+`<div class="card"><h3>俾意見</h3><div class="chip-row">${["太貴，平衡啲","唔啱口味，換過","再俾多啲選擇","做得好"].map(x=>`<button class="chip conv-chip">${x}</button>`).join("")}</div><textarea id="convFb" rows="2" placeholder="意見／叫 ${c.name} 點改？"></textarea><button class="primary" id="convFbBtn" style="width:100%">叫佢改</button></div>`:'<p class="hint">未有對話，撳「吩咐」開工。</p>';
+      $$(".conv-chip").forEach(b=>b.onclick=()=>{$("#convFb").value=b.textContent});
+      const cfb=$("#convFbBtn");if(cfb)cfb.onclick=()=>{const v=$("#convFb").value.trim(),t=mine[0];if(!v||!t)return;t.feedback.push(v);t.report+="\n已按老闆意見修訂："+v;t.status="等你批准";store.set("tasks",tasks);renderAll();renderPeople()}}
     else{wb.innerHTML=moreHtml(c,duty);bindMore(c)}}}
 let workSub="表格";
 function tableHtml(c){
   if(c.id==="claire"){
     const per=4,pages=Math.ceil(RESTAURANTS.length/per),rows=RESTAURANTS.slice(tablePage*per,tablePage*per+per);
     return`<p class="hint">12月31日晚餐候選（清單共 47 間，呢度顯示排名前 ${RESTAURANTS.length} 間）。二人約 HK$600、唔食生蠔海鮮；空位同節日條款未核實，未訂位。</p>
-    ${rows.map(r=>`<div class="card" style="margin:10px 0"><b>${esc(r[0])}</b>｜${esc(r[1])}・${esc(r[2])}
+    ${rows.map((r,i)=>`<div class="card rest-row" style="margin:10px 0"><span class="rank">${tablePage*per+i+1}</span><div class="rest-main"><b>${esc(r[0])}</b><br><small>${esc(r[1])}・${esc(r[2])}</small>
     <div class="kv"><span>估計二人</span><b>${esc(r[3])}</b></div>
     <p class="hint">${esc(r[4])}</p>
-    <div class="row"><a target="_blank" rel="noopener" href="https://www.openrice.com/zh/hongkong/restaurants?what=${encodeURIComponent(r[0])}"><button style="width:100%">OpenRice</button></a>
-    <a target="_blank" rel="noopener" href="https://www.instagram.com/explore/search/keyword/?q=${encodeURIComponent(r[0]+" Hong Kong")}"><button style="width:100%">IG</button></a></div></div>`).join("")}
+    <div class="row"><a class="btn" target="_blank" rel="noopener" href="https://www.openrice.com/zh/hongkong/restaurants?what=${encodeURIComponent(r[0])}">OpenRice ↗</a>
+    <a class="btn" target="_blank" rel="noopener" href="https://www.instagram.com/explore/search/keyword/?q=${encodeURIComponent(r[0]+" Hong Kong")}">IG ↗</a></div></div></div>`).join("")}
     <div class="row" style="margin-top:10px"><button id="pgPrev" ${tablePage===0?"disabled":""}>上一頁</button>
     <button disabled>第 ${tablePage+1}／${pages} 頁</button>
     <button id="pgNext" ${tablePage>=pages-1?"disabled":""}>下一頁</button></div>
@@ -211,17 +213,17 @@ function tableHtml(c){
   return`<table><tr><th>項目</th><th>內容</th></tr><tr><td>職責</td><td>${c.duty}</td></tr>
   <tr><td>自動工作</td><td>${esc(duties.find(d=>d.id===c.id).schedule)}</td></tr>
   <tr><td>紅線</td><td>郁錢／買賣／訂位等老闆批准</td></tr></table>`}
-function bindTable(c){
+function bindTable(c,refresh){refresh=refresh||renderPeople;
   if(c.id!=="claire")return;
   const prev=$("#pgPrev"),next=$("#pgNext");
-  if(prev)prev.onclick=()=>{tablePage--;renderPeople()};
-  if(next)next.onclick=()=>{tablePage++;renderPeople()};
+  if(prev)prev.onclick=()=>{tablePage--;refresh()};
+  if(next)next.onclick=()=>{tablePage++;refresh()};
   $("#csvBtn").onclick=()=>{
     const csv="餐廳,地區,菜式,估計二人,備註\n"+RESTAURANTS.map(r=>r.map(x=>'"'+x.replace(/"/g,'""')+'"').join(",")).join("\n");
     const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv"}));
     a.download="onecorp-restaurants.csv";a.click();URL.revokeObjectURL(a.href)}}
 function watchHtml(){
-  return`<p class="warn">長期盯盤：未接 Finnhub 行情，價格未能核實（來源：待接 Finnhub，時間：—），唔虛構、唔自動買賣。接好後端 finnhubEndpoint（key 放 Secret）就會顯示真價、來源同時間。</p>
+  return`<p class="warn">未接 Finnhub 行情，價格未能核實。唔虛構、唔自動買賣。接好後端就會顯示真價、來源同時間。</p>
   <button class="primary" id="finnhubBtn" style="width:100%">更新行情（Finnhub）</button>
   <p class="hint" id="finnhubStatus"></p>
   ${watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> ${w.price?`<span>${esc(w.price)}（${esc(w.source||"Finnhub")}・${esc(w.at||"")}）</span>`:'<span class="warn">價格未能核實</span>'}
@@ -303,7 +305,7 @@ function bindMore(c){
 function moneyHtml(){
   const total=expenses.filter(e=>!e.refund).reduce((s,e)=>s+e.amount,0);
   return`<div class="card"><h3>Marcus 快速記帳</h3>
-   <p class="hint">貼通知、揀截圖、或用捷徑連結 <code>?import=通知文字</code>，先出待確認草稿；退款唔當開支；確認先入帳。</p>
+   <p class="hint">貼通知、揀截圖或用捷徑連結，先出草稿。你確認，先入帳。退款唔當開支。</p>
    <textarea id="importText" rows="3" placeholder="例：[AlipayHK]於…支付 HKD58.00"></textarea>
    <div class="row"><button class="primary" id="importBtn">整草稿</button>
    <label style="flex:1"><span class="chip" style="display:block;text-align:center;padding:11px">揀截圖</span>
@@ -317,8 +319,8 @@ function moneyHtml(){
    <h4>已入帳・合共 ${money(total)}</h4>
    ${expenses.map(e=>`<p>${money(e.amount)}｜${esc(e.merchant)} <small>${new Date(e.at).toLocaleString("zh-HK")}</small></p>`).join("")||'<p class="hint">未有入帳。</p>'}
 
-   <div class="card guide"><h3>iPhone 捷徑自動記帳（Ching 式）</h3>
-   <p>付款通知一到，捷徑自動開下面連結，Marcus 即刻整待確認草稿；重複通知會標「疑似重複」，你確認先入帳。</p>
+   <div class="guide"><h3>iPhone 捷徑自動記帳（Ching 式）</h3>
+   <p>付款通知一到，捷徑自動開連結，Marcus 即刻整草稿。重複會標「疑似重複」，你確認先入帳。</p>
    <p><code id="importUrl"></code></p>
    <button class="primary" id="copyImport" style="width:100%">複製 ?import= 連結</button>
    <ol>
@@ -328,7 +330,7 @@ function moneyHtml(){
    <li>加入動作「開啟 URL」，貼上面連結，再喺尾加通知文字變數（捷徑輸入／通知內容）</li>
    <li>AlipayHK 本身冇電話通知，靠訊息嗰條；同一筆兩個通知都到，草稿會查重</li>
    </ol></div>
-   <div class="card attention"><b>每晚對數提醒 21:00</b><br><small>未確認草稿 ${drafts.length} 筆；疑似重複 ${drafts.filter(d=>d.status==="疑似重複").length} 筆。</small></div></div>`}
+   <div class="attention-box"><b>每晚對數提醒 21:00</b><br><small>未確認草稿 ${drafts.length} 筆；疑似重複 ${drafts.filter(d=>d.status==="疑似重複").length} 筆。</small></div></div>`}
 function bindMoney(refresh){
   const iu=$("#importUrl");
   if(iu)iu.textContent=location.origin+location.pathname+"?import=";
@@ -350,23 +352,61 @@ function bindWatch(refresh){
     watch.unshift({code,buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"});
     store.set("watch",watch);renderAll();refresh()};
   $$("[data-delstock]").forEach(b=>b.onclick=()=>{watch.splice(+b.dataset.delstock,1);store.set("watch",watch);refresh()})}
-function openReport(task){
+function openReport(task,tab){
+  if(tab)reportTab=tab;
   const c=byId(task.colleague)||COLLEAGUES[0];
-  openSheet(`<div class="present-stage" id="presentStage"></div>
-  <h2 style="text-align:center;margin:12px 0 8px">${c.name} 匯報</h2>
-  <div class="board">${esc(task.report).replace(/\n/g,"<br>")}</div>
-  <p>狀態：<b>${esc(task.status)}</b>${task.relay?.length?`｜接力：${task.relay.map(id=>byId(id).name).join(" → ")}`:""}</p>
-  <div class="chip-row">${["做得好","太長，精簡啲","加數據","改方向"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
-  <textarea id="fbText" rows="2" placeholder="老闆意見：叫佢點改？"></textarea>
-  <div class="row"><button class="approve" id="approveBtn">批准</button><button id="fbBtn">俾意見改</button></div>
-  ${exportRowHtml()}
-  ${task.feedback.map(f=>`<p>老闆：${esc(f)}</p>`).join("")}`);
+  const tabs=`<div class="person-tabs task-tabs">${["簡報","表格","對話","更多"].map(t=>{
+    const n=t==="表格"&&c.id==="claire"?"表格 ("+RESTAURANTS.length+")":t==="對話"?"對話 ("+(task.feedback.length+1)+")":t;
+    return`<button data-rtab="${t}" class="${reportTab===t?"on":""}">${n}</button>`}).join("")}</div>`;
+  let body="";
+  if(reportTab==="簡報"){
+    const pages=reportPages(c,task),pg=pages[Math.min(reportPage,pages.length-1)];
+    body=`<div class="present-wrap"><div class="present-stage" id="presentStage"></div>
+    <div class="present-name">${c.name}<span>${c.role}</span></div></div>
+    <div class="conclusion">${esc(task.report.split("\n")[0])}</div>
+    <div class="report-card"><div class="rc-head"><b>${esc(pg.title)}</b><span>${Math.min(reportPage,pages.length-1)+1} / ${pages.length}</span></div>
+    <div class="board">${pg.lines.map(esc).join("<br>")}</div>
+    <div class="pager"><button id="rpPrev">← 上一頁</button><span class="pager-n">${Math.min(reportPage,pages.length-1)+1}／${pages.length}</span><button class="primary" id="rpNext">下一頁 →</button></div>
+    ${exportRowHtml()}</div>
+    <div class="row sticky-actions"><button class="approve" id="approveBtn">批准・叫佢繼續</button><button id="toChat">俾意見</button></div>`}
+  else if(reportTab==="表格")body=`<h3>${c.name} 表格</h3><div id="sheetTable">${tableHtml(c)}</div>${exportRowHtml()}`;
+  else if(reportTab==="對話")body=`
+    <div class="card conv"><b>老闆：</b>${esc(task.text)}<br><small>${new Date(task.at).toLocaleString("zh-HK")}</small></div>
+    <div class="card conv"><b>${c.name}：</b><details open><summary>收起回覆</summary><div class="board">${esc(task.report).replace(/\n/g,"<br>")}</div></details></div>
+    ${task.feedback.map(f=>`<div class="card conv"><b>老闆意見：</b>${esc(f)}</div>`).join("")}
+    <div class="chip-row">${["太貴，平衡啲","唔啱口味，換過","再俾多啲選擇","做得好"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
+    <textarea id="fbText" rows="2" placeholder="意見／叫 ${c.name} 點改？"></textarea>
+    <button class="primary" id="fbBtn" style="width:100%">叫佢改</button>`;
+  else body=`<div class="card"><h3>工作資料</h3>
+    <div class="kv"><span>同事</span><b>${c.name}・${c.role}</b></div>
+    <div class="kv"><span>狀態</span><b>${esc(task.status)}</b></div>
+    <div class="kv"><span>時間</span><b>${new Date(task.at).toLocaleString("zh-HK")}</b></div>
+    ${task.relay?.length?`<div class="kv"><span>接力</span><b>${task.relay.map(id=>byId(id).name).join(" → ")}</b></div>`:""}
+    <h4>完整報告</h4><div class="board long-text">${esc(task.report).replace(/\n/g,"<br>")}</div>
+    ${exportRowHtml()}
+    <button class="danger" id="delTask" style="width:100%">刪除呢件工作</button>
+    <p class="hint">刪除前會再問你確認，唔會誤刪。</p></div>`;
+  openSheet(`<p class="hint" style="margin:0 34px 6px 0">← ${c.name}・${c.role}｜${esc(task.status)}</p>
+  <h2 class="task-title">${esc(task.text)}</h2>${tabs}${body}`);
+  $$("[data-rtab]").forEach(b=>b.onclick=()=>openReport(task,b.dataset.rtab));
   bindExport(c,reportPages(c,task),c.name+" 匯報");
-  if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
-  $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
-  $("#approveBtn").onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderAll();openReport(task)};
-  $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;task.feedback.push(v);
-    task.report+="\n已按老闆意見修訂："+v;task.status="等你批准";store.set("tasks",tasks);renderAll();openReport(task)}}
+  if(reportTab==="簡報"){
+    if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
+    const n=reportPages(c,task).length;
+    $("#rpPrev").onclick=()=>{reportPage=Math.max(0,reportPage-1);openReport(task)};
+    $("#rpNext").onclick=()=>{reportPage=Math.min(n-1,reportPage+1);openReport(task)};
+    $("#approveBtn").onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderAll();openReport(task)};
+    $("#toChat").onclick=()=>openReport(task,"對話")}
+  if(reportTab==="表格"){bindTable(c,()=>openReport(task,"表格"));
+    if(c.id==="evelyn")bindWatch(()=>openReport(task,"表格"))}
+  if(reportTab==="對話"){
+    $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
+    $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;task.feedback.push(v);
+      task.report+="\n已按老闆意見修訂："+v;task.status="等你批准";store.set("tasks",tasks);renderAll();openReport(task,"對話")}}
+  if(reportTab==="更多"){$("#delTask").onclick=()=>{
+    if(!confirm("真係刪除「"+task.text+"」？刪咗冇得復原。"))return;
+    tasks=tasks.filter(t=>t.id!==task.id);store.set("tasks",tasks);
+    $("#sheet").classList.add("hidden");renderAll()}}}
 
 /* ---- 主畫面渲染 ---- */
 let officeStarted=false;
@@ -379,7 +419,15 @@ function renderAll(){
    <div class="stat"><b>11</b><span>同事在座</span></div>
    <div class="stat"><b>${pending}</b><span>等你批准</span></div>
    <div class="stat"><b>${drafts.length}</b><span>記帳草稿</span></div>`;
-  $("#pendingBox").innerHTML="";
+  {const pend=tasks.filter(t=>t.status==="等你批准").slice(0,3);
+  $("#pendingBox").innerHTML=pend.length?`<h3 style="margin-top:16px">等你批准</h3>`+pend.map(t=>{const c=byId(t.colleague);
+   return`<div class="task attention"><b>${c.name}・${c.role}</b><br>${esc(t.text)}
+   <br><small>${esc(t.report.split("\n")[0])}</small>
+   <div class="row" style="margin-top:10px"><button class="approve" data-pend-approve="${t.id}">批准・叫佢繼續</button>
+   <button data-pend-view="${t.id}">先睇報告</button></div></div>`}).join(""):"";
+  $$("[data-pend-view]").forEach(b=>b.onclick=()=>{reportPage=0;openReport(tasks.find(t=>t.id==b.dataset.pendView),"簡報")});
+  $$("[data-pend-approve]").forEach(b=>b.onclick=()=>{const t=tasks.find(t=>t.id==b.dataset.pendApprove);
+   t.status="已批准";store.set("tasks",tasks);renderAll()})}
   $("#todayBox").innerHTML=`
    <div class="kv"><span>Claire 每日簡報</span><b>08:30 自動</b></div>
    <div class="kv"><span>Evelyn 盯盤</span><b>${watch.length} 隻・未接行情</b></div>
@@ -391,23 +439,49 @@ function renderAll(){
   $("#taskFilter").innerHTML=["全部","等你批准","已批准","進行中"].map(f=>
     `<button class="chip ${f===taskFilter?"on":""}" data-filter="${f}">${f}</button>`).join("");
   $$("[data-filter]").forEach(b=>b.onclick=()=>{taskFilter=b.dataset.filter;renderAll()});
-  const shown=tasks.filter(t=>taskFilter==="全部"||t.status===taskFilter);
+  $("#taskColleague").innerHTML=["全部同事",...COLLEAGUES.map(c=>c.name)].map(f=>
+    `<button class="chip ${f===taskColleague||(f==="全部同事"&&taskColleague==="全部")?"on":""}" data-tcol="${f}">${f}</button>`).join("");
+  $$("[data-tcol]").forEach(b=>b.onclick=()=>{taskColleague=b.dataset.tcol==="全部同事"?"全部":b.dataset.tcol;renderAll()});
+  const shown=tasks.filter(t=>(taskFilter==="全部"||t.status===taskFilter)&&
+    (taskColleague==="全部"||byId(t.colleague)?.name===taskColleague));
   $("#taskList").innerHTML=shown.length?shown.map(t=>{const c=byId(t.colleague);
     return`<div class="task ${t.status==="等你批准"?"attention":""}"><b>${c?c.name:""}</b>｜${esc(t.status)}
-    <br>${esc(t.text)}<br><small>${new Date(t.at).toLocaleString("zh-HK")}</small>
-    <br><button data-task="${t.id}" style="margin-top:8px">睇匯報</button></div>`}).join("")
-    :'<p class="hint">未有任務，撳底部 ＋ 搵 Sophie。</p>';
-  $$("[data-task]").forEach(b=>b.onclick=()=>openReport(tasks.find(t=>t.id==b.dataset.task)));
+    <br><b class="task-name">${esc(t.text)}</b><br><small>${esc(t.report.split("\n")[0])}</small>
+    <br><small>${new Date(t.at).toLocaleString("zh-HK")}</small>
+    <div class="row" style="margin-top:10px">${t.status==="等你批准"?`<button class="approve" data-task-approve="${t.id}">批准・叫佢繼續</button>`:""}
+    <button data-task="${t.id}">先睇報告</button></div></div>`}).join("")
+    :`<div class="card empty"><p>呢個篩選之下未有工作。</p><button class="primary" id="emptyGo">去吩咐同事做新工作</button></div>`;
+  const eg=$("#emptyGo");if(eg)eg.onclick=()=>$("#sophieBtn").click();
+  $$("[data-task-approve]").forEach(b=>b.onclick=()=>{const t=tasks.find(t=>t.id==b.dataset.taskApprove);
+    t.status="已批准";store.set("tasks",tasks);renderAll()});
+  $$("[data-task]").forEach(b=>b.onclick=()=>{reportPage=0;openReport(tasks.find(t=>t.id==b.dataset.task),"簡報")});
   renderTools()}
 function renderTools(){
-  const tabs=[["money","記帳"],["watch","盯盤"],["duties","自動工作"],["materials","教材庫"],["more","更多"]];
+  const tabs=[["money","Marcus 記帳"],["trip","Nathan 行程"],["watch","Evelyn 盯盤"],["materials","Alan 教材庫"],["fitness","Ryan 健身打卡"],["duties","自動工作"],["more","更多"]];
   $("#toolTabs").innerHTML=tabs.map(([k,v])=>`<button class="chip ${k===toolTab?"on":""}" data-tool="${k}">${v}</button>`).join("");
   $$("[data-tool]").forEach(b=>b.onclick=()=>{toolTab=b.dataset.tool;renderTools()});
   const body=$("#toolBody");
   if(toolTab==="money"){body.innerHTML=moneyHtml();bindMoney(renderTools)}
+  else if(toolTab==="trip"){body.innerHTML=`<div class="card"><h3>Nathan 行程</h3>
+    <p class="hint">話 Nathan 知去邊、幾時出發，佢查路線同時間寫報告；訂車訂位要你批准先。</p>
+    <label><small>由邊度出發</small><input id="tripFrom" placeholder="例：屋企／尖沙咀"></label>
+    <label><small>去邊度</small><input id="tripTo" placeholder="例：西營盤德輔道西321號"></label>
+    <div class="row"><label><small>日期</small><input id="tripDate" type="date"></label>
+    <label><small>時間</small><input id="tripTime" type="time"></label></div>
+    <button class="primary" id="tripBtn" style="width:100%">交俾 Nathan 安排</button>
+    <h4>最近行程工作</h4>${tasks.filter(t=>t.colleague==="nathan").slice(0,5).map(t=>`<p>${esc(t.text)}<br><small>${esc(t.status)}｜${new Date(t.at).toLocaleString("zh-HK")}</small></p>`).join("")||'<p class="hint">未有行程工作。</p>'}</div>`;
+    $("#tripBtn").onclick=()=>{const f=$("#tripFrom").value.trim(),to=$("#tripTo").value.trim();
+      if(!to){alert("填咗去邊度先。");return}
+      createTask(byId("nathan"),`安排行程：${f||"出發地待定"} → ${to} ${$("#tripDate").value} ${$("#tripTime").value}`.trim())}}
+  else if(toolTab==="fitness"){const done=fitness[todayKey()];
+    body.innerHTML=`<div class="card"><h3>Ryan 健身打卡</h3>
+    <p>今日：快走 20 分鐘＋深蹲 3 組。夜晚 20:00 習慣 check。</p>
+    <button class="${done?"approve":"primary"}" id="fitBtn2" style="width:100%">${done?"今日已打卡 ✓":"完成打卡"}</button>
+    <p class="hint">累計打卡：${Object.keys(fitness).filter(k=>fitness[k]).length} 日。唔舒服就休息，唔好死撐。</p></div>`;
+    $("#fitBtn2").onclick=()=>{fitness[todayKey()]=!fitness[todayKey()];store.set("fitness",fitness);renderTools();renderAll()}}
   else if(toolTab==="watch"){body.innerHTML=`<div class="card"><h3>Evelyn 盯盤</h3>${watchHtml()}</div>`;bindWatch(renderTools)}
   else if(toolTab==="duties"){body.innerHTML=`<div class="card"><h3>自動工作</h3>
-    <p class="hint">有指令即刻做；冇指令都自己開工：每日 08:30 全公司自動工作（app 開住會準時觸發，背景排程經 Firebase 定時功能，見 functions dailyBrief）。可開關、改時間表、即刻做。</p>
+    <p class="hint">有指令即刻做，冇指令都自己開工。每日 08:30 全公司自動工作；可開關、改時間、即刻做。</p>
     ${duties.map((d,i)=>{const c=byId(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}</small></div>
     <div class="row" style="flex:0 0 auto"><button data-run="${i}">即刻做</button>
     <button class="switch ${d.on?"on":""}" data-duty="${i}"><i></i></button></div></div>`}).join("")}</div>`;
@@ -468,8 +542,7 @@ $("#greet").textContent=(hour<12?"早晨":hour<18?"午安":"晚安")+"，Lam";
 /* 名牌顯示／隱藏開關（記住選擇） */
 {const btn=$("#plateToggle"),box=$("#nameplates");
  const apply=on=>{box.classList.toggle("plates-off",!on);
-   btn.setAttribute("aria-pressed",String(on));
-   btn.querySelector("span").textContent=on?"名牌：開":"名牌：關"};
+   btn.setAttribute("aria-pressed",String(on))};
  apply(store.get("showPlates",true));
  btn.onclick=()=>{const on=box.classList.contains("plates-off");
    apply(on);store.set("showPlates",on)}}
@@ -481,7 +554,9 @@ splash.onclick=hide;
 if(qs.has("preview")||imp){splash.remove();
   const pc=byId(qs.get("present"));if(pc)colleagueSheet(pc,qs.get("tab")||"簡報");
   if(qs.get("view"))document.querySelector(`[data-view="${qs.get("view")}"]`)?.click();
-  if(qs.get("tool")){toolTab=qs.get("tool");renderTools()}}
+  if(qs.get("tool")){toolTab=qs.get("tool");renderTools()}
+  if(qs.get("task")){const t=tasks.find(x=>x.id==qs.get("task"));if(t)openReport(t,qs.get("rtab")||"簡報")}
+  if(qs.get("wsub")){workSub=qs.get("wsub");renderPeople()}}
 else setTimeout(hide,2900);
 if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
 /* 自動工作排程：app 開住時每分鐘檢查，到鐘自動開工（冇指令都做） */
