@@ -1,16 +1,16 @@
 "use strict";
 const COLLEAGUES=[
-{id:"claire",name:"Claire",role:"幕僚長 COS",face:"👩🏼",bg:"#e8c39a",duty:"每日簡報、餐廳搜尋",keys:["餐廳","簡報","總結","安排","計劃"]},
-{id:"marcus",name:"Marcus",role:"財務長 CFO",face:"👨🏻",bg:"#b8c7d9",duty:"記帳、預算、風險",keys:["記帳","錢","預算","開支","付款","風險"]},
-{id:"evelyn",name:"Evelyn",role:"投資長 CIO",face:"👩🏻",bg:"#d9b8c7",duty:"股票盯盤、投資建議",keys:["股票","投資","股價","買入","賣出"]},
-{id:"alan",name:"Dr. Alan",role:"私人導師",face:"👨🏽",bg:"#c7d9b8",duty:"教學、教材",keys:["教","學","解釋","功課"]},
-{id:"vance",name:"Master Vance",role:"風水師",face:"🧙🏻",bg:"#d9cfa8",duty:"風水、擇日",keys:["風水","擇日","運程"]},
-{id:"nathan",name:"Nathan",role:"營運長 COO",face:"👨🏻",bg:"#a8d0d9",duty:"交通、行程、營運",keys:["交通","巴士","地鐵","行程","去邊"]},
-{id:"lucas",name:"Lucas",role:"編劇導演",face:"🎬",bg:"#d9a8a8",duty:"短劇、劇本",keys:["短劇","劇本","拍片","故事"]},
-{id:"victoria",name:"Victoria",role:"Career Coach",face:"👩🏽",bg:"#e6d3a3",duty:"事業、面試",keys:["工作","事業","面試","履歷","CV"]},
-{id:"harrison",name:"Dr. Harrison",role:"心理醫生",face:"👨🏻",bg:"#b8b8d9",duty:"心理、情緒",keys:["心情","壓力","唔開心","焦慮"]},
-{id:"sophie",name:"Sophie",role:"秘書",face:"👩🏻",bg:"#f0c8a8",duty:"自動分派、跟進",keys:[]},
-{id:"ryan",name:"Coach Ryan",role:"健身教練",face:"🏃🏻",bg:"#a8d9b0",duty:"運動、健康習慣",keys:["運動","健身","跑步","健康","減肥"]}];
+{id:"claire",name:"Claire",role:"幕僚長 COS",bg:"#e8c39a",duty:"每日簡報、餐廳搜尋",keys:["餐廳","簡報","總結","安排","計劃"]},
+{id:"marcus",name:"Marcus",role:"財務長 CFO",bg:"#b8c7d9",duty:"記帳、預算、風險",keys:["記帳","錢","預算","開支","付款","風險"]},
+{id:"evelyn",name:"Evelyn",role:"投資長 CIO",bg:"#d9b8c7",duty:"股票盯盤、投資建議",keys:["股票","投資","股價","買入","賣出"]},
+{id:"alan",name:"Dr. Alan",role:"私人導師",bg:"#c7d9b8",duty:"教學、教材",keys:["教","學","解釋","功課"]},
+{id:"vance",name:"Master Vance",role:"風水師",bg:"#d9cfa8",duty:"風水、擇日",keys:["風水","擇日","運程"]},
+{id:"nathan",name:"Nathan",role:"營運長 COO",bg:"#a8d0d9",duty:"交通、行程、營運",keys:["交通","巴士","地鐵","行程","去邊"]},
+{id:"lucas",name:"Lucas",role:"編劇導演",bg:"#d9a8a8",duty:"短劇、劇本",keys:["短劇","劇本","拍片","故事"]},
+{id:"victoria",name:"Victoria",role:"Career Coach",bg:"#e6d3a3",duty:"事業、面試",keys:["工作","事業","面試","履歷","CV"]},
+{id:"harrison",name:"Dr. Harrison",role:"心理醫生",bg:"#b8b8d9",duty:"心理、情緒",keys:["心情","壓力","唔開心","焦慮"]},
+{id:"sophie",name:"Sophie",role:"秘書",bg:"#f0c8a8",duty:"自動分派、跟進",keys:[]},
+{id:"ryan",name:"Coach Ryan",role:"健身教練",bg:"#a8d9b0",duty:"運動、健康習慣",keys:["運動","健身","跑步","健康","減肥"]}];
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))??d}catch{return d}},
  set(k,v){localStorage.setItem("onecorp:"+k,JSON.stringify(v)); syncToFirestore(k,v)}};
@@ -73,29 +73,43 @@ async function createTask(colleague,text){
 }
 function openSheet(html){$("#sheetBody").innerHTML=html;$("#sheet").classList.remove("hidden")}
 function colleagueSheet(c){
-  openSheet(`<div class="presenter"><div class="face">${c.face}</div><h2>${c.name}</h2><p>${c.role}｜${c.duty}</p>
-  <div class="board"><b>匯報板</b><br><span class="chip">結論先行</span><span class="chip">精簡卡片</span><span class="chip">等老闆批准</span></div></div>
+  const last=tasks.find(t=>t.colleague===c.id);
+  openSheet(`<div class="present-stage" id="presentStage"></div>
+  <h2 style="text-align:center;margin:12px 0 2px">${c.name}</h2>
+  <p style="text-align:center;margin:0" class="hint">${c.role}｜${c.duty}</p>
+  <div class="report-cards">
+    <div class="rc"><b>結論先行</b>${last?esc(last.report.split("\n")[0]):"未有報告，吩咐我開工啦。"}</div>
+    <div class="rc"><b>狀態</b>${last?esc(last.status):"待命・自動工作已排程"}</div>
+    <div class="rc"><b>紅線</b>郁錢／買賣／訂位等你批准</div>
+    <div class="rc"><b>匯報方式</b>精簡卡片，詳細先展開</div>
+  </div>
+  <textarea id="fbText" rows="2" placeholder="老闆意見：對報告有咩要改？"></textarea>
   <textarea id="orderText" rows="3" placeholder="吩咐 ${c.name} 做咩？"></textarea>
   <button class="primary" id="orderBtn" style="width:100%">交俾 ${c.name}</button>`);
+  if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
   $("#orderBtn").onclick=()=>{const v=$("#orderText").value.trim();if(v)createTask(c,v)};
 }
 function openReport(task){
   const c=COLLEAGUES.find(x=>x.id===task.colleague)||COLLEAGUES[0];
-  openSheet(`<div class="presenter"><div class="face">${c.face}</div><h2>${c.name} 匯報</h2>
-  <div class="board">${esc(task.report).replace(/\n/g,"<br>")}</div></div>
+  openSheet(`<div class="present-stage" id="presentStage"></div>
+  <h2 style="text-align:center;margin:12px 0 8px">${c.name} 匯報</h2>
+  <div class="board">${esc(task.report).replace(/\n/g,"<br>")}</div>
   <p>狀態：${esc(task.status)}</p>
   <textarea id="fbText" rows="2" placeholder="老闆意見：叫佢點改？"></textarea>
   <div class="row"><button class="approve" id="approveBtn">批准</button><button id="fbBtn">俾意見改</button></div>
-  ${task.feedback.map(f=>`<p>💬 ${esc(f)}</p>`).join("")}`);
+  ${task.feedback.map(f=>`<p>老闆：${esc(f)}</p>`).join("")}`);
+  if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
   $("#approveBtn").onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderTasks();openReport(task)};
   $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;task.feedback.push(v);
     task.report+="\n已按老闆意見修訂："+v;task.status="等你批准";store.set("tasks",tasks);renderTasks();openReport(task)};
 }
+let officeStarted=false;
 function renderOffice(){
-  $("#desks").innerHTML=COLLEAGUES.map(c=>`<button class="desk" data-id="${c.id}">
-    <span class="face" style="background:${c.bg}">${c.face}</span><b>${c.name}</b><span>${c.role}</span></button>`).join("");
+  if(!officeStarted&&window.OneCorp3D){officeStarted=true;
+    OneCorp3D.initOffice($("#office3d"),COLLEAGUES,id=>colleagueSheet(COLLEAGUES.find(c=>c.id===id)))}
   $("#peopleList").innerHTML=COLLEAGUES.map(c=>`<button class="person" data-id="${c.id}">
-    <div class="face">${c.face}</div><b>${c.name}</b><br>${c.role}<br><small>${c.duty}</small></button>`).join("");
+    <div class="avatar" style="background:${c.bg}">${c.name.replace("Dr. ","").replace("Master ","").replace("Coach ","")[0]}</div>
+    <b>${c.name}</b><br>${c.role}<br><small>${c.duty}</small></button>`).join("");
   $$("[data-id]").forEach(b=>b.onclick=()=>colleagueSheet(COLLEAGUES.find(c=>c.id===b.dataset.id)));
   const pending=tasks.filter(t=>t.status==="等你批准").length;
   $("#pendingBox").innerHTML=pending?`<div class="card attention">有 ${pending} 件等你批准，入任務中心睇。</div>`:"";
@@ -134,10 +148,11 @@ $$("nav [data-view]").forEach(b=>b.onclick=()=>{
   $$("nav [data-view]").forEach(x=>x.classList.toggle("active",x===b));
   $$(".view").forEach(v=>v.classList.toggle("active",v.id==="view-"+b.dataset.view))});
 $("#sophieBtn").onclick=()=>{
-  openSheet(`<div class="presenter"><div class="face">👩🏻</div><h2>Sophie 秘書</h2>
+  openSheet(`<div class="present-stage" id="presentStage"></div><h2 style="text-align:center">Sophie 秘書</h2>
   <p>話我知想做咩，我自動分派俾合適同事跟進。</p></div>
   <textarea id="sophieText" rows="3" placeholder="例：幫我搵餐廳／記帳／睇股票"></textarea>
   <button class="primary" id="sophieGo" style="width:100%">交低俾 Sophie</button>`);
+  if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),COLLEAGUES.find(c=>c.id==="sophie"));
   $("#sophieGo").onclick=()=>{const v=$("#sophieText").value.trim();if(!v)return;
     const c=assign(v);createTask(c,v+"（Sophie 分派俾 "+c.name+"）")}};
 $("#sheetClose").onclick=()=>$("#sheet").classList.add("hidden");
@@ -160,6 +175,10 @@ renderOffice();renderTasks();renderMoney();renderWatch();renderDuties();
 const imp=new URLSearchParams(location.search).get("import");
 if(imp){document.querySelector('[data-view="tools"]').click();addDraft(imp)}
 const splash=$("#splash"),hide=()=>{splash.style.opacity=0;setTimeout(()=>splash.remove(),480)};
-splash.onclick=hide;setTimeout(hide,2900);
+splash.onclick=hide;
+const qs=new URLSearchParams(location.search);
+if(qs.has("preview")){splash.remove();
+  const pc=COLLEAGUES.find(c=>c.id===qs.get("present"));if(pc)colleagueSheet(pc)}
+else setTimeout(hide,2900);
 if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
 window.OneCorp={parsePayment,assign,COLLEAGUES};

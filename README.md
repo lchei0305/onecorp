@@ -1,6 +1,6 @@
 # OneCorp Web App
 
-Lam 嘅個人 AI 公司：11 位同事、木色辦公室（黑底 app）、秘書 Sophie 自動分派、
+Lam 嘅個人 AI 公司：11 位同事真 3D 木色辦公室（黑底 app、Three.js 本地打包 three.min.js）、秘書 Sophie 自動分派、
 Marcus 記帳、Evelyn 盯盤、自動工作、匯報＋老闆意見。手機優先 PWA。
 
 ## 而家用到（本機模式）
@@ -32,6 +32,8 @@ Marcus 記帳、Evelyn 盯盤、自動工作、匯報＋老闆意見。手機優
 
 ## 檔案
 - `index.html` / `styles.css` / `app.js` — PWA 本體（無框架，AI Studio 易改）
+- `office3d.js` + `three.min.js` — 3D 辦公室同匯報場景（唔好刪，刪咗會變平面）
+- `preview/` — 手機／桌面預覽截圖
 - `config.js` — Firebase / Gemini endpoint 設定（無秘密）
 - `firebase.json` / `firestore.rules` — Hosting + 資料保安規則
 - `functions/` — Gemini 後端 + 定時自動工作範例
