@@ -465,6 +465,14 @@ const hour=new Date().getHours();
 $("#greet").textContent=(hour<12?"早晨":hour<18?"午安":"晚安")+"，Lam";
 {const d=new Date(),wk="日一二三四五六"[d.getDay()];
  $("#dateLine").textContent=`${d.getMonth()+1}月${d.getDate()}日（${wk}）・OneCorp`}
+/* 名牌顯示／隱藏開關（記住選擇） */
+{const btn=$("#plateToggle"),box=$("#nameplates");
+ const apply=on=>{box.classList.toggle("plates-off",!on);
+   btn.setAttribute("aria-pressed",String(on));
+   btn.querySelector("span").textContent=on?"名牌：開":"名牌：關"};
+ apply(store.get("showPlates",true));
+ btn.onclick=()=>{const on=box.classList.contains("plates-off");
+   apply(on);store.set("showPlates",on)}}
 renderAll();
 const qs=new URLSearchParams(location.search),imp=qs.get("import");
 if(imp){toolTab="money";document.querySelector('[data-view="tools"]').click();addDraft(imp,true);renderAll()}

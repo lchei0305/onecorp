@@ -446,7 +446,9 @@ function initOffice(el,colleagues,onTap){
    const wait=(window.__pendingById||{})[id]||0;
    d.innerHTML=`<i class="st ${wait?"wait":""}">${wait?"等你批准・"+wait:"待命"}</i><b>${c.name}</b><span>${c.role}</span>`;
    d.onclick=()=>onTap(id);plateBox.appendChild(d);
-   plates[id]={el:d,pos:new THREE.Vector3(x===0?.98:x+Math.sign(x)*1.08,.38,z+.28)}})}
+   /* anchor low at the desk's front inner (aisle-side) corner, plate hangs
+      below it along the carpet edge: clear of own and neighbours' faces */
+   plates[id]={el:d,pos:new THREE.Vector3(x===0?0:x-Math.sign(x)*.98,.1,z+.48)}})}
  document.querySelectorAll(".office-seg button").forEach(b=>b.onclick=()=>{
    document.querySelectorAll(".office-seg button").forEach(x=>x.classList.toggle("on",x===b));
    if(b.dataset.seg==="團隊")document.querySelector('[data-view="people"]')?.click();

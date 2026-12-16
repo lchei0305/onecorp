@@ -136,10 +136,17 @@ nav .plus-wrap small{display:none}
 .office{height:460px;min-height:460px}.office-caption{font-size:14.5px}
 @media(max-width:420px){.office{height:438px;min-height:438px}}
 
-/* much smaller nameplates: beside desks, never covering faces/neighbours */
-.nameplate{padding:0 3px 1px;border-radius:4px;line-height:1.05;opacity:.94}
-.nameplate b{font-size:7.5px;letter-spacing:.1px}.nameplate span{font-size:6px}
-.nameplate .st{top:-9px;font-size:6px;padding:0 3px;border-radius:3px}
+/* tiny nameplates low at desk front edge, hanging below anchor: no face overlap */
+.nameplate{transform:translate(-50%,-8%);padding:1px 3px;border-radius:4px;line-height:1.05;opacity:.94}
+.nameplate b{font-size:6.8px;letter-spacing:.1px}.nameplate span{font-size:5.5px}
+.nameplate .st{position:static;display:block;transform:none;font-size:5.5px;padding:0 2px;border-radius:3px;margin-bottom:1px}
+#nameplates.plates-off{display:none}
+.plate-toggle{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:3;
+ display:flex;align-items:center;gap:6px;background:rgba(8,8,8,.82);color:#f3d9ae;
+ border:1px solid #2c2c2e;border-radius:999px;padding:7px 13px;font-size:13px;font-weight:700;cursor:pointer}
+.plate-toggle svg{width:17px;height:17px;display:block}
+.plate-toggle[aria-pressed="false"]{color:#8e8e93}
+.plate-toggle[aria-pressed="false"] svg{opacity:.55}
 /* no visible scrollbar strip beside presenter/office (scroll still works) */
 html,body{scrollbar-width:none;-ms-overflow-style:none}
 html::-webkit-scrollbar,body::-webkit-scrollbar,*::-webkit-scrollbar{width:0;height:0;display:none}
