@@ -14,13 +14,13 @@ const LOOK={
  harrison:{skin:0xe9c0a0,hair:0xd8d2c2,style:"grey",top:0x315c4b,bottom:0x2e2e38,glasses:1},
  sophie:{skin:0xf7d4b2,hair:0x3d2619,style:"bun",top:0x8f4038,skirt:1,bottom:0x372a30,scarf:0xe07856,female:1,lips:0xb96a5e},
  ryan:{skin:0xda9c6a,hair:0x201812,style:"sport",top:0x21506e,bottom:0x1e2e26}};
-const SEATS=[ // screenshot layout, generous spacing: Claire centre back, wide columns
- ["claire",0,-3.35],
- ["marcus",-2.08,-2.15],["nathan",2.08,-2.15],
- ["evelyn",-2.08,-0.55],["lucas",2.08,-0.55],
- ["alan",-2.08,.5],["victoria",2.08,.5],
- ["vance",-2.08,2.5],["harrison",2.08,2.5],
- ["sophie",-2.08,3.95],["ryan",2.08,3.95]];
+const SEATS=[ // screenshot layout, wide desk spacing: Claire centre back, columns pushed out, rows evenly spaced
+ ["claire",0,-3.9],
+ ["marcus",-2.38,-2.35],["nathan",2.38,-2.35],
+ ["evelyn",-2.38,-0.5],["lucas",2.38,-0.5],
+ ["alan",-2.38,1.35],["victoria",2.38,1.35],
+ ["vance",-2.38,3.2],["harrison",2.38,3.2],
+ ["sophie",-2.38,5.0],["ryan",2.38,5.0]];
 const mat=(c,r=.62)=>new THREE.MeshStandardMaterial({color:c,roughness:r,metalness:0});
 function box(w,h,d,c,x=0,y=0,z=0,r){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(c,r));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;return m}
 function cyl(rt,rb,h,c,x=0,y=0,z=0,seg=18){const m=new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg),mat(c));m.position.set(x,y,z);m.castShadow=true;return m}
@@ -181,7 +181,7 @@ function buildPerson(id){
    sc.position.y=.65;sc.rotation.x=Math.PI/2.25;sc.castShadow=true;hips.add(sc);
    const tail=box(.09,.3,.03,L.scarf,.13,.42,.17);tail.rotation.z=.1;hips.add(tail)}
  /* head: smooth oval face, aligned features, nose clear of mouth */
- const head=new THREE.Group();head.position.y=.9;head.scale.setScalar(L.female?1.14:1.08);hips.add(head);
+ const head=new THREE.Group();head.position.y=.87;head.scale.setScalar(L.female?.92:.88);hips.add(head); // smaller head, realistic proportion
  head.add(cyl(.06,.075,.17,L.skin,0,-.19,0));
  head.add(sph(.225,L.skin,0,0,0,L.female?.84:.92,1.16,.98));               // cranium/face, one smooth mass
  head.add(sph(.145,L.skin,0,-.145,.01,.78,.9,.8));          // jaw
@@ -296,8 +296,8 @@ function setPose(p,seat,t){ /* seat 1=sitting typing, 0=standing/walking */
    u.legs.L.hip.rotation.x=sw;u.legs.R.hip.rotation.x=-sw;
    u.legs.L.knee.rotation.x=Math.max(0,-sw)*.7;
    u.legs.R.knee.rotation.x=Math.max(0,sw)*.7}}
-const deskWood=canvasTex(512,256,g=>{g.fillStyle="#a9763f";g.fillRect(0,0,512,256);
- for(let j=0;j<5;j++){g.fillStyle=j%2?"#b9854a":"#9d6c38";g.fillRect(0,j*52,512,52);
+const deskWood=canvasTex(512,256,g=>{g.fillStyle="#96652f";g.fillRect(0,0,512,256);
+ for(let j=0;j<5;j++){g.fillStyle=j%2?"#a06c38":"#8a5a2c";g.fillRect(0,j*52,512,52);
   g.fillStyle="rgba(80,48,20,.45)";g.fillRect(0,j*52,512,2)}
  for(let i=0;i<110;i++){g.strokeStyle=`rgba(120,76,36,${.15+(i%5)*.05})`;g.lineWidth=1.6;
   const y=(i*37)%256;g.beginPath();g.moveTo(0,y);
@@ -357,21 +357,21 @@ function eveningLights(scene,present){
   face.position.set(0,2.1,2.6);scene.add(face)}}
 function room(scene){
  const fc=document.createElement("canvas");fc.width=512;fc.height=512;const fg=fc.getContext("2d");
- fg.fillStyle="#b07c42";fg.fillRect(0,0,512,512);
- for(let j=0;j<8;j++){fg.fillStyle=j%2?"#b9854a":"#a9763f";fg.fillRect(0,j*64,512,64);
+ fg.fillStyle="#9c6c36";fg.fillRect(0,0,512,512);
+ for(let j=0;j<8;j++){fg.fillStyle=j%2?"#a5733d":"#8f6130";fg.fillRect(0,j*64,512,64);
    fg.fillStyle="rgba(90,55,22,.28)";fg.fillRect(0,j*64,512,2);
    fg.fillRect((j*173)%512,j*64,2,64);
    for(let k=0;k<26;k++){fg.fillStyle=`rgba(150,102,52,${.08+Math.random()*.12})`;
      fg.fillRect(Math.random()*512,j*64+6+Math.random()*52,30+Math.random()*90,1.4)}}
  const ftex=new THREE.CanvasTexture(fc);ftex.wrapS=ftex.wrapT=THREE.RepeatWrapping;ftex.repeat.set(2.4,1.9);
- const floor=new THREE.Mesh(new THREE.PlaneGeometry(11.4,13.4),
+ const floor=new THREE.Mesh(new THREE.PlaneGeometry(12.2,15.8),
    new THREE.MeshStandardMaterial({map:ftex,roughness:.78}));
- floor.rotation.x=-Math.PI/2;floor.position.y=0;floor.receiveShadow=true;scene.add(floor);
- for(let i=0;i<3;i++){scene.add(box(1.55,.035,3.5,0x5c2019,0,.02,-2.55+i*3.6,.95));
-   scene.add(box(1.69,.02,3.64,0x8f6f38,0,.005,-2.55+i*3.6,.8))}
- scene.add(box(11.4,5.2,.25,0x45301e,0,2.6,-6.35));
- scene.add(box(.25,5.2,13.4,0x3c2a1a,-5.7,2.6,0));
- scene.add(box(.25,5.2,13.4,0x3c2a1a,5.7,2.6,0));
+ floor.rotation.x=-Math.PI/2;floor.position.set(0,0,.8);floor.receiveShadow=true;scene.add(floor);
+ for(let i=0;i<3;i++){scene.add(box(1.55,.035,3.35,0x5c2019,0,.02,-2.35+i*3.45,.95));
+   scene.add(box(1.69,.02,3.49,0x8f6f38,0,.005,-2.35+i*3.45,.8))}
+ scene.add(box(12.2,5.2,.25,0x45301e,0,2.6,-6.35));
+ scene.add(box(.25,5.2,15.8,0x3c2a1a,-6.1,2.6,.8));
+ scene.add(box(.25,5.2,15.8,0x3c2a1a,6.1,2.6,.8));
  for(let i=0;i<4;i++){const x=-4.05+i*2.7;
    const win=new THREE.Mesh(new THREE.PlaneGeometry(2.5,1.95),
      new THREE.MeshBasicMaterial({color:0x0a1626}));
@@ -386,9 +386,9 @@ function room(scene){
  sign.position.set(-.3,2.72,-6.16);scene.add(sign);
  [-4.85,4.85].forEach(x=>{scene.add(cyl(.2,.26,.42,0x6e3c22,x,.21,-5.3));
    scene.add(sph(.42,0x1e9a6a,x,1.0,-5.3));scene.add(sph(.3,0x17b978,x+.28,.78,-5.15))});
- [-3.95,3.95].forEach(x=>{scene.add(box(.75,1.15,1.9,0x5a5f65,x,.6,.2,.7));
+ [-4.55,4.55].forEach(x=>{scene.add(box(.75,1.15,1.9,0x5a5f65,x,.6,.4,.7));
    for(let i=0;i<3;i++)scene.add(box(.06,.05,.55,0x33373d,x-Math.sign(x)*.4,.36+i*.36,.2))});
- const sofa=new THREE.Group();sofa.position.set(-4.5,0,4.9);sofa.rotation.y=.25;
+ const sofa=new THREE.Group();sofa.position.set(-4.7,0,6.1);sofa.rotation.y=.25;
  sofa.add(box(1.9,.42,.8,0x3d4c30,0,.36,0,.85));sofa.add(box(1.9,.65,.22,0x3d4c30,0,.8,-.32,.85));
  scene.add(sofa);
  eveningLights(scene,false)}
@@ -406,8 +406,8 @@ function initOffice(el,colleagues,onTap){
  const renderer=makeRenderer(el);
  const scene=new THREE.Scene();scene.background=new THREE.Color(0x2a1a0e);
  scene.fog=new THREE.Fog(0x2a1a0e,18,34);
- const camera=new THREE.PerspectiveCamera(52,1,.1,60);
- const HOME={pos:new THREE.Vector3(0,6.2,9.2),look:new THREE.Vector3(0,-.12,-.8)};
+ const camera=new THREE.PerspectiveCamera(58,1,.1,70);
+ const HOME={pos:new THREE.Vector3(0,7.3,11.7),look:new THREE.Vector3(0,-.2,.35)}; // wider + farther
  camera.position.copy(HOME.pos);camera.lookAt(HOME.look);
  room(scene);
  const people={};
@@ -423,11 +423,11 @@ function initOffice(el,colleagues,onTap){
    const wait=(window.__pendingById||{})[id]||0;
    d.innerHTML=`<i class="st ${wait?"wait":""}">${wait?"等你批准・"+wait:"待命"}</i><b>${c.name}</b><span>${c.role}</span>`;
    d.onclick=()=>onTap(id);plateBox.appendChild(d);
-   plates[id]={el:d,pos:new THREE.Vector3(x===0?1.02:x+Math.sign(x)*1.0,.8,z-.45)}})}
+   plates[id]={el:d,pos:new THREE.Vector3(x===0?1.02:x+Math.sign(x)*.92,.75,z-.35)}})}
  document.querySelectorAll(".office-seg button").forEach(b=>b.onclick=()=>{
    document.querySelectorAll(".office-seg button").forEach(x=>x.classList.toggle("on",x===b));
    if(b.dataset.seg==="團隊")document.querySelector('[data-view="people"]')?.click();
-   else if(b.dataset.seg==="休息區"){camera.position.set(-4.0,3.6,8.4);camera.lookAt(-4.2,.6,3.6)}
+   else if(b.dataset.seg==="休息區"){camera.position.set(-4.2,3.8,9.6);camera.lookAt(-4.4,.6,4.6)}
    else{camera.position.copy(HOME.pos);camera.lookAt(HOME.look)}});
  const ray=new THREE.Raycaster(),ptr=new THREE.Vector2();let downAt=0;
  renderer.domElement.addEventListener("pointerdown",()=>downAt=Date.now());
@@ -445,11 +445,12 @@ function initOffice(el,colleagues,onTap){
  function startWalk(now){
    const ids=Object.keys(people).filter(id=>!people[id].walk);
    const id=ids[Math.floor(Math.random()*ids.length)],w=people[id],h=w.home;
-   const sideX=h.x===0?1.25:h.x-Math.sign(h.x)*1.7;
-   const aisleZ=-4.4+Math.random()*5.2;
-   w.walk={pts:[new THREE.Vector3(sideX,0,h.z),new THREE.Vector3(0,0,aisleZ),
-     new THREE.Vector3(0,0,h.z),new THREE.Vector3(sideX,0,h.z),h.clone()],i:0};
-   nextWalk=now+11000+Math.random()*9000}
+   const sideX=h.x===0?1.25:Math.sign(h.x)*.68;
+   const aisleZ=-4.7+Math.random()*6.2;
+   w.walk={pts:[new THREE.Vector3(sideX,0,h.z),new THREE.Vector3(sideX,0,aisleZ),
+     new THREE.Vector3(0,0,aisleZ),new THREE.Vector3(sideX,0,aisleZ),
+     new THREE.Vector3(sideX,0,h.z),h.clone()],i:0};
+   nextWalk=now+14000+Math.random()*10000}
  const clock=new THREE.Clock();
  (function loop(){
    requestAnimationFrame(loop);

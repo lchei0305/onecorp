@@ -121,7 +121,7 @@ h1{font-size:38px;font-weight:900;margin:4px 0 14px;letter-spacing:.01em}
 .report-card .rc-head span{color:#aeaeb2}
 nav{max-width:520px;margin:auto;background:#111113;border-top:1px solid #2c2c2e;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
 nav button{font-size:12.5px;gap:3px;position:relative}
-.nav-ic{font-size:21px;line-height:1;position:relative;font-style:normal}
+.nav-ic{line-height:0;position:relative;font-style:normal}.nav-ic svg{width:23px;height:23px;display:block}nav .plus svg{width:30px;height:30px;stroke-width:2.4}
 .nav-badge{position:absolute;top:-7px;right:-13px;background:var(--teal-bright);color:#06231f;
  font-style:normal;font-size:11px;font-weight:900;min-width:19px;height:19px;border-radius:50%;
  display:grid;place-items:center}
