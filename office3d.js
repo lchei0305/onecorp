@@ -262,10 +262,10 @@ function buildPerson(id){
  const arms={},legs={};
  [-1,1].forEach(sd=>{
    const sh=new THREE.Group();sh.position.set(sd*(L.female?.24:.27),.56,0);hips.add(sh);
-   sh.add(limb(L.female?.062:.072,.34,L.top));
-   const el=new THREE.Group();el.position.y=-.34;sh.add(el);
-   el.add(limb(L.female?.048:.056,.3,L.female?L.top:L.skin));el.add(sph(.05,L.skin,0,-.32,0,.8,1.05,.85));
-   for(let f=0;f<4;f++){const fg=cyl(.011,.009,.075,L.skin,-.03+f*.02,-.4,.012,7);
+   sh.add(limb(L.female?.062:.072,.30,L.top));
+   const el=new THREE.Group();el.position.y=-.30;sh.add(el);
+   el.add(limb(L.female?.048:.056,.26,L.female?L.top:L.skin));el.add(sph(.05,L.skin,0,-.28,0,.8,1.05,.85));
+   for(let f=0;f<4;f++){const fg=cyl(.011,.009,.07,L.skin,-.03+f*.02,-.355,.012,7);
      fg.rotation.x=.25;el.add(fg)}
    arms[sd<0?"L":"R"]={sh,el};
    const hip=new THREE.Group();hip.position.set(sd*.125,-.04,0);hips.add(hip);
@@ -389,39 +389,31 @@ function room(scene){
    scene.add(sph(.42,0x1e9a6a,x,1.0,-5.8));scene.add(sph(.3,0x17b978,x+.28,.78,-5.65))});
  [-5.35,5.35].forEach(x=>{scene.add(box(.75,1.15,1.9,0x5a5f65,x,.6,.7,.7));
    for(let i=0;i<3;i++)scene.add(box(.06,.05,.55,0x33373d,x-Math.sign(x)*.4,.36+i*.36,.2))});
- /* front rest area: rug, long sofa facing the office, armchairs, side tables, lamp */
- const lounge=new THREE.Group();lounge.position.z=-.58;lounge.scale.setScalar(.94);scene.add(lounge);
- lounge.add(box(5.6,.03,2.15,0x1f3d36,0,.015,8.45,.95));
- lounge.add(box(5.75,.018,2.3,0x8f6f38,0,.006,8.45,.8));
- const sofa=new THREE.Group();sofa.position.set(0,0,8.75);sofa.rotation.y=Math.PI;lounge.add(sofa); // facing camera so resting colleagues are visible
- sofa.add(box(3.5,.4,.88,0x3d4c30,0,.38,0,.9));
- sofa.add(box(3.5,.72,.24,0x35452a,0,.84,.36,.9));
- [-1.82,1.82].forEach(x=>sofa.add(box(.28,.62,.92,0x35452a,x,.58,0,.9)));
- [-1.12,0,1.12].forEach((x,i)=>{sofa.add(box(1.02,.16,.72,i===1?0x4a5a38:0x435434,x,.62,-.04,.92));
-   const cush=box(.52,.52,.14,[0xb46a45,0x2b6a62,0xc9a15e][i],x,.88,.22,.92);cush.rotation.x=-.16;sofa.add(cush)});
- [-1.55,1.55].forEach(x=>[-.32,.32].forEach(z=>sofa.add(cyl(.035,.035,.2,0x2a1c10,x,.1,z))));
- const plaque=new THREE.Mesh(new THREE.PlaneGeometry(1.35,.34),
-   new THREE.MeshBasicMaterial({map:canvasTex(512,128,g=>{g.fillStyle="#1c1c1e";g.fillRect(0,0,512,128);
-     g.strokeStyle="#2dd4bf";g.lineWidth=6;g.strokeRect(8,8,496,112);
-     g.fillStyle="#eaffd8";g.font="bold 64px sans-serif";g.textAlign="center";g.fillText("休息區",256,88)}),transparent:true}));
- plaque.position.set(0,.42,9.22);lounge.add(plaque);
- [-2.75,2.75].forEach(x=>{const chair=new THREE.Group();chair.position.set(x,0,8.35);
-   chair.rotation.y=Math.PI+(x<0?-.5:.5);lounge.add(chair);
-   chair.add(box(.95,.38,.82,0x5a4632,0,.37,0,.9));
-   chair.add(box(.95,.68,.22,0x4e3c2a,0,.8,.34,.9));
-   [-.55,.55].forEach(ax=>chair.add(box(.2,.55,.85,0x4e3c2a,ax,.55,0,.9)));
-   chair.add(box(.62,.14,.62,0x6a543c,0,.6,-.05,.92))});
- [-2.05,2.05].forEach(x=>{lounge.add(cyl(.3,.34,.05,0x6e4a26,x,.56,9.05));
-   lounge.add(cyl(.04,.05,.54,0x3a2814,x,.28,9.05));
-   lounge.add(cyl(.045,.04,.1,0x2dd4bf,x+.1,.64,9.0));
-   lounge.add(box(.24,.035,.32,0x8f4038,x-.08,.6,9.12))});
- lounge.add(cyl(.035,.05,1.55,0x2c2c30,-3.55,.78,9.05));
- const shade=new THREE.Mesh(new THREE.CylinderGeometry(.2,.3,.42,20,1,true),
-   new THREE.MeshBasicMaterial({color:0xffd9a0,side:THREE.DoubleSide}));
- shade.position.set(-3.55,1.68,9.05);lounge.add(shade);
- const lamp=new THREE.PointLight(0xffc98a,.22,6.5);lamp.position.set(-3.55,1.6,9.05);lounge.add(lamp);
- lounge.add(cyl(.2,.26,.42,0x6e3c22,3.55,.21,9.05));
- lounge.add(sph(.4,0x1e7a52,3.55,.95,9.05));lounge.add(sph(.28,0x17a06a,3.82,.72,8.92));
+ /* front rest area, kept simple: small sofa on the left, coffee machine on the right, nothing else */
+ const sofa=new THREE.Group();sofa.position.set(-2.15,0,8.15);sofa.rotation.y=Math.PI;scene.add(sofa); // facing camera so resting colleagues are visible
+ sofa.add(box(2.05,.36,.82,0x3d4c30,0,.28,0,.9));
+ sofa.add(box(2.05,.62,.22,0x35452a,0,.72,.32,.9));
+ [-1.08,1.08].forEach(x=>sofa.add(box(.24,.54,.86,0x35452a,x,.5,0,.9)));
+ [-.47,.47].forEach((x,i)=>{sofa.add(box(.86,.14,.66,i?0x435434:0x4a5a38,x,.5,-.03,.92));
+   const cush=box(.44,.44,.13,i?0x2b6a62:0xb46a45,x,.76,.2,.92);cush.rotation.x=-.16;sofa.add(cush)});
+ [-.9,.9].forEach(x=>[-.3,.3].forEach(z=>sofa.add(cyl(.032,.032,.12,0x2a1c10,x,.06,z))));
+ const coffee=new THREE.Group();coffee.position.set(2.3,0,8.15);scene.add(coffee); // front faces camera (+z)
+ coffee.add(box(1.0,1.28,.62,0x34373f,0,.68,0,.45));                    // machine body
+ coffee.add(box(1.06,.08,.68,0x22242a,0,1.36,0,.4));
+ coffee.add(box(1.02,.035,.03,0xc9a15e,0,1.3,.33,.35));                 // gold trim, reads from above                    // top lid
+ coffee.add(cyl(.2,.24,.24,0x3a2c1e,0,1.52,-.05));                      // bean hopper
+ coffee.add(box(.86,.34,.04,0x2e3138,0,1.08,.32,.35));                  // front panel
+ coffee.add(box(.4,.16,.02,0x0d2422,-.16,1.12,.345,.3));                // display
+ coffee.add(box(.3,.035,.012,0x2dd4bf,-.16,1.15,.36,.3));               // display glow line
+ [.18,.32].forEach(x=>coffee.add(cyl(.035,.035,.03,0xc9a15e,x,1.12,.345))); // buttons
+ coffee.add(box(.5,.2,.3,0x1b1c20,0,.82,.22,.4));                       // brew head housing
+ [-.09,.09].forEach(x=>coffee.add(cyl(.022,.028,.12,0x9aa0a8,x,.68,.3))); // two spouts
+ coffee.add(cyl(.085,.065,.13,0xe8e2d4,0,.5,.3));                       // cup under spouts
+ coffee.add(cyl(.1,.1,.018,0x6e4a26,0,.565,.3));                        // coffee surface
+ coffee.add(box(.78,.05,.5,0x33373d,0,.42,.16,.35));                    // drip tray
+ for(let i=0;i<5;i++)coffee.add(box(.68,.012,.035,0x14161a,0,.45,.0+i*.09,.35));
+ const wand=cyl(.016,.016,.5,0x9aa0a8,.56,.72,.24);wand.rotation.z=.35;coffee.add(wand); // steam wand
+ coffee.add(box(.9,.1,.56,0x17181c,0,.05,0,.5));                        // plinth
  eveningLights(scene,false)}
 
 let office=null,presenter=null;
@@ -458,7 +450,7 @@ function initOffice(el,colleagues,onTap){
  document.querySelectorAll(".office-seg button").forEach(b=>b.onclick=()=>{
    document.querySelectorAll(".office-seg button").forEach(x=>x.classList.toggle("on",x===b));
    if(b.dataset.seg==="團隊")document.querySelector('[data-view="people"]')?.click();
-   else if(b.dataset.seg==="休息區"){camera.position.set(4.8,3.7,12.4);camera.lookAt(0,.55,8.45)}
+   else if(b.dataset.seg==="休息區"){camera.position.set(0,4.4,13.4);camera.lookAt(0,.45,8.15)}
    else{camera.position.copy(HOME.pos);camera.lookAt(HOME.look)}});
  const ray=new THREE.Raycaster(),ptr=new THREE.Vector2();let downAt=0;
  renderer.domElement.addEventListener("pointerdown",()=>downAt=Date.now());
@@ -473,7 +465,7 @@ function initOffice(el,colleagues,onTap){
    renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()}
  new ResizeObserver(resize).observe(el);resize();
  let nextWalk=performance.now()+4500,walkCount=0;
- const REST_SEATS=[-1.12,0,1.12];
+ const REST_SEATS=[-2.62,-1.68]; // two seats on the small left sofa
  function startWalk(now){
    const ids=Object.keys(people).filter(id=>!people[id].walk);
    const id=ids[Math.floor(Math.random()*ids.length)],w=people[id],h=w.home;
@@ -481,10 +473,10 @@ function initOffice(el,colleagues,onTap){
    walkCount++;
    if(walkCount%2===1){ /* every other outing: rest on the front lounge sofa */
      const seatX=REST_SEATS[Math.floor(Math.random()*REST_SEATS.length)];
-     w.walk={rest:true,resting:false,restUntil:0,restIdx:2,pts:[
-       new THREE.Vector3(sideX,0,h.z),new THREE.Vector3(sideX,0,7.25),
-       new THREE.Vector3(seatX,0,7.55),new THREE.Vector3(seatX,0,8.18),
-       new THREE.Vector3(seatX,0,7.55),new THREE.Vector3(sideX,0,7.25),
+     w.walk={rest:true,resting:false,restUntil:0,restIdx:3,pts:[
+       new THREE.Vector3(sideX,0,h.z),new THREE.Vector3(sideX,0,8.95),
+       new THREE.Vector3(seatX,0,8.95),new THREE.Vector3(seatX,0,8.08),
+       new THREE.Vector3(seatX,0,8.95),new THREE.Vector3(sideX,0,8.95),
        new THREE.Vector3(sideX,0,h.z),h.clone()],i:0};
    }else{
      const aisleZ=-4.7+Math.random()*6.2;
