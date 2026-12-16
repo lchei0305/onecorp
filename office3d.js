@@ -14,13 +14,13 @@ const LOOK={
  harrison:{skin:0xe9c0a0,hair:0xd8d2c2,style:"grey",top:0x315c4b,bottom:0x2e2e38,glasses:1},
  sophie:{skin:0xf7d4b2,hair:0x3d2619,style:"bun",top:0x8f4038,skirt:1,bottom:0x372a30,scarf:0xe07856,female:1,lips:0xb96a5e},
  ryan:{skin:0xda9c6a,hair:0x201812,style:"sport",top:0x21506e,bottom:0x1e2e26}};
-const SEATS=[ // screenshot layout, wide desk spacing: Claire centre back, columns pushed out, rows evenly spaced
- ["claire",0,-3.9],
- ["marcus",-2.38,-2.35],["nathan",2.38,-2.35],
- ["evelyn",-2.38,-0.5],["lucas",2.38,-0.5],
- ["alan",-2.38,1.35],["victoria",2.38,1.35],
- ["vance",-2.38,3.2],["harrison",2.38,3.2],
- ["sophie",-2.38,5.0],["ryan",2.38,5.0]];
+const SEATS=[ // desks farther apart: Claire centre back, columns/rows pushed out
+ ["claire",0,-4.35],
+ ["marcus",-2.82,-2.75],["nathan",2.82,-2.75],
+ ["evelyn",-2.82,-0.55],["lucas",2.82,-0.55],
+ ["alan",-2.82,1.65],["victoria",2.82,1.65],
+ ["vance",-2.82,3.85],["harrison",2.82,3.85],
+ ["sophie",-2.82,6.0],["ryan",2.82,6.0]];
 const mat=(c,r=.62)=>new THREE.MeshStandardMaterial({color:c,roughness:r,metalness:0});
 function box(w,h,d,c,x=0,y=0,z=0,r){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(c,r));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;return m}
 function cyl(rt,rb,h,c,x=0,y=0,z=0,seg=18){const m=new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg),mat(c));m.position.set(x,y,z);m.castShadow=true;return m}
@@ -181,7 +181,7 @@ function buildPerson(id){
    sc.position.y=.65;sc.rotation.x=Math.PI/2.25;sc.castShadow=true;hips.add(sc);
    const tail=box(.09,.3,.03,L.scarf,.13,.42,.17);tail.rotation.z=.1;hips.add(tail)}
  /* head: smooth oval face, aligned features, nose clear of mouth */
- const head=new THREE.Group();head.position.y=.87;head.scale.setScalar(L.female?.92:.88);hips.add(head); // smaller head, realistic proportion
+ const head=new THREE.Group();head.position.y=.80;head.scale.setScalar(L.female?.552:.528);hips.add(cyl(.055,.07,.18,L.skin,0,.70,0));hips.add(head); // heads 40% smaller than previous .92/.88
  head.add(cyl(.06,.075,.17,L.skin,0,-.19,0));
  head.add(sph(.225,L.skin,0,0,0,L.female?.84:.92,1.16,.98));               // cranium/face, one smooth mass
  head.add(sph(.145,L.skin,0,-.145,.01,.78,.9,.8));          // jaw
@@ -364,31 +364,31 @@ function room(scene){
    for(let k=0;k<26;k++){fg.fillStyle=`rgba(150,102,52,${.08+Math.random()*.12})`;
      fg.fillRect(Math.random()*512,j*64+6+Math.random()*52,30+Math.random()*90,1.4)}}
  const ftex=new THREE.CanvasTexture(fc);ftex.wrapS=ftex.wrapT=THREE.RepeatWrapping;ftex.repeat.set(2.4,1.9);
- const floor=new THREE.Mesh(new THREE.PlaneGeometry(12.2,15.8),
+ const floor=new THREE.Mesh(new THREE.PlaneGeometry(13.8,17.6),
    new THREE.MeshStandardMaterial({map:ftex,roughness:.78}));
- floor.rotation.x=-Math.PI/2;floor.position.set(0,0,.8);floor.receiveShadow=true;scene.add(floor);
+ floor.rotation.x=-Math.PI/2;floor.position.set(0,0,1.0);floor.receiveShadow=true;scene.add(floor);
  for(let i=0;i<3;i++){scene.add(box(1.55,.035,3.35,0x5c2019,0,.02,-2.35+i*3.45,.95));
    scene.add(box(1.69,.02,3.49,0x8f6f38,0,.005,-2.35+i*3.45,.8))}
- scene.add(box(12.2,5.2,.25,0x45301e,0,2.6,-6.35));
- scene.add(box(.25,5.2,15.8,0x3c2a1a,-6.1,2.6,.8));
- scene.add(box(.25,5.2,15.8,0x3c2a1a,6.1,2.6,.8));
+ scene.add(box(13.8,5.2,.25,0x45301e,0,2.6,-6.85));
+ scene.add(box(.25,5.2,17.6,0x3c2a1a,-6.9,2.6,1.0));
+ scene.add(box(.25,5.2,17.6,0x3c2a1a,6.9,2.6,1.0));
  for(let i=0;i<4;i++){const x=-4.05+i*2.7;
    const win=new THREE.Mesh(new THREE.PlaneGeometry(2.5,1.95),
      new THREE.MeshBasicMaterial({color:0x0a1626}));
-   win.position.set(x,2.22,-6.2);scene.add(win);
-   scene.add(box(2.65,.07,.06,0x241809,x,3.63,-6.18));
-   scene.add(box(2.65,.07,.06,0x241809,x,1.62,-6.18));
+   win.position.set(x,2.22,-6.7);scene.add(win);
+   scene.add(box(2.65,.07,.06,0x241809,x,3.63,-6.68));
+   scene.add(box(2.65,.07,.06,0x241809,x,1.62,-6.68));
    for(let k=0;k<130;k++){const dot=new THREE.Mesh(new THREE.PlaneGeometry(.035,.05),
      new THREE.MeshBasicMaterial({color:k%4?0xe8c47c:0x9fd8e8}));
-     dot.position.set(x-1.18+Math.random()*2.36,1.72+Math.random()*1.8,-6.18);scene.add(dot)}}
+     dot.position.set(x-1.18+Math.random()*2.36,1.72+Math.random()*1.8,-6.68);scene.add(dot)}}
  const sign=new THREE.Mesh(new THREE.PlaneGeometry(3.3,.62),
    new THREE.MeshBasicMaterial({map:signTexture(),transparent:true}));
- sign.position.set(-.3,2.72,-6.16);scene.add(sign);
- [-4.85,4.85].forEach(x=>{scene.add(cyl(.2,.26,.42,0x6e3c22,x,.21,-5.3));
-   scene.add(sph(.42,0x1e9a6a,x,1.0,-5.3));scene.add(sph(.3,0x17b978,x+.28,.78,-5.15))});
- [-4.55,4.55].forEach(x=>{scene.add(box(.75,1.15,1.9,0x5a5f65,x,.6,.4,.7));
+ sign.position.set(-.3,2.72,-6.66);scene.add(sign);
+ [-5.55,5.55].forEach(x=>{scene.add(cyl(.2,.26,.42,0x6e3c22,x,.21,-5.8));
+   scene.add(sph(.42,0x1e9a6a,x,1.0,-5.8));scene.add(sph(.3,0x17b978,x+.28,.78,-5.65))});
+ [-5.35,5.35].forEach(x=>{scene.add(box(.75,1.15,1.9,0x5a5f65,x,.6,.7,.7));
    for(let i=0;i<3;i++)scene.add(box(.06,.05,.55,0x33373d,x-Math.sign(x)*.4,.36+i*.36,.2))});
- const sofa=new THREE.Group();sofa.position.set(-4.7,0,6.1);sofa.rotation.y=.25;
+ const sofa=new THREE.Group();sofa.position.set(-5.35,0,6.9);sofa.rotation.y=.25;
  sofa.add(box(1.9,.42,.8,0x3d4c30,0,.36,0,.85));sofa.add(box(1.9,.65,.22,0x3d4c30,0,.8,-.32,.85));
  scene.add(sofa);
  eveningLights(scene,false)}
@@ -406,24 +406,24 @@ function initOffice(el,colleagues,onTap){
  const renderer=makeRenderer(el);
  const scene=new THREE.Scene();scene.background=new THREE.Color(0x2a1a0e);
  scene.fog=new THREE.Fog(0x2a1a0e,18,34);
- const camera=new THREE.PerspectiveCamera(58,1,.1,70);
- const HOME={pos:new THREE.Vector3(0,7.3,11.7),look:new THREE.Vector3(0,-.2,.35)}; // wider + farther
+ const camera=new THREE.PerspectiveCamera(60,1,.1,80);
+ const HOME={pos:new THREE.Vector3(0,7.7,12.3),look:new THREE.Vector3(0,-.25,.95)}; // wider + farther for spread desks
  camera.position.copy(HOME.pos);camera.lookAt(HOME.look);
  room(scene);
  const people={};
  SEATS.forEach(([id,x,z])=>{
    const c=colleagues.find(k=>k.id===id),desk=deskUnit(c);
-   desk.position.set(x,0,z);scene.add(desk);
-   const p=buildPerson(id);p.scale.setScalar(1.14);p.position.set(x,0,z-.52);
+   desk.scale.setScalar(.82);desk.position.set(x,0,z);scene.add(desk); // smaller desks
+   const p=buildPerson(id);p.scale.setScalar(.90);p.position.set(x,0,z-.43); // smaller employees
    p.traverse(o=>o.userData.colleagueId=id);
-   scene.add(p);people[id]={p,home:new THREE.Vector3(x,0,z-.52),seat:1,walk:null}});
+   scene.add(p);people[id]={p,home:new THREE.Vector3(x,0,z-.43),seat:1,walk:null}});
  const plateBox=document.getElementById("nameplates");const plates={};
  if(plateBox){plateBox.innerHTML="";SEATS.forEach(([id,x,z])=>{const c=colleagues.find(k=>k.id===id);
    const d=document.createElement("div");d.className="nameplate";
    const wait=(window.__pendingById||{})[id]||0;
    d.innerHTML=`<i class="st ${wait?"wait":""}">${wait?"等你批准・"+wait:"待命"}</i><b>${c.name}</b><span>${c.role}</span>`;
    d.onclick=()=>onTap(id);plateBox.appendChild(d);
-   plates[id]={el:d,pos:new THREE.Vector3(x===0?1.02:x+Math.sign(x)*.92,.75,z-.35)}})}
+   plates[id]={el:d,pos:new THREE.Vector3(x===0?.98:x+Math.sign(x)*1.08,.38,z+.28)}})}
  document.querySelectorAll(".office-seg button").forEach(b=>b.onclick=()=>{
    document.querySelectorAll(".office-seg button").forEach(x=>x.classList.toggle("on",x===b));
    if(b.dataset.seg==="團隊")document.querySelector('[data-view="people"]')?.click();
@@ -469,7 +469,7 @@ function initOffice(el,colleagues,onTap){
      }else{w.seat=Math.min(1,w.seat+.04);setPose(w.p,w.seat,t)}});
    const w=el.clientWidth,h=el.clientHeight;
    Object.values(plates).forEach(pl=>{const v=pl.pos.clone().project(camera);
-     pl.el.style.left=Math.max(44,Math.min(w-44,(v.x*.5+.5)*w))+"px";pl.el.style.top=((-v.y*.5+.5)*h)+"px";
+     pl.el.style.left=Math.max(30,Math.min(w-30,(v.x*.5+.5)*w))+"px";pl.el.style.top=((-v.y*.5+.5)*h)+"px";
      pl.el.style.display=v.z<1?"block":"none"});
    renderer.render(scene,camera)})();
  office={renderer,scene,camera};

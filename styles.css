@@ -128,7 +128,7 @@ nav button{font-size:12.5px;gap:3px;position:relative}
 nav .plus-wrap{background:none;border:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:0;color:#d6d6da}
 nav .plus{background:var(--teal-bright);color:#06231f;width:62px;height:62px;border-radius:50%;
  font-size:34px;font-weight:800;margin-top:-34px;display:grid;place-items:center;border:4px solid #111113}
-nav .plus-wrap small{font-size:12.5px;color:#d6d6da}
+nav .plus-wrap small{display:none}
 @media(max-width:420px){h1{font-size:34px}.office{height:430px;min-height:430px}
  .office-seg button{font-size:14.5px;padding:9px 10px}.seated-badge{font-size:13.5px}
  .name-grid button{font-size:14px;padding:15px 2px}.present-stage{height:310px}}
@@ -136,10 +136,14 @@ nav .plus-wrap small{font-size:12.5px;color:#d6d6da}
 .office{height:460px;min-height:460px}.office-caption{font-size:14.5px}
 @media(max-width:420px){.office{height:438px;min-height:438px}}
 
-/* smaller nameplates so colleagues stay visible */
-.nameplate{padding:1px 5px 2px;border-radius:5px}
-.nameplate b{font-size:9.5px}.nameplate span{font-size:7.5px}
-.nameplate .st{top:-11px;font-size:7px}
+/* much smaller nameplates: beside desks, never covering faces/neighbours */
+.nameplate{padding:0 3px 1px;border-radius:4px;line-height:1.05;opacity:.94}
+.nameplate b{font-size:7.5px;letter-spacing:.1px}.nameplate span{font-size:6px}
+.nameplate .st{top:-9px;font-size:6px;padding:0 3px;border-radius:3px}
+/* no visible scrollbar strip beside presenter/office (scroll still works) */
+html,body{scrollbar-width:none;-ms-overflow-style:none}
+html::-webkit-scrollbar,body::-webkit-scrollbar,*::-webkit-scrollbar{width:0;height:0;display:none}
+*{scrollbar-width:none}
 .export-row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
 .export-row button{flex:1;min-width:100px}
 .pager{display:flex;gap:8px;align-items:center;margin:10px 0}
