@@ -135,3 +135,13 @@ nav .plus-wrap small{font-size:12.5px;color:#d6d6da}
 
 .office{height:500px;min-height:500px}.office-caption{font-size:14.5px}
 @media(max-width:420px){.office{height:470px;min-height:470px}}
+
+/* pixel style: smaller nameplates so colleagues stay visible */
+.nameplate{padding:1px 5px 2px;border-radius:5px}
+.nameplate b{font-size:9.5px}.nameplate span{font-size:7.5px}
+.nameplate .st{top:-11px;font-size:7px}
+.export-row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.export-row button{flex:1;min-width:100px}
+.pager{display:flex;gap:8px;align-items:center;margin:10px 0}
+.pager button{flex:1}
+.guide{font-size:14px;line-height:1.65}.guide code{word-break:break-all;color:#5eead4}

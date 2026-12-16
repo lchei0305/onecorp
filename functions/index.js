@@ -30,3 +30,41 @@ exports.askGemini = onRequest(
 exports.dailyBrief = onSchedule(
   {schedule: "30 8 * * *", timeZone: "Asia/Hong_Kong", region: "asia-east2"},
   async () => { console.log("OneCorp daily brief tick"); });
+
+// 廣東話 podcast TTS 接口（placeholder）：接廣東話 TTS 服務先啟用。
+// 設定：firebase functions:secrets:set CANTONESE_TTS_API_KEY
+// 紅線：只准廣東話（yue-HK）聲，唔可以用普通話扮廣東話。
+const CANTONESE_TTS_API_KEY = defineSecret("CANTONESE_TTS_API_KEY");
+exports.cantoneseTts = onRequest(
+  {region: "asia-east2", cors: true, secrets: [CANTONESE_TTS_API_KEY]},
+  async (req, res) => {
+    const auth = req.headers.authorization || "";
+    if (!auth.startsWith("Bearer ")) return res.status(401).json({error: "login required"});
+    try { await admin.auth().verifyIdToken(auth.slice(7)); }
+    catch (e) { return res.status(401).json({error: "invalid token"}); }
+    const {text = "", lang = ""} = req.body || {};
+    if (lang !== "yue-HK") return res.status(400).json({error: "only yue-HK Cantonese"});
+    if (!text) return res.status(400).json({error: "missing text"});
+    // TODO: 呼叫廣東話 TTS 供應商（key 用 CANTONESE_TTS_API_KEY.value()），回傳 audio/mpeg。
+    return res.status(501).json({error: "Cantonese TTS provider not wired yet"});
+  });
+
+// Finnhub 行情 proxy（placeholder）：key 只放 Secret，前端經呢度拎真價。
+// 設定：firebase functions:secrets:set FINNHUB_API_KEY
+const FINNHUB_API_KEY = defineSecret("FINNHUB_API_KEY");
+exports.finnhubQuote = onRequest(
+  {region: "asia-east2", cors: true, secrets: [FINNHUB_API_KEY]},
+  async (req, res) => {
+    const auth = req.headers.authorization || "";
+    if (!auth.startsWith("Bearer ")) return res.status(401).json({error: "login required"});
+    try { await admin.auth().verifyIdToken(auth.slice(7)); }
+    catch (e) { return res.status(401).json({error: "invalid token"}); }
+    const symbol = String(req.query.symbol || "").toUpperCase().replace(/[^A-Z0-9.\-]/g, "");
+    if (!symbol) return res.status(400).json({error: "missing symbol"});
+    const r = await fetch(
+      "https://finnhub.io/api/v1/quote?symbol=" + encodeURIComponent(symbol),
+      {headers: {"X-Finnhub-Token": FINNHUB_API_KEY.value()}});
+    if (!r.ok) return res.status(502).json({error: "Finnhub " + r.status});
+    const q = await r.json();
+    res.json({symbol, price: q.c, source: "Finnhub", at: new Date().toISOString()});
+  });

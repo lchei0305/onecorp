@@ -41,3 +41,11 @@ Lam 嘅個人 AI 公司，照 Muse Space 版規格重做：黑底 app、木色 3
 
 ## 紅線
 郁錢、股票買賣、訂位：同事只建議，等 Lam 批准。股價新聞未核實標明，唔虛構。
+## 新增功能（像素風格版）
+- 像素 2D 同事（辦公室打字動畫、匯報企紅地氈、眨眼），座位拉闊、暖暗晚間燈光。
+- 研究報告喺「簡報」分頁逐頁睇，表格喺「工作 → 表格」；報告同 Alan 教材可下載真 .pptx / .pdf（本機生成）。
+- 廣東話 podcast：下載廣東話文字稿；錄音只經廣東話 TTS（config.js `cantoneseTtsEndpoint` 或裝置 yue/zh-HK 聲），冇廣東話聲唔出聲，唔用普通話扮。後端範例 functions `cantoneseTts`（501 placeholder，接供應商先啟用，key 放 Secret）。
+- Ching 式 iPhone 捷徑自動記帳：Marcus 記帳頁有完整指南同可複製 `?import=` 連結，過濾 ALIPAYHK／你已付款給／八達通，草稿查重、確認先入帳。
+- 股票圖：歷史實線＋預測虛線範圍，標明「預測唔係保證」；未接行情係示意。
+- 長期盯盤 Finnhub：config.js `finnhubEndpoint` 經後端 proxy（functions `finnhubQuote`，`FINNHUB_API_KEY` 放 Firebase Secret），未接顯示價格未能核實，唔虛構、唔自動買賣。
+- 自動工作：有指令即刻做；冇指令按時間表自己開工（app 開住每分鐘檢查觸發，背景經 Firebase 定時 `dailyBrief` 每日 08:30）。

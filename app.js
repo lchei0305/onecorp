@@ -112,12 +112,35 @@ function colleagueSheet(c,tab){
   selectedId=c.id;if(tab)peopleTab=["簡報","表格","對話","更多"].includes(tab)?(tab==="簡報"?"簡報":"工作"):tab;
   document.querySelector('[data-view="people"]')?.click();
   renderPeople()}
+
+/* ---- 研究報告分頁（簡報/表格）+ PPT/PDF/podcast 匯出 ---- */
+let reportPage=0;
+function reportPages(c,task){
+  const lines=task?task.report.split("\n").filter(Boolean):["未有報告"];
+  const pages=[{title:c.name+" "+c.role+" 簡報",lines:[lines[0]||"", "狀態："+(task?task.status:"待命"),"職責："+c.duty,"紅線：郁錢／買賣／訂位等老闆批准"]}];
+  for(let i=1;i<lines.length;i+=4)pages.push({title:"詳細報告",lines:lines.slice(i,i+4)});
+  if(c.id==="claire")pages.push({title:"餐廳表格（排名前列）",lines:RESTAURANTS.slice(0,6).map(r=>`${r[0]}｜${r[1]}｜${r[3]}`)});
+  if(c.id==="evelyn")pages.push({title:"盯盤表格",lines:watch.map(w=>`${w.code}｜買入區 ${w.buy}｜目標 ${w.target}｜止蝕 ${w.stop}｜價格未能核實（待接 Finnhub）`)});
+  if(c.id==="marcus")pages.push({title:"記帳表格",lines:[...drafts,...expenses].slice(0,8).map(x=>`${x.merchant}｜${money(x.amount)}｜${x.status||"已入帳"}`)});
+  return pages}
+function exportRowHtml(){return`<div class="export-row">
+  <button data-export="ppt">下載 PPT</button><button data-export="pdf">下載 PDF</button>
+  <button data-export="script">Podcast 稿</button><button data-export="speak">廣東話播</button></div>
+  <p class="hint" data-tts-status></p>`}
+function bindExport(c,pages,title){
+  $$("[data-export]").forEach(b=>b.onclick=()=>{
+    const X=window.OneCorpExport;if(!X)return;
+    if(b.dataset.export==="ppt")X.downloadPPT(pages,"onecorp-"+c.id+".pptx");
+    if(b.dataset.export==="pdf")X.downloadPDF(pages,"onecorp-"+c.id+".pdf");
+    if(b.dataset.export==="script")X.downloadScript(title,pages);
+    if(b.dataset.export==="speak")X.speakCantonese(X.podcastScript(title,pages),
+      document.querySelector("[data-tts-status]"))})}
 function renderPeople(){
   const c=byId(selectedId),last=tasks.find(t=>t.colleague===c.id),duty=duties.find(d=>d.id===c.id);
   const workN=tasks.filter(t=>t.colleague===c.id).length;
   $("#peopleList").innerHTML=COLLEAGUES.map(x=>{const n=pendingBy(x.id);
     return`<button data-id="${x.id}" class="${x.id===selectedId?"on":""}">${x.name}${n?`<span class="cnt">${n}</span>`:""}</button>`}).join("");
-  $$("#peopleList [data-id]").forEach(b=>b.onclick=()=>{selectedId=b.dataset.id;peopleTab="簡報";renderPeople();window.scrollTo(0,0)});
+  $$("#peopleList [data-id]").forEach(b=>b.onclick=()=>{selectedId=b.dataset.id;peopleTab="簡報";reportPage=0;renderPeople();window.scrollTo(0,0)});
   const tabs=`<div class="person-tabs">${["簡報","吩咐 "+c.name,"工作 ("+workN+")"].map(t=>{
     const key=t.startsWith("吩咐")?"吩咐":t.startsWith("工作")?"工作":"簡報";
     return`<button data-ptab="${key}" class="${peopleTab===key?"on":""}">${t}</button>`}).join("")}</div>`;
@@ -127,14 +150,16 @@ function renderPeople(){
     body=`<div class="present-wrap"><div class="present-stage" id="presentStage"></div>
       <div class="present-name">${c.name}<span>${c.role}</span></div></div>
     <div class="conclusion">${esc(concl)}</div>
-    <div class="report-card"><div class="rc-head"><b>${c.role.split(" ").slice(-1)[0]==="COS"?"幕僚長 COS":c.role}簡報</b><span>1 / 3</span></div>
+    <div class="report-card"><div class="rc-head"><b>${c.role.split(" ").slice(-1)[0]==="COS"?"幕僚長 COS":c.role}簡報</b><span>${reportPage+1} / ${reportPages(c,last).length}</span></div>
       <div class="report-cards">
         <div class="rc"><b>狀態</b>${last?esc(last.status):"待命"}</div>
         <div class="rc"><b>自動工作</b>${duty.on?"開":"關"}｜${esc(duty.schedule)}</div>
         <div class="rc"><b>職責</b>${c.duty}</div>
         <div class="rc"><b>紅線</b>郁錢／買賣／訂位等你批准</div>
       </div>
-      ${last?`<details><summary>睇詳細報告</summary><div class="board">${esc(last.report).replace(/\n/g,"<br>")}</div></details>`:""}
+      <div class="board"><b>${esc(reportPages(c,last)[Math.min(reportPage,reportPages(c,last).length-1)].title)}</b><br>${reportPages(c,last)[Math.min(reportPage,reportPages(c,last).length-1)].lines.map(esc).join("<br>")}</div>
+      <div class="pager"><button id="rpPrev">上一頁</button><button id="rpNext">下一頁</button></div>
+      ${exportRowHtml()}
       <div class="chip-row">${["做得好，繼續","太長，精簡啲","加多啲數據","改方向"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
       <textarea id="fbText" rows="2" placeholder="老闆意見：對報告有咩要改？"></textarea>
       <div class="row"><button class="approve" id="approveBtn">批准</button><button id="fbBtn">俾意見，叫 ${c.name} 改</button></div>
@@ -151,6 +176,10 @@ function renderPeople(){
   if(peopleTab==="簡報"||peopleTab==="吩咐"){
     if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
     $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
+    const rp=$("#rpPrev"),rn=$("#rpNext"),nPages=reportPages(c,last).length;
+    if(rp)rp.onclick=()=>{reportPage=Math.max(0,reportPage-1);renderPeople()};
+    if(rn)rn.onclick=()=>{reportPage=Math.min(nPages-1,reportPage+1);renderPeople()};
+    bindExport(c,reportPages(c,last),c.name+" 匯報");
     const ab=$("#approveBtn");if(ab)ab.onclick=()=>{if(last){last.status="已批准";store.set("tasks",tasks);renderAll();renderPeople()}};
     const fb=$("#fbBtn");if(fb)fb.onclick=()=>{const v=$("#fbText").value.trim();if(!v||!last)return;
       last.feedback.push(v);last.report+="\\n已按老闆意見修訂："+v;last.status="等你批准";store.set("tasks",tasks);renderAll();renderPeople()};
@@ -192,29 +221,55 @@ function bindTable(c){
     const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv"}));
     a.download="onecorp-restaurants.csv";a.click();URL.revokeObjectURL(a.href)}}
 function watchHtml(){
-  return`<p class="warn">未接行情 API：價格未能核實（來源：待接行情，時間：—），唔虛構、唔自動買賣。</p>
-  ${watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> <span class="warn">價格未能核實</span>
+  return`<p class="warn">長期盯盤：未接 Finnhub 行情，價格未能核實（來源：待接 Finnhub，時間：—），唔虛構、唔自動買賣。接好後端 finnhubEndpoint（key 放 Secret）就會顯示真價、來源同時間。</p>
+  <button class="primary" id="finnhubBtn" style="width:100%">更新行情（Finnhub）</button>
+  <p class="hint" id="finnhubStatus"></p>
+  ${watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> ${w.price?`<span>${esc(w.price)}（${esc(w.source||"Finnhub")}・${esc(w.at||"")}）</span>`:'<span class="warn">價格未能核實</span>'}
    <div class="kv"><span>建議買入區</span><b>${esc(w.buy)}</b></div>
    <div class="kv"><span>目標賣出價</span><b>${esc(w.target)}</b></div>
    <div class="kv"><span>止蝕</span><b>${esc(w.stop)}</b></div>
    <div class="kv"><span>注碼</span><b>${esc(w.position)}</b></div>
    <div class="kv"><span>最壞虧損</span><b>${esc(w.worst)}</b></div>
    <div class="kv"><span>風險</span><b>${esc(w.risk)}</b></div>
-   <canvas class="spark" width="320" height="70" style="width:100%"></canvas>
-   <small>實線：歷史（示意，未接行情）；虛線：預測範圍，預測唔係保證。</small>
+   <canvas class="spark" width="640" height="220" style="width:100%"></canvas>
+   <small>實線：歷史趨勢（示意，未接 Finnhub）；虛線：預測趨勢同範圍，<b>預測唔係保證</b>。</small>
    <br><button data-delstock="${i}">移除</button></div>`).join("")}
   <div class="row"><input id="stockCode" placeholder="股票代號 例 NVDA"><button class="primary" id="addStock">加入盯盤</button></div>`}
-function drawSparks(){$$(".spark").forEach(cv=>{const g=cv.getContext("2d");g.clearRect(0,0,320,70);
-  g.strokeStyle="#14b8a6";g.lineWidth=2;g.beginPath();
-  [50,44,47,36,39,30].forEach((y,i)=>i?g.lineTo(10+i*34,y):g.moveTo(10,y));g.stroke();
-  g.strokeStyle="#e3b45c";g.setLineDash([5,5]);g.beginPath();g.moveTo(180,30);g.lineTo(310,16);g.stroke();
-  g.beginPath();g.moveTo(180,30);g.lineTo(310,44);g.stroke()})}
+function drawSparks(){$$(".spark").forEach(cv=>{const g=cv.getContext("2d");g.clearRect(0,0,640,220);
+  g.strokeStyle="#3a3a3c";g.lineWidth=1;
+  [40,90,140,190].forEach(y=>{g.beginPath();g.moveTo(50,y);g.lineTo(620,y);g.stroke()});
+  g.fillStyle="#aeaeb2";g.font="20px sans-serif";
+  g.fillText("歷史",60,30);g.fillStyle="#e3b45c";g.fillText("預測（唔係保證）",430,30);
+  g.fillStyle="#aeaeb2";g.fillText("今日",345,214);
+  const hist=[160,148,154,128,136,112,118,96];
+  g.strokeStyle="#14b8a6";g.lineWidth=4;g.setLineDash([]);g.beginPath();
+  hist.forEach((y,i)=>i?g.lineTo(60+i*42,y):g.moveTo(60,y));g.stroke();
+  g.fillStyle="rgba(227,180,92,.14)";g.beginPath();
+  g.moveTo(354,96);g.lineTo(610,44);g.lineTo(610,150);g.closePath();g.fill();
+  g.strokeStyle="#e3b45c";g.setLineDash([9,8]);g.lineWidth=3;
+  [[354,96,610,44],[354,96,610,96],[354,96,610,150]].forEach(l=>{
+    g.beginPath();g.moveTo(l[0],l[1]);g.lineTo(l[2],l[3]);g.stroke()});
+  g.setLineDash([])})}
+async function refreshFinnhub(){
+  const st=$("#finnhubStatus"),ep=window.ONECORP_CONFIG?.finnhubEndpoint;
+  if(!ep){if(st)st.textContent="未接 Finnhub 後端：價格未能核實，唔虛構。填 config.js finnhubEndpoint（key 放 Firebase Secret）後再試。";return}
+  if(st)st.textContent="Finnhub 更新緊…";
+  try{const headers={};
+    if(window.__onecorpIdToken)headers.Authorization="Bearer "+await window.__onecorpIdToken();
+    for(const w of watch){
+      const r=await fetch(ep+"?symbol="+encodeURIComponent(w.code),{headers});
+      if(!r.ok)throw new Error("Finnhub endpoint "+r.status);
+      const q=await r.json();
+      w.price=q.price;w.source=q.source||"Finnhub";w.at=q.at||new Date().toISOString()}
+    store.set("watch",watch);renderAll();
+    const st2=$("#finnhubStatus");if(st2)st2.textContent="已更新：來源 Finnhub，時間 "+new Date().toLocaleString("zh-HK");
+  }catch(e){if(st)st.textContent="Finnhub 更新失敗："+e.message+"（價格未能核實）"}}
 function moreHtml(c,duty){
   let extra="";
   if(c.id==="alan")extra=`<div class="card"><h3>教材庫</h3>
     <div class="slide"><small>第 ${slideIdx+1}／${SLIDES.length} 頁</small><b>${SLIDES[slideIdx][0]}</b><p>${SLIDES[slideIdx][1]}</p></div>
     <div class="row" style="margin-top:10px"><button id="slidePrev">上一頁</button><button id="slideNext">下一頁</button></div>
-    <h4>Podcast</h4><p class="hint">教學 podcast 錄音未放入 web app；語音系統只支援普通話，冇廣東話聲線，唔會扮廣東話。文字稿即係上面 10 頁內容。</p></div>`;
+    <h4>Podcast（廣東話）</h4><p class="hint">有廣東話文字稿；錄音只經廣東話 TTS 接口生成，冇廣東話聲就唔出聲，唔用普通話扮廣東話。</p>${exportRowHtml()}</div>`;
   if(c.id==="lucas")extra=`<div class="card"><h3>短劇工作室</h3>
     <textarea id="dramaIdea" rows="2" placeholder="俾個短劇意念 Lucas"></textarea>
     <button class="primary" id="dramaBtn" style="width:100%">生成劇本＋分鏡</button>
@@ -237,7 +292,7 @@ function bindMore(c){
   $("#dutyToggle").onclick=()=>{duty.on=!duty.on;store.set("duties",duties);renderPeople();renderAll()};
   $("#dutySchedule").onchange=e=>{duty.schedule=e.target.value;store.set("duties",duties);renderAll()};
   $("#dutyRun").onclick=()=>runDuty(c);
-  if(c.id==="alan"){$("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderPeople()};
+  if(c.id==="alan"){const slidePages=SLIDES.map(s=>({title:s[0],lines:[s[1]]}));bindExport(byId("alan"),slidePages,"Dr. Alan 教學");$("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderPeople()};
     $("#slideNext").onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;renderPeople()}}
   if(c.id==="lucas")$("#dramaBtn").onclick=()=>{const v=$("#dramaIdea").value.trim();if(!v)return;
     episodes.unshift({title:v,scenes:"第1幕開場 → 第2幕衝突 → 第3幕反轉 → 第4幕結尾（分鏡待生成短片）"});
@@ -261,8 +316,25 @@ function moneyHtml(){
      <div class="row"><button class="primary" data-confirm="${d.id}">確認入帳</button><button data-drop="${d.id}">掉棄</button></div></div>`).join("")||'<p class="hint">未有草稿。</p>'}</div>
    <h4>已入帳・合共 ${money(total)}</h4>
    ${expenses.map(e=>`<p>${money(e.amount)}｜${esc(e.merchant)} <small>${new Date(e.at).toLocaleString("zh-HK")}</small></p>`).join("")||'<p class="hint">未有入帳。</p>'}
+
+   <div class="card guide"><h3>iPhone 捷徑自動記帳（Ching 式）</h3>
+   <p>付款通知一到，捷徑自動開下面連結，Marcus 即刻整待確認草稿；重複通知會標「疑似重複」，你確認先入帳。</p>
+   <p><code id="importUrl"></code></p>
+   <button class="primary" id="copyImport" style="width:100%">複製 ?import= 連結</button>
+   <ol>
+   <li>開「捷徑」app →「自動化」→「＋」→ 建立個人自動化</li>
+   <li>觸發揀「通知」，逐個來源分開整一條，過濾條件填：訊息標題包含 <b>ALIPAYHK</b>；Gmail 標題包含 <b>你已付款給</b>（PayMe）；八達通標題包含 <b>八達通</b></li>
+   <li>揀「立即執行」，唔好揀執行前詢問</li>
+   <li>加入動作「開啟 URL」，貼上面連結，再喺尾加通知文字變數（捷徑輸入／通知內容）</li>
+   <li>AlipayHK 本身冇電話通知，靠訊息嗰條；同一筆兩個通知都到，草稿會查重</li>
+   </ol></div>
    <div class="card attention"><b>每晚對數提醒 21:00</b><br><small>未確認草稿 ${drafts.length} 筆；疑似重複 ${drafts.filter(d=>d.status==="疑似重複").length} 筆。</small></div></div>`}
 function bindMoney(refresh){
+  const iu=$("#importUrl");
+  if(iu)iu.textContent=location.origin+location.pathname+"?import=";
+  const ci=$("#copyImport");
+  if(ci)ci.onclick=async()=>{try{await navigator.clipboard.writeText(iu.textContent);ci.textContent="已複製 ✓"}
+    catch{prompt("複製呢條連結：",iu.textContent)}};
   $("#importBtn").onclick=()=>{if(addDraft($("#importText").value))refresh()};
   $$(".amt-chip").forEach(b=>b.onclick=()=>{addDraft("HK$"+b.dataset.amt+" 手動記帳");refresh()});
   const f=$("#shotFile");if(f)f.onchange=()=>{const file=f.files[0];if(!file)return;
@@ -273,6 +345,7 @@ function bindMoney(refresh){
   $$("[data-drop]").forEach(b=>b.onclick=()=>{drafts=drafts.filter(d=>d.id!=b.dataset.drop);store.set("drafts",drafts);renderAll();refresh()})}
 function bindWatch(refresh){
   drawSparks();
+  const fb=$("#finnhubBtn");if(fb)fb.onclick=refreshFinnhub;
   const add=$("#addStock");if(add)add.onclick=()=>{const code=$("#stockCode").value.trim().toUpperCase();if(!code)return;
     watch.unshift({code,buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"});
     store.set("watch",watch);renderAll();refresh()};
@@ -286,7 +359,9 @@ function openReport(task){
   <div class="chip-row">${["做得好","太長，精簡啲","加數據","改方向"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
   <textarea id="fbText" rows="2" placeholder="老闆意見：叫佢點改？"></textarea>
   <div class="row"><button class="approve" id="approveBtn">批准</button><button id="fbBtn">俾意見改</button></div>
+  ${exportRowHtml()}
   ${task.feedback.map(f=>`<p>老闆：${esc(f)}</p>`).join("")}`);
+  bindExport(c,reportPages(c,task),c.name+" 匯報");
   if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
   $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
   $("#approveBtn").onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderAll();openReport(task)};
@@ -332,7 +407,7 @@ function renderTools(){
   if(toolTab==="money"){body.innerHTML=moneyHtml();bindMoney(renderTools)}
   else if(toolTab==="watch"){body.innerHTML=`<div class="card"><h3>Evelyn 盯盤</h3>${watchHtml()}</div>`;bindWatch(renderTools)}
   else if(toolTab==="duties"){body.innerHTML=`<div class="card"><h3>自動工作</h3>
-    <p class="hint">每日 08:30 全公司開工；可開關、改時間表、即刻做。</p>
+    <p class="hint">有指令即刻做；冇指令都自己開工：每日 08:30 全公司自動工作（app 開住會準時觸發，背景排程經 Firebase 定時功能，見 functions dailyBrief）。可開關、改時間表、即刻做。</p>
     ${duties.map((d,i)=>{const c=byId(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}</small></div>
     <div class="row" style="flex:0 0 auto"><button data-run="${i}">即刻做</button>
     <button class="switch ${d.on?"on":""}" data-duty="${i}"><i></i></button></div></div>`}).join("")}</div>`;
@@ -341,8 +416,8 @@ function renderTools(){
   else if(toolTab==="materials"){body.innerHTML=`<div class="card"><h3>Dr. Alan 教材庫</h3>
     <div class="slide"><small>第 ${slideIdx+1}／${SLIDES.length} 頁</small><b>${SLIDES[slideIdx][0]}</b><p>${SLIDES[slideIdx][1]}</p></div>
     <div class="row" style="margin-top:10px"><button id="slidePrev">上一頁</button><button id="slideNext">下一頁</button></div>
-    <h4>Podcast</h4><p class="hint">錄音未放入 web app；語音只支援普通話，冇廣東話聲線，唔扮廣東話。文字稿即上面內容。</p></div>`;
-    $("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderTools()};
+    <h4>Podcast（廣東話）</h4><p class="hint">有廣東話文字稿；錄音只經廣東話 TTS 接口生成，冇廣東話聲就唔出聲，唔用普通話扮廣東話。</p>${exportRowHtml()}</div>`;
+    const slidePages=SLIDES.map(s=>({title:s[0],lines:[s[1]]}));bindExport(byId("alan"),slidePages,"Dr. Alan 教學");$("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderTools()};
     $("#slideNext").onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;renderTools()}}
   else{body.innerHTML=`
    <div class="card"><h3>公司記憶</h3>
@@ -401,4 +476,14 @@ if(qs.has("preview")||imp){splash.remove();
   if(qs.get("tool")){toolTab=qs.get("tool");renderTools()}}
 else setTimeout(hide,2900);
 if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
-window.OneCorp={parsePayment,assign,COLLEAGUES,RESTAURANTS};
+/* 自動工作排程：app 開住時每分鐘檢查，到鐘自動開工（冇指令都做） */
+setInterval(()=>{
+  const now=new Date(),hhmm=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");
+  const ran=store.get("dutyRan",{});
+  duties.filter(d=>d.on).forEach(d=>{
+    const m=d.schedule.match(/(\d{2}:\d{2})/);
+    const due=m?m[1]===hhmm:(d.schedule.includes("交易時段")&&hhmm==="09:30");
+    const key=d.id+":"+todayKey()+":"+hhmm;
+    if(due&&!ran[key]){ran[key]=1;store.set("dutyRan",ran);runDuty(byId(d.id))}});
+},60000);
+window.OneCorp={parsePayment,assign,COLLEAGUES,RESTAURANTS,reportPages};
