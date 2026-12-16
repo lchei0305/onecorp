@@ -133,8 +133,8 @@ nav .plus-wrap small{font-size:12.5px;color:#d6d6da}
  .office-seg button{font-size:14.5px;padding:9px 10px}.seated-badge{font-size:13.5px}
  .name-grid button{font-size:14px;padding:15px 2px}.present-stage{height:310px}}
 
-.office{height:500px;min-height:500px}.office-caption{font-size:14.5px}
-@media(max-width:420px){.office{height:470px;min-height:470px}}
+.office{height:460px;min-height:460px}.office-caption{font-size:14.5px}
+@media(max-width:420px){.office{height:438px;min-height:438px}}
 
 /* smaller nameplates so colleagues stay visible */
 .nameplate{padding:1px 5px 2px;border-radius:5px}
