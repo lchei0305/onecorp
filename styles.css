@@ -1,9 +1,24 @@
-*{box-sizing:border-box}html,body{margin:0;background:#000;color:#f5f1ea;font-family:-apple-system,"PingFang HK","Noto Sans TC",sans-serif}
+:root{
+  --bg:#000;               /* app 背景：黑色 */
+  --card:#1c1c1e;          /* 卡片／對話框：深灰 */
+  --card-2:#2c2c2e;        /* 次要按鈕／chip：深灰 */
+  --input:#111113;
+  --border:#3a3a3c;
+  --border-light:#636366;  /* 次要按鈕淺邊框 */
+  --text:#fff;             /* 主文字：白色 */
+  --muted:#aeaeb2;         /* 次要文字：淺灰 */
+  --teal:#14b8a6;          /* 主要按鈕：青綠 */
+  --teal-dark:#04211d;
+  --gold:#e3b45c;          /* 批准／重要提示：暖金 */
+  --gold-soft:#f5c66b;
+}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang HK","Noto Sans TC",sans-serif}
 body{padding:16px 14px 96px;max-width:760px;margin:auto}
 header{display:flex;justify-content:space-between;align-items:start}h1{margin:2px 0 14px;font-size:28px}h2{margin:6px 0 14px}
-.badge{background:#2a2118;color:#e8c98a;border:1px solid #6b5322;padding:6px 10px;border-radius:999px;font-size:13px}
-.view{display:none}.view.active{display:block}.hint{color:#b8aa96;font-size:14px}
-/* 木色辦公室，黑底 app */
+small,.hint{color:var(--muted)}.hint{font-size:14px}
+.badge{background:var(--card);color:var(--gold-soft);border:1px solid var(--gold);padding:6px 10px;border-radius:999px;font-size:13px}
+.view{display:none}.view.active{display:block}
+/* 木色辦公室，黑底 app（office 保持自然木色） */
 .office{position:relative;border-radius:22px;overflow:hidden;min-height:520px;background:linear-gradient(#3a2a1c 0 18%,#6f4c2c 18% 62%,#8a6238 62%);box-shadow:inset 0 0 80px #0009}
 .office:before{content:"";position:absolute;inset:62% 0 0;background:repeating-linear-gradient(90deg,#9a6f3f 0 46px,#7d5730 46px 50px);opacity:.9}
 .sign{position:absolute;top:22px;left:50%;transform:translateX(-50%);background:#20150c;color:#f3d9a4;font-weight:800;letter-spacing:2px;padding:8px 22px;border-radius:8px;border:1px solid #a67c44;z-index:2}
@@ -13,23 +28,29 @@ header{display:flex;justify-content:space-between;align-items:start}h1{margin:2p
 .desk .face{position:absolute;top:-24px;left:50%;transform:translateX(-50%);width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:24px;border:3px solid #f0d7ae}
 .desk b{display:block;font-size:14px}.desk span{font-size:11px;color:#ffe9c4}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.card,.person,.task{background:#171310;border:1px solid #382b1f;border-radius:18px;padding:16px;margin:12px 0}
-.person{text-align:left;color:inherit;cursor:pointer}.person .face{font-size:34px}
-button{background:#2b2118;color:#f5ead8;border:1px solid #57432c;border-radius:12px;padding:11px 14px;font-size:15px;cursor:pointer}
-button.primary{background:#c9974f;color:#1c1206;font-weight:800;border:0}
-input,textarea{width:100%;max-width:100%;background:#0d0b09;color:#fff;border:1px solid #4a3826;border-radius:12px;padding:12px;margin:6px 0;font-size:16px}
-.row{display:flex;gap:8px}.row>*{flex:1}.warn{color:#ffcf87}
-nav{position:fixed;left:0;right:0;bottom:0;background:#050505f2;border-top:1px solid #33261a;display:flex;justify-content:space-around;align-items:center;padding:8px 4px calc(8px + env(safe-area-inset-bottom));z-index:5}
-nav button{background:none;border:0;color:#cbb99d;font-size:13px}nav button.active{color:#fff;font-weight:800}
-nav .plus{background:#fff;color:#000;width:56px;height:56px;border-radius:50%;font-size:30px;font-weight:800;margin-top:-28px;box-shadow:0 6px 18px #000}
+/* 深灰卡片／對話框 */
+.card,.person,.task{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:16px;margin:12px 0;color:var(--text)}
+.card.attention{border-color:var(--gold);box-shadow:inset 3px 0 0 var(--gold)}
+.person{text-align:left;cursor:pointer}.person .face{font-size:34px}
+/* 按鈕：主要青綠、次要深灰加淺邊框、批准暖金 */
+button{background:var(--card-2);color:var(--text);border:1px solid var(--border-light);border-radius:12px;padding:11px 14px;font-size:15px;cursor:pointer}
+button.primary{background:var(--teal);color:var(--teal-dark);font-weight:800;border:1px solid var(--teal)}
+button.approve{background:var(--gold);color:#241a05;font-weight:800;border:1px solid var(--gold)}
+button:active{filter:brightness(1.15)}
+input,textarea{width:100%;max-width:100%;background:var(--input);color:var(--text);border:1px solid #48484a;border-radius:12px;padding:12px;margin:6px 0;font-size:16px}
+input::placeholder,textarea::placeholder{color:#8e8e93}
+.row{display:flex;gap:8px}.row>*{flex:1}.warn{color:var(--gold-soft)}
+nav{position:fixed;left:0;right:0;bottom:0;background:#0a0a0af2;border-top:1px solid var(--border);display:flex;justify-content:space-around;align-items:center;padding:8px 4px calc(8px + env(safe-area-inset-bottom));z-index:5}
+nav button{background:none;border:0;color:var(--muted);font-size:13px}nav button.active{color:var(--teal);font-weight:800}
+nav .plus{background:var(--teal);color:var(--teal-dark);width:56px;height:56px;border-radius:50%;font-size:30px;font-weight:800;margin-top:-28px;box-shadow:0 6px 18px #000;border:0}
 .sheet{position:fixed;inset:0;background:#000b;z-index:9;display:flex;align-items:flex-end}.hidden{display:none!important}
-.sheet-card{background:#14100d;width:100%;max-height:92dvh;overflow:auto;border-radius:24px 24px 0 0;padding:20px;position:relative}
+.sheet-card{background:var(--card);color:var(--text);width:100%;max-height:92dvh;overflow:auto;border-radius:24px 24px 0 0;padding:20px;position:relative;border-top:1px solid var(--border)}
 .close{position:absolute;right:14px;top:14px;border-radius:50%;width:40px;height:40px;padding:0}
-.presenter{text-align:center;background:linear-gradient(#4b3420,#24180f);border-radius:18px;padding:22px}
-.presenter .face{font-size:76px}.board{background:#0d0b09;border:1px solid #57432c;border-radius:14px;padding:14px;text-align:left}
-.chip{display:inline-block;background:#2b2118;border-radius:999px;padding:5px 10px;margin:3px;font-size:13px}
-.duty{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #2c2117}
-.switch{width:52px;height:30px;border-radius:999px;padding:3px}.switch i{display:block;width:24px;height:24px;border-radius:50%;background:#888;transition:.2s}.switch.on{background:#c9974f}.switch.on i{transform:translateX(22px);background:#fff}
+.presenter{text-align:center;background:linear-gradient(#2c2c2e,#1c1c1e);border:1px solid var(--border);border-radius:18px;padding:22px}
+.presenter .face{font-size:76px}.board{background:var(--input);border:1px solid var(--border);border-radius:14px;padding:14px;text-align:left}
+.chip{display:inline-block;background:var(--card-2);color:var(--text);border:1px solid var(--border);border-radius:999px;padding:5px 10px;margin:3px;font-size:13px}
+.duty{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border)}
+.switch{width:52px;height:30px;border-radius:999px;padding:3px;background:var(--card-2)}.switch i{display:block;width:24px;height:24px;border-radius:50%;background:#8e8e93;transition:.2s}.switch.on{background:var(--teal);border-color:var(--teal)}.switch.on i{transform:translateX(22px);background:#fff}
 /* 細置中封面：四盞天花燈近至遠、門開、OneCorp 貼門口 */
 #splash{position:fixed;inset:0;background:#000;z-index:20;display:grid;place-items:center;transition:opacity .45s}
 .splash-box{width:190px;text-align:center}

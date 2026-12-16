@@ -85,7 +85,7 @@ function openReport(task){
   <div class="board">${esc(task.report).replace(/\n/g,"<br>")}</div></div>
   <p>狀態：${esc(task.status)}</p>
   <textarea id="fbText" rows="2" placeholder="老闆意見：叫佢點改？"></textarea>
-  <div class="row"><button class="primary" id="approveBtn">批准</button><button id="fbBtn">俾意見改</button></div>
+  <div class="row"><button class="approve" id="approveBtn">批准</button><button id="fbBtn">俾意見改</button></div>
   ${task.feedback.map(f=>`<p>💬 ${esc(f)}</p>`).join("")}`);
   $("#approveBtn").onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderTasks();openReport(task)};
   $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;task.feedback.push(v);
@@ -98,7 +98,7 @@ function renderOffice(){
     <div class="face">${c.face}</div><b>${c.name}</b><br>${c.role}<br><small>${c.duty}</small></button>`).join("");
   $$("[data-id]").forEach(b=>b.onclick=()=>colleagueSheet(COLLEAGUES.find(c=>c.id===b.dataset.id)));
   const pending=tasks.filter(t=>t.status==="等你批准").length;
-  $("#pendingBox").innerHTML=pending?`<div class="card">有 ${pending} 件等你批准，入任務中心睇。</div>`:"";
+  $("#pendingBox").innerHTML=pending?`<div class="card attention">有 ${pending} 件等你批准，入任務中心睇。</div>`:"";
 }
 function renderTasks(){
   $("#taskList").innerHTML=tasks.length?tasks.map(t=>{const c=COLLEAGUES.find(x=>x.id===t.colleague);
