@@ -131,11 +131,21 @@ nav .plus-wrap small{display:none}
 .office{height:460px;min-height:460px}.office-caption{font-size:14.5px}
 @media(max-width:420px){.office{height:438px;min-height:438px}}
 
-/* tiny nameplates low at desk front edge, hanging below anchor: no face overlap */
-.nameplate{transform:translate(-50%,-8%);padding:1px 3px;border-radius:4px;line-height:1.05;opacity:.94}
+/* tiny nameplates beside each colleague (aisle-side shoulder, or above head when centre/walking): no face overlap */
+.nameplate{transform:translate(-50%,-100%);padding:1px 3px;border-radius:4px;line-height:1.05;opacity:.94}
+.nameplate.plate-right{transform:translate(0,-50%)}
+.nameplate.plate-left{transform:translate(-100%,-50%)}
+.nameplate.plate-top{transform:translate(-50%,-100%)}
 .nameplate b{font-size:6.8px;letter-spacing:.1px}.nameplate span{font-size:5.5px}
 .nameplate .st{position:static;display:block;transform:none;font-size:5.5px;padding:0 2px;border-radius:3px;margin-bottom:1px}
 #nameplates.plates-off{display:none}
+#chatBubbles{position:absolute;inset:0;z-index:3;pointer-events:none;overflow:hidden;border-radius:22px}
+.chat-bubble{position:absolute;transform:translate(-50%,-100%);max-width:148px;
+ background:rgba(16,22,22,.94);color:#f2fffc;border:1px solid rgba(45,212,191,.75);
+ border-radius:9px;padding:4px 7px;font-size:10.5px;font-weight:700;line-height:1.3;
+ box-shadow:0 4px 12px rgba(0,0,0,.5);text-align:left;white-space:normal;word-break:break-word}
+.chat-bubble::after{content:"";position:absolute;left:50%;bottom:-5px;transform:translateX(-50%);
+ border-width:5px 4px 0 4px;border-style:solid;border-color:rgba(45,212,191,.85) transparent transparent transparent}
 .plate-toggle{position:absolute;left:12px;top:12px;z-index:3;
  display:grid;place-items:center;width:36px;height:36px;min-height:0;padding:0;background:rgba(8,8,8,.82);color:#f3d9ae;
  border:1px solid #2c2c2e;border-radius:50%;cursor:pointer}
@@ -206,7 +216,7 @@ h2,h3,.task-title,.task-name{overflow-wrap:anywhere;line-height:1.4}
 .person-tabs button{min-width:0;overflow-wrap:anywhere;padding:12px 2px}
 .chip-row{scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch}
 .chip{scroll-snap-align:start;white-space:nowrap}
-.present-wrap{position:sticky;top:8px;z-index:5;box-shadow:0 10px 24px #000a}
+.present-wrap{position:relative;box-shadow:0 10px 24px #000a}
 .present-stage{height:300px}
 .conclusion{clear:both;overflow-wrap:anywhere}
 .report-card,.card,.task{overflow-wrap:anywhere}
@@ -265,3 +275,35 @@ h1,h2,h3,.conclusion,.task-title{text-wrap:balance}
 .guide code{font-size:12.5px;line-height:1.6}
 .export-row{display:grid;grid-template-columns:1fr 1fr}
 .export-row button{min-width:0;white-space:nowrap}
+.row button,.row a.btn,.pager button{white-space:nowrap;padding-left:10px;padding-right:10px}
+@media(max-width:420px){.row button,.row a.btn,.pager button{font-size:14px;padding:10px 8px}}
+
+/* ===== Refined executive App Heading & Brand Mark ===== */
+html,body{font-family:"Plus Jakarta Sans",-apple-system,"PingFang HK","Noto Sans TC",sans-serif}
+.app-header{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:2px 0 13px;margin:0 0 14px;border-bottom:1px solid rgba(255,255,255,.09);position:relative}
+.app-header::before{content:"";position:absolute;left:-14px;right:-14px;top:-18px;bottom:0;background:radial-gradient(82% 130% at 10% 0%,rgba(220,230,242,.11),transparent 62%),radial-gradient(68% 120% at 94% 0%,rgba(45,212,191,.09),transparent 66%);pointer-events:none;z-index:-1}
+.header-brand{display:flex;align-items:center;gap:11px;min-width:0;flex:1}
+.app-mark{flex:0 0 auto;width:44px;height:44px;min-height:44px;padding:0;border-radius:12px;overflow:hidden;background:#000;border:1px solid rgba(220,230,242,.38);box-shadow:0 6px 16px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.22);display:grid;place-items:center;transition:transform .16s cubic-bezier(.16,1,.3,1),border-color .16s}
+.app-mark:active{transform:scale(.95)}
+.app-mark img{width:100%;height:100%;object-fit:cover;display:block}
+.header-copy{min-width:0;flex:1}
+.header-eyebrow{display:flex;align-items:center;gap:5px;line-height:1.25;margin-bottom:2px;white-space:nowrap}
+.brand-word{font-family:"Plus Jakarta Sans",-apple-system,sans-serif;font-size:12.5px;font-weight:800;letter-spacing:.06em;color:#dfe7f0}
+.eyebrow-sep{color:rgba(255,255,255,.32);font-size:12px}
+.app-header #dateLine{font-size:12.5px;font-weight:600;color:#a8a8b2;letter-spacing:.01em;line-height:1.25}
+.app-header #greet{margin:0;font-size:23px;font-weight:800;line-height:1.18;letter-spacing:-.01em;color:#f7f7f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.header-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.app-header .approve-pill{margin-top:0;min-height:40px;padding:0 12px;border-radius:12px;background:linear-gradient(135deg,rgba(45,212,191,.2),rgba(45,212,191,.09));border:1px solid rgba(45,212,191,.55);color:#7ff0d4;font-size:13.5px;font-weight:700;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.32);transition:transform .16s cubic-bezier(.16,1,.3,1),background .16s}
+.app-header .approve-pill:active{transform:scale(.97);background:rgba(45,212,191,.26)}
+.app-header .approve-pill .ap-num{color:#34e0c8;font-variant-numeric:tabular-nums;font-weight:800;font-size:14.5px}
+.app-header .approve-pill .ap-arrow{color:rgba(127,240,212,.78);font-size:15px;line-height:1;margin-left:1px}
+#view-tasks>h2,#view-tools>h2{font-size:22px;font-weight:800;letter-spacing:-.01em;padding-bottom:10px;margin:2px 0 14px;border-bottom:1px solid rgba(255,255,255,.08)}
+.install-row{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.install-icon{width:52px;height:52px;border-radius:13px;border:1px solid rgba(220,230,242,.38);flex:0 0 auto;object-fit:cover;background:#000}
+@media(max-width:420px){
+  .app-mark{width:42px;height:42px;min-height:42px;border-radius:11px}
+  .app-header #greet{font-size:21px}
+  .brand-word,.app-header #dateLine{font-size:12px}
+  .app-header .approve-pill{font-size:13px;padding:0 10px;min-height:38px}
+}
+

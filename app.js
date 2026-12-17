@@ -162,7 +162,7 @@ function renderPeople(){
       ${exportRowHtml()}
       <div class="chip-row">${["做得好，繼續","太長，精簡啲","加多啲數據","改方向"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
       <textarea id="fbText" rows="2" placeholder="老闆意見：對報告有咩要改？"></textarea>
-      <div class="row"><button class="approve" id="approveBtn">批准</button><button id="fbBtn">俾意見，叫 ${c.name} 改</button></div>
+      <div class="row"><button class="approve" id="approveBtn">批准</button><button id="fbBtn">叫 ${c.name} 改</button></div>
     </div>`}
   else if(peopleTab==="吩咐")body=`<div class="present-wrap"><div class="present-stage" id="presentStage"></div>
       <div class="present-name">${c.name}<span>${c.role}</span></div></div>
@@ -413,7 +413,7 @@ let officeStarted=false;
 function renderAll(){
   const pending=tasks.filter(t=>t.status==="等你批准").length;
   window.__pendingById={};COLLEAGUES.forEach(c=>window.__pendingById[c.id]=pendingBy(c.id));
-  const pill=$("#approvePill");pill.textContent=pending+" 件等你批准";pill.style.display=pending?"":"none";
+  const pill=$("#approvePill");pill.innerHTML=`<span class="ap-num">${pending}</span><span>件待批准</span><span class="ap-arrow" aria-hidden="true">›</span>`;pill.style.display=pending?"inline-flex":"none";
   const tb=$("#taskBadge");tb.textContent=pending;tb.style.display=pending?"grid":"none";
   $("#statRow").innerHTML=`
    <div class="stat"><b>11</b><span>同事在座</span></div>
@@ -493,7 +493,15 @@ function renderTools(){
     <h4>Podcast（廣東話）</h4><p class="hint">有廣東話文字稿；錄音只經廣東話 TTS 接口生成，冇廣東話聲就唔出聲，唔用普通話扮廣東話。</p>${exportRowHtml()}</div>`;
     const slidePages=SLIDES.map(s=>({title:s[0],lines:[s[1]]}));bindExport(byId("alan"),slidePages,"Dr. Alan 教學");$("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderTools()};
     $("#slideNext").onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;renderTools()}}
-  else{body.innerHTML=`
+  else{const isStandalone=window.matchMedia("(display-mode: standalone)").matches||window.navigator.standalone===true;
+   const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent);
+   const installCard=isStandalone?"":`<div class="card"><h3>安裝到主畫面</h3>
+    <div class="install-row"><img class="install-icon" src="/pwa-192x192.png?v=2" alt="OneCorp App Icon" width="52" height="52" referrerpolicy="no-referrer">
+     <div><b>OneCorp</b><br><small>將 OneCorp 圖示加入手機主畫面，當原生 App 打開。</small></div></div>
+    ${window.__deferredInstallPrompt?`<button class="primary" id="pwaInstallBtn" style="width:100%">立即安裝 OneCorp</button>`:
+      isIOS?`<p class="hint" style="margin-bottom:0">iPhone／iPad：喺 Safari 底部撳「分享」圖示，再揀「加入主畫面」。</p>`:
+      `<p class="hint" style="margin-bottom:0">喺瀏覽器選單揀「安裝應用程式」或「加入主畫面」即可使用新圖示。</p>`}</div>`;
+   body.innerHTML=`${installCard}
    <div class="card"><h3>公司記憶</h3>
     <label><small>唔食咩</small><input id="memAvoid" value="${esc(memorySeed.avoid)}"></label>
     <label><small>預算</small><input id="memBudget" value="${esc(memorySeed.budget)}"></label>
@@ -505,6 +513,7 @@ function renderTools(){
     <input id="password" type="password" placeholder="密碼" autocomplete="current-password">
     <div class="row"><button id="loginBtn" class="primary">登入</button><button id="registerBtn">註冊</button><button id="logoutBtn">登出</button></div></div>
    <div class="card"><h3>紅線</h3><p class="hint">郁錢、股票買賣、訂位：同事只建議，等你批准。股價新聞未核實標明，唔虛構。Gemini key 只放後端 Secret，唔入前端。</p></div>`;
+    if($("#pwaInstallBtn"))$("#pwaInstallBtn").onclick=async()=>{const p=window.__deferredInstallPrompt;if(!p)return;await p.prompt();await p.userChoice;window.__deferredInstallPrompt=null;renderTools()};
     $("#memSave").onclick=()=>{memorySeed={avoid:$("#memAvoid").value,budget:$("#memBudget").value,style:$("#memStyle").value};
       store.set("memory",memorySeed);alert("記憶已儲存")};
     const auth=async kind=>{
@@ -538,7 +547,13 @@ $("#sheet").addEventListener("click",e=>{if(e.target.id==="sheet")$("#sheet").cl
 const hour=new Date().getHours();
 $("#greet").textContent=(hour<12?"早晨":hour<18?"午安":"晚安")+"，Lam";
 {const d=new Date(),wk="日一二三四五六"[d.getDay()];
- $("#dateLine").textContent=`${d.getMonth()+1}月${d.getDate()}日（${wk}）・OneCorp`}
+ $("#dateLine").textContent=`${d.getMonth()+1}月${d.getDate()}日（${wk}）`}
+$("#brandMarkBtn")?.addEventListener("click",()=>{
+  document.querySelector('.office-seg [data-seg="全景"]')?.click();
+  window.scrollTo({top:0,behavior:"smooth"});
+});
+window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();window.__deferredInstallPrompt=e;if(toolTab==="more")renderTools()});
+window.addEventListener("appinstalled",()=>{window.__deferredInstallPrompt=null;if(toolTab==="more")renderTools()});
 /* 名牌顯示／隱藏開關（記住選擇） */
 {const btn=$("#plateToggle"),box=$("#nameplates");
  const apply=on=>{box.classList.toggle("plates-off",!on);
