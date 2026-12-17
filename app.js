@@ -1068,7 +1068,6 @@ window.__onecorpHydrateFromCloud=function(cloudData){
 const CINEMA_PREVIEW_EXEMPT_AUTH=true; // 預覽確認期間暫豁免登入；正式部署前改回 false 恢復擁有人帳號鎖定
 window.__onecorpCanOpenCinema=()=>CINEMA_PREVIEW_EXEMPT_AUTH||(typeof window.__onecorpIsVerifiedOwner==="function"&&window.__onecorpIsVerifiedOwner());
 const CINEMA_FEED_URL="https://lchei0305.github.io/soleplay/data.json";
-const CINEMA_BOSS_URL="https://lchei0305.github.io/soleplay/";
 const CINEMA_OK_KEY="onecorp:cinema:ok",CINEMA_BAD_KEY="onecorp:cinema:bad",CINEMA_BOSS_FAV_KEY="onecorp:cinema:bossfavs";
 const VK_ORIGIN_RE=/^https:\/\/([a-z0-9-]+\.)?vk(video)?\.(com|ru)$/i;
 let cinCatalog=null,cinOpen=false,cinClosing=false,cinMuted=true,cinMode="staff";
@@ -1078,7 +1077,9 @@ let cinPlayStartedAt=0,cinElapsedSec=0,cinSelectedColleague=null,cinSelectedReac
 let cinSkipped=0,cinConsecFails=0,cinBatchFails=0;
 let cinHandshakeTimer=0,cinWaitTimer=0,cinTickTimer=0,cinSkipTimer=0;
 const cinSeenSession=new Set(),cinCreatorFails=new Map(),cinCreatorCooldown=new Map();
-let cinBossTab="long",cinBossQuery="",cinBossCreator="",cinBossLimit=24,cinBossClip=null,cinBossPlaying=false,cinBossIframe=null,cinBossVkOrigin="*",cinBossHsTimer=0,cinBossShuffled=null;
+let cinBossView="home",cinBossSort="new",cinBossHeroId=null,cinBossSection=null,cinBossHomeScroll=0;
+let cinBossQ="",cinBossCatQ="",cinBossTopic="",cinBossRegion="",cinBossCreator="",cinBossPick=null;
+let cinBossPager=null,cinBossClip=null,cinBossPlaying=false,cinBossIframe=null,cinBossVkOrigin="*",cinBossHsTimer=0;
 
 function cinLoadSet(key){
   try{const a=JSON.parse(localStorage.getItem(key)||"[]");return new Set(Array.isArray(a)?a.map(String):[])}
@@ -1116,17 +1117,17 @@ function cinFilterRows(rows){
     const [oid,vid]=oidVid.split("_");
     const dur=Math.max(0,Math.floor(Number(r[5])||0));
     const durLabel=String(r[6]||"")||(dur?`${Math.floor(dur/60)}:${String(dur%60).padStart(2,"0")}`:"未知");
-    const srcUrl=String(r[7]||"").trim();
     const coverUrl=String(r[13]||"").trim();
     out.push({
       id:String(r[0]),
+      numId:Number(r[0])||0,
       title:String(r[1]||"未命名影片").trim(),
       creator:String(r[2]||"").trim(),
       region:String(r[3]||"").trim(),
       topics:Array.isArray(r[4])?r[4].map(String):[],
       durationSec:dur,
       durationLabel:durLabel,
-      sourceUrl:/^https?:\/\//i.test(srcUrl)?srcUrl:`https://vkvideo.ru/video${oid}_${vid}`,
+      date:String(r[12]||""),
       coverUrl:/^https?:\/\//i.test(coverUrl)?coverUrl:"",
       oid,vid
     });
@@ -1351,6 +1352,33 @@ function cinSyncScreenScale(){
   const w=wrap.clientWidth;
   if(w>0)host.style.transform=`scale(${Math.max(0.2,w/480)})`;
 }
+const CIN_T2S={};
+"產产麼么撓挠癢痒腳脚絲丝襪袜創创視视頻频國国愛爱歡欢樂乐長长雙双邊边這这裡里們们個个為为與与學学體体驗验觀观覽览點点擊击開开關关閉闭選选擇择篩筛類类別别區区歐欧亞亚臺台灣湾廣广東东話话語语讀读寫写聽听說说講讲誰谁時时間间還还過过進进遠远運运動动靜静熱热涼凉溫温濕湿乾干淨净髒脏亂乱齊齐滿满實实虛虚強强輕轻舊旧後后內内頭头臉脸齒齿頸颈膚肤髮发鬚须淚泪腦脑臟脏腸肠腎肾綁绑縛缚壓压擠挤親亲顫颤掙挣褲裤圍围領领帶带鈕钮鏈链紅红綠绿藍蓝黃黄顏颜沒没會会認认識识記记覺觉討讨厭厌讓让給给幫帮請请謝谢問问尋寻錄录製制眾众訂订閱阅員员費费錢钱買买賣卖場场門门燈灯聲声韓韩慶庆漢汉蘇苏繩绳藝艺庫库麗丽純纯軟软緊紧鬆松彈弹極极級级絕绝對对裝装攝摄師师現现號号鐘钟兩两幾几萊莱葉叶難难".replace(/../g,p=>{CIN_T2S[p[0]]=p[1]});
+function cinNormSearch(s){return String(s||"").toLowerCase().replace(/./g,c=>CIN_T2S[c]||c)}
+function cinBossIsShort(v){return v.durationSec>0&&v.durationSec<180}
+function cinBossShuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+function cinBossSortList(list){
+  const a=[...list];
+  if(cinBossSort==="random")return cinBossShuffle(a);
+  const dt=v=>Date.parse(v.date||"")||0;
+  if(cinBossSort==="new")a.sort((x,y)=>dt(y)-dt(x)||y.numId-x.numId);
+  else if(cinBossSort==="old")a.sort((x,y)=>dt(x)-dt(y)||x.numId-y.numId);
+  else if(cinBossSort==="long")a.sort((x,y)=>y.durationSec-x.durationSec);
+  else if(cinBossSort==="short")a.sort((x,y)=>x.durationSec-y.durationSec);
+  return a;
+}
+function cinBossSortRowHtml(){
+  const opts=[["new","最新 → 最舊"],["old","最舊 → 最新"],["long","最長 → 最短"],["short","最短 → 最長"],["random","🔀 隨機"]];
+  return `<div class="sp-sortrow"><label>排序</label><select id="cinBossSortSel">${opts.map(o=>`<option value="${o[0]}"${cinBossSort===o[0]?" selected":""}>${o[1]}</option>`).join("")}</select><button type="button" id="cinBossShuffleBtn" class="sp-shufflebtn" aria-label="隨機排序">🔀</button></div>`;
+}
+function cinBossCardHtml(v){
+  return `<article class="sp-card" data-vid="${esc(v.id)}"><div class="sp-cover">${v.coverUrl?`<img src="${esc(v.coverUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`:"🎬"}<i>${esc(v.durationLabel)}</i></div><p>${esc(v.title)}</p><small>${v.creator?`<button type="button" class="sp-creatorlink" data-c="${esc(v.creator)}">${esc(v.creator)}</button> · `:""}${esc(v.region||"VKVideo")}</small></article>`;
+}
+function cinBossRowHtml(title,list,more){
+  if(!list.length)return "";
+  const items=[...list].sort((a,b)=>b.numId-a.numId).slice(0,30);
+  return `<div class="sp-rowhead"><h2>${esc(title)}</h2><button type="button" class="sp-morebtn" aria-label="查看更多 ${esc(title)}" data-stitle="${esc(title)}" data-stopic="${esc(more[0]||"")}" data-sregion="${esc(more[1]||"")}">›</button></div><div class="sp-row">${items.map(cinBossCardHtml).join("")}</div>`;
+}
 function cinUnloadBossFrame(){
   clearInterval(cinBossHsTimer);cinBossHsTimer=0;
   if(cinBossIframe){
@@ -1359,19 +1387,11 @@ function cinUnloadBossFrame(){
   }
   cinBossPlaying=false;
 }
-function cinBossFiltered(){
-  const base=cinBossShuffled||cinCatalog||[];
-  const q=cinBossQuery.trim().toLowerCase();
-  return base.filter(v=>{
-    if(cinBossCreator&&v.creator!==cinBossCreator)return false;
-    if(cinBossTab==="fav"&&!cinBossFavs.has(v.id))return false;
-    if(cinBossTab==="long"&&v.durationSec<600)return false;
-    if(q){
-      const hay=`${v.title} ${v.creator} ${v.region} ${v.topics.join(" ")}`.toLowerCase();
-      if(!hay.includes(q))return false;
-    }
-    return true;
-  });
+function cinBossCloseDetail(){
+  cinUnloadBossFrame();
+  cinBossClip=null;
+  const d=cinOverlay?.querySelector("#cinBossDetail");
+  if(d){d.classList.add("hidden");d.innerHTML=""}
 }
 function cinBossStartPlay(clip){
   const stage=cinOverlay?.querySelector("#cinBossStage");
@@ -1399,103 +1419,274 @@ function cinBossStartPlay(clip){
   };
   f.src=`https://vk.com/video_ext.php?oid=${encodeURIComponent(clip.oid)}&id=${encodeURIComponent(clip.vid)}&hd=2&autoplay=1&mute=0&js_api=1`;
   stage.appendChild(f);
+  const actBtn=cinOverlay?.querySelector("#cinBossActPlay");
+  if(actBtn)actBtn.textContent="↻ 重新載入播放";
 }
-function cinRenderBoss(){
+function cinBossOpenDetail(id){
+  const v=(cinCatalog||[]).find(x=>x.id===String(id));
+  const d=cinOverlay?.querySelector("#cinBossDetail");
+  if(!v||!d)return;
+  cinUnloadBossFrame();
+  cinBossClip=v;
+  d.classList.remove("hidden");
+  d.scrollTop=0;
+  const isFav=cinBossFavs.has(v.id);
+  d.innerHTML=`
+    <div class="sp-detailbar">
+      <button type="button" id="cinBossDetBack" class="sp-backbtn">← 返回</button>
+      <b>老闆影院</b>
+    </div>
+    <div class="sp-stage" id="cinBossStage">
+      ${v.coverUrl?`<img class="poster" src="${esc(v.coverUrl)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">`:""}
+      <button type="button" id="cinBossStagePlay" class="sp-btn" style="position:relative;z-index:2">▶ 播放</button>
+    </div>
+    <h1>${esc(v.title)}</h1>
+    <p class="sp-meta">${v.creator?`<button type="button" class="sp-creatorlink" data-c="${esc(v.creator)}">${esc(v.creator)}</button> · `:""}${esc(v.region||"未分類")} · ${esc(v.durationLabel)} · VKVideo</p>
+    <div class="sp-chips">${v.topics.map(t=>`<span class="sp-chip">${esc(t)}</span>`).join("")}</div>
+    <div class="sp-actions">
+      <button type="button" id="cinBossActPlay" class="sp-btn">▶ 播放</button>
+      <button type="button" id="cinBossFavBtn" class="sp-btn2">${isFav?"♥ 已收藏":"♡ 收藏"}</button>
+      ${v.creator?`<button type="button" id="cinBossAllCBtn" class="sp-btn2">睇晒 ${esc(v.creator)} 嘅片 ›</button>`:""}
+    </div>
+    <p class="sp-note">全程喺影院內直接播放，唔會跳出外部網站或留低瀏覽器紀錄。</p>`;
+  d.querySelector("#cinBossDetBack").onclick=()=>cinBossCloseDetail();
+  d.querySelector("#cinBossStagePlay").onclick=()=>cinBossStartPlay(v);
+  d.querySelector("#cinBossActPlay").onclick=()=>cinBossStartPlay(v);
+  d.querySelector("#cinBossFavBtn").onclick=()=>{
+    if(cinBossFavs.has(v.id))cinBossFavs.delete(v.id);else cinBossFavs.add(v.id);
+    cinSaveSet(CINEMA_BOSS_FAV_KEY,cinBossFavs,500);
+    const b=d.querySelector("#cinBossFavBtn");
+    if(b)b.textContent=cinBossFavs.has(v.id)?"♥ 已收藏":"♡ 收藏";
+    if(cinBossView==="fav")cinRenderBoss(true);
+  };
+  const goCreator=name=>{
+    cinBossCloseDetail();
+    cinBossPick=name;cinBossSection=null;cinBossView="cats";cinBossCreator="";
+    cinRenderBoss(false);
+  };
+  d.querySelectorAll(".sp-creatorlink").forEach(b=>b.onclick=()=>goCreator(b.dataset.c));
+  const ac=d.querySelector("#cinBossAllCBtn");
+  if(ac)ac.onclick=()=>goCreator(v.creator);
+}
+function cinBossBindCards(container){
+  if(!container)return;
+  container.querySelectorAll(".sp-card").forEach(el=>{
+    el.onclick=()=>cinBossOpenDetail(el.dataset.vid);
+  });
+  container.querySelectorAll(".sp-creatorlink").forEach(btn=>{
+    btn.onclick=e=>{
+      e.stopPropagation();
+      cinBossPick=btn.dataset.c;cinBossSection=null;cinBossView="cats";cinBossCreator="";
+      cinRenderBoss(false);
+    };
+  });
+}
+function cinBossRenderList(list,prefix){
+  const res=cinOverlay?.querySelector("#cinBossRes");
+  if(!res)return;
+  cinBossPager={list,prefix:prefix||"",shown:Math.min(120,list.length)};
+  if(!list.length){
+    res.innerHTML=`<p class="sp-note" style="padding:28px 0;text-align:center">冇符合嘅影片。試下改片名關鍵字，或者清除搜尋／篩選。</p>`;
+    return;
+  }
+  const updateNote=()=>{
+    const n=res.querySelector("#cinBossListNote"),b=res.querySelector("#cinBossMoreBtn");
+    if(!n||!cinBossPager)return;
+    const total=cinBossPager.list.length;
+    n.textContent=(cinBossPager.prefix?cinBossPager.prefix+" · ":"")+total+" 條"+(cinBossPager.shown<total?`（已顯示 ${cinBossPager.shown} 條）`:"");
+    if(b)b.style.display=cinBossPager.shown<total?"block":"none";
+  };
+  res.innerHTML=`<p class="sp-note" id="cinBossListNote"></p><div class="sp-grid" id="cinBossGrid">${list.slice(0,cinBossPager.shown).map(cinBossCardHtml).join("")}</div><button type="button" class="sp-loadmore" id="cinBossMoreBtn">載入更多</button>`;
+  cinBossBindCards(res.querySelector("#cinBossGrid"));
+  updateNote();
+  const moreBtn=res.querySelector("#cinBossMoreBtn");
+  if(moreBtn)moreBtn.onclick=()=>{
+    if(!cinBossPager||cinBossPager.shown>=cinBossPager.list.length)return;
+    const g=res.querySelector("#cinBossGrid");
+    const next=cinBossPager.list.slice(cinBossPager.shown,cinBossPager.shown+120);
+    cinBossPager.shown+=next.length;
+    const tmp=document.createElement("div");
+    tmp.innerHTML=next.map(cinBossCardHtml).join("");
+    while(tmp.firstChild)g.appendChild(tmp.firstChild);
+    cinBossBindCards(g);
+    updateNote();
+  };
+}
+function cinBossBindSort(onChange){
+  const sel=cinOverlay?.querySelector("#cinBossSortSel");
+  const sh=cinOverlay?.querySelector("#cinBossShuffleBtn");
+  if(sel)sel.onchange=()=>{cinBossSort=sel.value;onChange()};
+  if(sh)sh.onclick=()=>{cinBossSort="random";if(sel)sel.value="random";onChange()};
+}
+function cinBossDoSearch(){
+  const inp=cinOverlay?.querySelector("#cinBossQ");
+  cinBossQ=inp?inp.value:cinBossQ;
+  const rawq=cinBossQ.trim(),q=cinNormSearch(rawq);
+  const V=cinCatalog||[];
+  const list=q?V.filter(v=>cinNormSearch(`${v.title} ${v.creator} ${v.region} ${v.topics.join(" ")}`).includes(q)):V.slice();
+  cinBossRenderList(cinBossSortList(list),rawq?`搜尋「${rawq}」`:"");
+}
+function cinBossDoFilter(){
+  const tEl=cinOverlay?.querySelector("#cinBossFTopic");
+  const rEl=cinOverlay?.querySelector("#cinBossFRegion");
+  const cEl=cinOverlay?.querySelector("#cinBossFCreator");
+  const qEl=cinOverlay?.querySelector("#cinBossCatQ");
+  if(tEl)cinBossTopic=tEl.value;
+  if(rEl)cinBossRegion=rEl.value;
+  if(cEl)cinBossCreator=cEl.value;
+  if(qEl)cinBossCatQ=qEl.value;
+  const rawq=cinBossCatQ.trim(),q=cinNormSearch(rawq);
+  const clr=cinOverlay?.querySelector("#cinBossCatClr");
+  if(clr)clr.style.display=q?"block":"none";
+  const V=cinCatalog||[];
+  const list=V.filter(v=>
+    (!cinBossPick||v.creator===cinBossPick)&&
+    (!cinBossTopic||(cinBossTopic==="__short"?cinBossIsShort(v):v.topics.includes(cinBossTopic)))&&
+    (!cinBossRegion||v.region===cinBossRegion)&&
+    (!cinBossCreator||v.creator===cinBossCreator)&&
+    (!q||cinNormSearch(`${v.title} ${v.creator}`).includes(q))
+  );
+  const pb=cinOverlay?.querySelector("#cinBossPickBar");
+  if(pb){
+    pb.innerHTML=cinBossPick?`<div class="sp-pickbar"><span>創作者：<b>${esc(cinBossPick)}</b></span><button type="button" id="cinBossClearPick">✕ 清除</button></div>`:"";
+    const cp=pb.querySelector("#cinBossClearPick");
+    if(cp)cp.onclick=()=>{cinBossPick=null;cinBossDoFilter()};
+  }
+  cinBossRenderList(cinBossSortList(list),rawq?`搜尋「${rawq}」`:"");
+}
+function cinRenderBoss(keepScroll){
   const body=cinOverlay?.querySelector("#cinBossBody");
   if(!body)return;
-  if(!cinCatalog||!cinCatalog.length){
-    body.innerHTML=`<div class="cin-boss-note" style="text-align:center;padding:34px 12px">讀取緊片目…</div>`;
+  cinOverlay.querySelectorAll(".cin-boss-nav button").forEach(b=>{
+    b.classList.toggle("on",b.dataset.bv===(cinBossView==="section"?"home":cinBossView));
+  });
+  const V=cinCatalog||[];
+  if(!V.length){
+    body.innerHTML=`<p class="sp-note" style="text-align:center;padding:38px 16px">讀取緊片目…</p>`;
     return;
   }
-  if(cinBossClip){
-    const v=cinBossClip;
-    const isFav=cinBossFavs.has(v.id);
-    const meta=[v.creator,v.region,v.durationLabel].filter(Boolean).join(" · ");
+  if(cinBossView==="home"){
+    const heroPool=V.filter(v=>v.coverUrl);
+    const hero=V.find(v=>v.id===cinBossHeroId)||heroPool[Math.floor(Math.random()*heroPool.length)]||V[0];
+    cinBossHeroId=hero.id;
     body.innerHTML=`
-      <div class="cin-boss-detail-top">
-        <button type="button" id="cinBossListBack" class="cin-boss-backbtn">← 返回片單</button>
-        <span style="font-size:12px;color:var(--muted)">原片 ${esc(v.durationLabel)}</span>
-      </div>
-      <div id="cinBossStage" class="cin-boss-stage">
-        ${v.coverUrl?`<img src="${esc(v.coverUrl)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">`:""}
-        <button type="button" id="cinBossPlayBtn" class="cin-boss-playbtn">▶ 即場播放</button>
-      </div>
-      <h2 class="cin-boss-dtitle">${esc(v.title)}</h2>
-      <p class="cin-boss-dmeta">${esc(meta)}</p>
-      <div class="cin-boss-dactions">
-        <a class="pri" href="${esc(v.sourceUrl)}" target="_blank" rel="noopener noreferrer">去原站睇 ↗</a>
-        <button type="button" id="cinBossFavBtn" class="sec ${isFav?"on":""}">${isFav?"♥ 已收藏":"♡ 收藏"}</button>
-        ${v.creator?`<button type="button" id="cinBossCreatorBtn" class="sec">睇晒 ${esc(v.creator)} 嘅片</button>`:""}
-      </div>
-      <p class="cin-boss-note">撳上面「▶ 即場播放」直接喺影院全片播放；如果個別影片 VK 要求登入或限制內嵌，可撳「去原站睇 ↗」用新分頁開原站。</p>`;
-    body.scrollTop=0;
-    body.querySelector("#cinBossListBack").onclick=()=>{cinUnloadBossFrame();cinBossClip=null;cinRenderBoss()};
-    body.querySelector("#cinBossPlayBtn").onclick=()=>cinBossStartPlay(v);
-    body.querySelector("#cinBossFavBtn").onclick=()=>{
-      if(cinBossFavs.has(v.id))cinBossFavs.delete(v.id);else cinBossFavs.add(v.id);
-      cinSaveSet(CINEMA_BOSS_FAV_KEY,cinBossFavs,500);
-      const b=body.querySelector("#cinBossFavBtn");
-      const nowFav=cinBossFavs.has(v.id);
-      if(b){b.textContent=nowFav?"♥ 已收藏":"♡ 收藏";b.classList.toggle("on",nowFav)}
+      <section class="sp-hero">
+        ${hero.coverUrl?`<img class="bg" src="${esc(hero.coverUrl)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()"><div class="shade"></div>`:""}
+        <span class="sp-tag">推介</span>
+        <h1>${esc(hero.title)}</h1>
+        <p class="sp-note">${esc(hero.creator||"精選")} · ${esc(hero.durationLabel)}</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+          <button type="button" id="cinBossHeroOpen" class="sp-btn">▶ 詳情／播放</button>
+          <button type="button" id="cinBossHeroShuf" class="sp-btn2">🔀 換一條</button>
+        </div>
+      </section>
+      ${cinBossRowHtml("最新加入",V,["__latest",""])}
+      ${cinBossRowHtml("短片專區（3分鐘內）",V.filter(cinBossIsShort),["__short",""])}
+      ${cinBossRowHtml("Tickling Feet",V.filter(v=>v.topics.includes("Tickling Feet")),["Tickling Feet",""])}
+      ${cinBossRowHtml("Tickle Feet",V.filter(v=>v.topics.includes("Tickle Feet")),["Tickle Feet",""])}
+      ${cinBossRowHtml("Tickle Audition",V.filter(v=>v.topics.includes("Tickle Audition")),["Tickle Audition",""])}
+      ${cinBossRowHtml("Tickle Interview",V.filter(v=>v.topics.includes("Tickle Interview")),["Tickle Interview",""])}
+      ${cinBossRowHtml("Tickle Orgasm",V.filter(v=>v.topics.includes("Tickle Orgasm")),["Tickle Orgasm",""])}
+      ${cinBossRowHtml("Nipple Tickle",V.filter(v=>v.topics.includes("Nipple Tickle")),["Nipple Tickle",""])}
+      ${cinBossRowHtml("中國",V.filter(v=>v.region==="中國"),["","中國"])}
+      ${cinBossRowHtml("日本",V.filter(v=>v.region==="日本"),["","日本"])}
+      ${cinBossRowHtml("歐美",V.filter(v=>v.region==="歐美"),["","歐美"])}
+      <p class="sp-note sp-pad" style="margin-top:18px">全部片目已篩選為可內嵌公開預覽／免費影片；全程影院內播放，唔會跳去外部網站或留低瀏覽紀錄。</p>`;
+    body.querySelector("#cinBossHeroOpen").onclick=()=>cinBossOpenDetail(hero.id);
+    body.querySelector("#cinBossHeroShuf").onclick=()=>{
+      const pool=V.filter(v=>v.coverUrl&&v.id!==cinBossHeroId);
+      if(pool.length)cinBossHeroId=pool[Math.floor(Math.random()*pool.length)].id;
+      cinRenderBoss(true);
     };
-    const cb=body.querySelector("#cinBossCreatorBtn");
-    if(cb)cb.onclick=()=>{cinUnloadBossFrame();cinBossClip=null;cinBossCreator=v.creator;cinBossTab="all";cinBossLimit=24;cinRenderBoss()};
-    return;
+    body.querySelectorAll(".sp-morebtn").forEach(btn=>btn.onclick=()=>{
+      cinBossHomeScroll=body.scrollTop;
+      cinBossSection={title:btn.dataset.stitle,topic:btn.dataset.stopic||"",region:btn.dataset.sregion||""};
+      cinBossView="section";
+      cinRenderBoss(false);
+    });
+    cinBossBindCards(body);
+  }else if(cinBossView==="section"&&cinBossSection){
+    body.innerHTML=`
+      <div class="sp-sectionbar">
+        <button type="button" id="cinBossSecBack" class="sp-backbtn">← 返回</button>
+        <b>${esc(cinBossSection.title)}</b>
+      </div>
+      <div class="sp-pad">${cinBossSortRowHtml()}<div id="cinBossRes"></div></div>`;
+    body.querySelector("#cinBossSecBack").onclick=()=>{
+      cinBossSection=null;cinBossView="home";cinRenderBoss(true);
+      requestAnimationFrame(()=>{body.scrollTop=cinBossHomeScroll});
+    };
+    const renderSec=()=>{
+      const t=cinBossSection.topic,r=cinBossSection.region;
+      let list;
+      if(t==="__latest"){
+        list=[...V];
+        if(cinBossSort==="new")list.sort((x,y)=>y.numId-x.numId);
+        else if(cinBossSort==="old")list.sort((x,y)=>x.numId-y.numId);
+        else if(cinBossSort==="long")list.sort((x,y)=>y.durationSec-x.durationSec);
+        else if(cinBossSort==="short")list.sort((x,y)=>x.durationSec-y.durationSec);
+        else cinBossShuffle(list);
+      }else{
+        list=cinBossSortList(V.filter(v=>(!t||(t==="__short"?cinBossIsShort(v):v.topics.includes(t)))&&(!r||v.region===r)));
+      }
+      cinBossRenderList(list,"");
+    };
+    cinBossBindSort(renderSec);
+    renderSec();
+  }else if(cinBossView==="search"){
+    body.innerHTML=`
+      <div class="sp-pad">
+        <h2 class="sp-h2" style="margin-left:0">搜尋</h2>
+        <div class="sp-searchbar"><span class="mag">🔍</span><input id="cinBossQ" type="search" value="${esc(cinBossQ)}" placeholder="片名、創作者、分類…"></div>
+        ${cinBossSortRowHtml()}
+        <div id="cinBossRes" style="margin-top:14px"></div>
+      </div>`;
+    body.querySelector("#cinBossQ").oninput=cinBossDoSearch;
+    cinBossBindSort(cinBossDoSearch);
+    cinBossDoSearch();
+  }else if(cinBossView==="cats"){
+    const creators=[...new Set(V.map(v=>v.creator).filter(Boolean))].sort();
+    const topics=["Tickle","Tickling","Tickling Feet","Tickle Feet","Tickle Audition","Tickle Interview","Tickle Orgasm","Nipple Tickle"];
+    const regions=["歐美","日本","中國","其他","未分類"];
+    body.innerHTML=`
+      <div class="sp-pad">
+        <h2 class="sp-h2" style="margin-left:0">分類</h2>
+        <div class="sp-searchbar">
+          <span class="mag">🔍</span>
+          <input id="cinBossCatQ" type="search" value="${esc(cinBossCatQ)}" placeholder="喺目前分類入面搜尋片名…">
+          <button type="button" class="clr" id="cinBossCatClr" aria-label="清除搜尋">✕</button>
+        </div>
+        <div class="sp-filters">
+          <select id="cinBossFTopic"><option value="">全部主題</option>${topics.map(t=>`<option value="${esc(t)}"${cinBossTopic===t?" selected":""}>${esc(t)}</option>`).join("")}<option value="__short"${cinBossTopic==="__short"?" selected":""}>短片（3分鐘內）</option></select>
+          <select id="cinBossFRegion"><option value="">全部地區</option>${regions.map(r=>`<option value="${esc(r)}"${cinBossRegion===r?" selected":""}>${esc(r)}</option>`).join("")}</select>
+          <select id="cinBossFCreator" style="grid-column:1/-1"><option value="">全部創作者</option>${creators.map(c=>`<option value="${esc(c)}"${cinBossCreator===c?" selected":""}>${esc(c)}</option>`).join("")}</select>
+        </div>
+        ${cinBossSortRowHtml()}
+        <div id="cinBossPickBar"></div>
+        <div id="cinBossRes"></div>
+      </div>`;
+    body.querySelector("#cinBossCatQ").oninput=cinBossDoFilter;
+    body.querySelector("#cinBossCatClr").onclick=()=>{const i=body.querySelector("#cinBossCatQ");if(i){i.value="";cinBossDoFilter();i.focus()}};
+    body.querySelector("#cinBossFTopic").onchange=cinBossDoFilter;
+    body.querySelector("#cinBossFRegion").onchange=cinBossDoFilter;
+    body.querySelector("#cinBossFCreator").onchange=()=>{cinBossPick=null;cinBossDoFilter()};
+    cinBossBindSort(cinBossDoFilter);
+    cinBossDoFilter();
+  }else{
+    body.innerHTML=`<h2 class="sp-h2">我的收藏</h2><div class="sp-pad">${cinBossSortRowHtml()}<div id="cinBossRes"></div></div>`;
+    const renderFav=()=>{
+      const list=cinBossSortList(V.filter(v=>cinBossFavs.has(v.id)));
+      if(list.length)cinBossRenderList(list,"");
+      else{const r=body.querySelector("#cinBossRes");if(r)r.innerHTML=`<p class="sp-note" style="padding:18px 0">未有收藏。收藏只存喺呢部裝置。</p>`}
+    };
+    cinBossBindSort(renderFav);
+    renderFav();
   }
-
-  const list=cinBossFiltered();
-  const shown=list.slice(0,cinBossLimit);
-  body.innerHTML=`
-    <form id="cinBossSearchForm" class="cin-boss-search">
-      <input id="cinBossQ" type="search" value="${esc(cinBossQuery)}" placeholder="搜尋片名、創作者或標籤…">
-      <button type="submit">搵片</button>
-    </form>
-    <div class="cin-boss-tabs">
-      <button type="button" data-bt="long" class="${cinBossTab==="long"?"on":""}">推薦長片</button>
-      <button type="button" data-bt="all" class="${cinBossTab==="all"?"on":""}">全部可播（${cinCatalog.length}）</button>
-      <button type="button" data-bt="fav" class="${cinBossTab==="fav"?"on":""}">收藏（${cinBossFavs.size}）</button>
-      <button type="button" id="cinBossShuffle">隨機洗牌</button>
-    </div>
-    ${cinBossCreator?`<div class="cin-boss-pick"><span>創作者：${esc(cinBossCreator)}（${list.length} 套）</span><button type="button" id="cinBossClearC">清除</button></div>`:""}
-    ${shown.length?`<div class="cin-boss-grid">${shown.map(v=>`
-      <button type="button" class="cin-boss-card" data-vid="${esc(v.id)}">
-        <div class="cin-boss-thumb">
-          ${v.coverUrl?`<img src="${esc(v.coverUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`:""}
-          <span class="cin-boss-dur">${esc(v.durationLabel)}</span>
-        </div>
-        <div class="cin-boss-info">
-          <div class="cin-boss-ctitle">${esc(v.title)}</div>
-          <div class="cin-boss-cmeta">${esc(v.creator||v.region||"VKVideo")}</div>
-        </div>
-      </button>`).join("")}</div>`
-      :`<p class="cin-boss-note" style="text-align:center;padding:28px 0">搵唔到符合條件嘅影片。</p>`}
-    ${list.length>shown.length?`<button type="button" id="cinBossMore" class="cin-boss-more">載入更多（仲有 ${list.length-shown.length} 套）</button>`:""}`;
-
-  body.querySelector("#cinBossSearchForm").onsubmit=e=>{
-    e.preventDefault();
-    cinBossQuery=body.querySelector("#cinBossQ")?.value||"";
-    cinBossLimit=24;cinRenderBoss();
-  };
-  body.querySelectorAll("[data-bt]").forEach(b=>b.onclick=()=>{
-    cinBossTab=b.dataset.bt;cinBossLimit=24;cinRenderBoss();
-  });
-  body.querySelector("#cinBossShuffle").onclick=()=>{
-    const arr=[...cinCatalog];
-    for(let i=arr.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]]}
-    cinBossShuffled=arr;cinBossLimit=24;cinRenderBoss();
-  };
-  const cc=body.querySelector("#cinBossClearC");
-  if(cc)cc.onclick=()=>{cinBossCreator="";cinBossLimit=24;cinRenderBoss()};
-  body.querySelectorAll(".cin-boss-card").forEach(card=>card.onclick=()=>{
-    const v=cinCatalog.find(x=>x.id===card.dataset.vid);
-    if(v){cinBossClip=v;cinRenderBoss()}
-  });
-  const more=body.querySelector("#cinBossMore");
-  if(more)more.onclick=()=>{cinBossLimit+=24;cinRenderBoss()};
+  if(!keepScroll)body.scrollTop=0;
 }
 async function cinEnsureBossCatalog(){
-  if(cinCatalog&&cinCatalog.length){cinRenderBoss();return}
-  cinRenderBoss();
+  if(cinCatalog&&cinCatalog.length){cinRenderBoss(false);return}
+  cinRenderBoss(false);
   try{
     const res=await fetch(CINEMA_FEED_URL,{cache:"no-store"});
     if(!res.ok)throw new Error(`HTTP ${res.status}`);
@@ -1504,11 +1695,11 @@ async function cinEnsureBossCatalog(){
     const list=cinFilterRows(rows);
     if(!list.length)throw new Error("暫時冇可播片目");
     cinCatalog=list;
-    if(cinOpen&&!cinClosing&&cinMode==="boss")cinRenderBoss();
+    if(cinOpen&&!cinClosing&&cinMode==="boss")cinRenderBoss(false);
   }catch(err){
     const body=cinOverlay?.querySelector("#cinBossBody");
     if(body&&cinMode==="boss"){
-      body.innerHTML=`<div style="text-align:center;padding:34px 12px"><p class="cin-boss-note">片目載入失敗（${esc(err.message||"網絡錯誤")}）</p><button type="button" id="cinBossRetry" class="cin-boss-backbtn" style="margin-top:10px">重試</button></div>`;
+      body.innerHTML=`<div style="text-align:center;padding:38px 16px"><p class="sp-note">片目載入失敗（${esc(err.message||"網絡錯誤")}）</p><button type="button" id="cinBossRetry" class="sp-backbtn" style="margin-top:12px">重試</button></div>`;
       const rb=body.querySelector("#cinBossRetry");
       if(rb)rb.onclick=()=>cinEnsureBossCatalog();
     }
@@ -1628,7 +1819,7 @@ function closePrivateCinema(immediate){
   window.removeEventListener("message",cinOnVkMessage);
   const cleanup=()=>{
     if(cinOverlay){cinOverlay.remove();cinOverlay=null}
-    cin3d=null;cinOpen=false;cinClosing=false;cinMode="staff";cinBossClip=null;cinSelectedColleague=null;cinClip=null;cinSeg=null;
+    cin3d=null;cinOpen=false;cinClosing=false;cinMode="staff";cinBossClip=null;cinBossView="home";cinBossSection=null;cinBossPick=null;cinBossQ="";cinBossCatQ="";cinBossTopic="";cinBossRegion="";cinBossCreator="";cinSelectedColleague=null;cinClip=null;cinSeg=null;
   };
   if(immediate||!window.OneCorp3D){
     if(window.OneCorp3D)OneCorp3D.closeCinema(true);
@@ -1690,11 +1881,18 @@ function openPrivateCinema(opts){
           <button type="button" class="boss on" role="tab" aria-selected="true">老闆影院</button>
         </div>
         <div class="cin-boss-actions">
-          <a class="cin-boss-link" href="${CINEMA_BOSS_URL}" target="_blank" rel="noopener noreferrer">獨立分頁 ↗</a>
+          <button type="button" id="cinBossQuickSearch" class="cin-boss-mag" aria-label="搜尋">🔍</button>
           <button type="button" id="cinBossExit" class="cin-boss-exit">散場</button>
         </div>
       </div>
       <div id="cinBossBody" class="cin-boss-body"></div>
+      <nav class="cin-boss-nav" aria-label="老闆影院導覽">
+        <button type="button" data-bv="home" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg><span>主頁</span></button>
+        <button type="button" data-bv="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span>搜尋</span></button>
+        <button type="button" data-bv="cats"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span>分類</span></button>
+        <button type="button" data-bv="fav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5C7 16.5 3.5 13.3 3.5 9.6 3.5 6.8 5.6 5 8 5c1.7 0 3.2.9 4 2.3C12.8 5.9 14.3 5 16 5c2.4 0 4.5 1.8 4.5 4.6 0 3.7-3.5 6.9-8.5 10.9z"/></svg><span>收藏</span></button>
+      </nav>
+      <div id="cinBossDetail" class="cin-boss-detail hidden"></div>
     </div>`;
   document.body.appendChild(ov);
   cinOverlay=ov;
@@ -1709,8 +1907,15 @@ function openPrivateCinema(opts){
 
   ov.querySelector("#cinTabStaff").onclick=()=>cinSwitchMode("staff");
   ov.querySelector("#cinTabBoss").onclick=()=>cinSwitchMode("boss");
-  ov.querySelector("#cinBossBack").onclick=()=>cinSwitchMode("staff");
+  ov.querySelector("#cinBossBack").onclick=()=>{cinBossCloseDetail();cinSwitchMode("staff")};
   ov.querySelector("#cinBossExit").onclick=()=>closePrivateCinema(false);
+  ov.querySelector("#cinBossQuickSearch").onclick=()=>{
+    cinBossCloseDetail();cinBossSection=null;cinBossView="search";cinRenderBoss(false);
+    ov.querySelector("#cinBossQ")?.focus();
+  };
+  ov.querySelectorAll(".cin-boss-nav button").forEach(b=>b.onclick=()=>{
+    cinBossCloseDetail();cinBossSection=null;cinBossPick=null;cinBossView=b.dataset.bv;cinRenderBoss(false);
+  });
   ov.querySelector("#cinNextBtn").onclick=()=>cinPlayNext(true);
   ov.querySelector("#cinMuteBtn").onclick=()=>{
     cinMuted=!cinMuted;
