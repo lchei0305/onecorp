@@ -524,7 +524,7 @@ function room(scene){
  [-.47,.47].forEach((x,i)=>{sofa.add(box(.86,.14,.66,i?0x435434:0x4a5a38,x,.5,-.03,.92));
    const cush=box(.44,.44,.13,i?0x2b6a62:0xb46a45,x,.76,.2,.92);cush.rotation.x=-.16;sofa.add(cush)});
  [-.9,.9].forEach(x=>[-.3,.3].forEach(z=>sofa.add(cyl(.032,.032,.12,0x2a1c10,x,.06,z))));
- const coffee=new THREE.Group();coffee.position.set(2.3,0,8.15);scene.add(coffee); // front faces camera (+z)
+ const coffee=new THREE.Group();coffee.name="coffeeMachine";coffee.position.set(2.3,0,8.15);scene.add(coffee); // front faces camera (+z)
  coffee.add(box(1.0,1.28,.62,0x34373f,0,.68,0,.45));                    // machine body
  coffee.add(box(1.06,.08,.68,0x22242a,0,1.36,0,.4));
  coffee.add(box(1.02,.035,.03,0xc9a15e,0,1.3,.33,.35));                 // gold trim, reads from above                    // top lid
@@ -541,17 +541,48 @@ function room(scene){
  for(let i=0;i<5;i++)coffee.add(box(.68,.012,.035,0x14161a,0,.45,.0+i*.09,.35));
  const wand=cyl(.016,.016,.5,0x9aa0a8,.56,.72,.24);wand.rotation.z=.35;coffee.add(wand); // steam wand
  coffee.add(box(.9,.1,.56,0x17181c,0,.05,0,.5));                        // plinth
+ const coffeeHit=new THREE.Mesh(
+   new THREE.BoxGeometry(1.5,1.85,1.15),
+   new THREE.MeshBasicMaterial({transparent:true,opacity:0,depthWrite:false}));
+ coffeeHit.position.set(0,.88,.08);coffee.add(coffeeHit);
+ const coffeeGlowLight=new THREE.PointLight(0xffb85c,0,2.6,2);
+ coffeeGlowLight.position.set(0,.92,.58);coffee.add(coffeeGlowLight);
+ const coffeeGlowHalo=new THREE.Mesh(
+   new THREE.SphereGeometry(.42,18,14),
+   new THREE.MeshBasicMaterial({color:0xffc26e,transparent:true,opacity:0,depthWrite:false}));
+ coffeeGlowHalo.position.set(0,.88,.22);coffeeGlowHalo.scale.set(1.25,1.15,.85);coffee.add(coffeeGlowHalo);
+ const coffeeSteam=[];
+ for(let i=0;i<3;i++){
+   const p=new THREE.Mesh(
+     new THREE.SphereGeometry(.055+i*.012,10,8),
+     new THREE.MeshBasicMaterial({color:0xf3eadc,transparent:true,opacity:0,depthWrite:false}));
+   p.position.set((i-1)*.04,.64+i*.11,.31);coffee.add(p);coffeeSteam.push(p);
+ }
+ coffee.traverse(o=>{o.userData.coffeeMachine=true});
+ coffee.userData.glowLight=coffeeGlowLight;
+ coffee.userData.glowHalo=coffeeGlowHalo;
+ coffee.userData.steam=coffeeSteam;
  eveningLights(scene,false)}
 
-let office=null,presenter=null;
+let office=null,presenter=null,cinemaCtrl=null,officePaused=false;
+function isSoftGl(renderer){
+ try{
+   const gl=renderer.getContext();
+   const dbg=gl.getExtension("WEBGL_debug_renderer_info");
+   const info=dbg?gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);
+   return /SwiftShader|llvmpipe|Software/i.test(String(info||""));
+ }catch{return false}
+}
 function makeRenderer(el){
  const renderer=new THREE.WebGLRenderer({antialias:true});
+ const soft=isSoftGl(renderer);
  renderer.outputColorSpace=THREE.SRGBColorSpace;
  renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.03;
- renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;
+ renderer.setPixelRatio(soft?1:Math.min(devicePixelRatio,2));
+ renderer.shadowMap.enabled=!soft;
  renderer.shadowMap.type=THREE.PCFSoftShadowMap;
  el.appendChild(renderer.domElement);return renderer}
-function initOffice(el,colleagues,onTap){
+function initOffice(el,colleagues,onTap,onSecretCinema){
  if(!window.THREE){el.innerHTML='<p class="hint">3D 載入失敗，請檢查網絡後重新整理。</p>';return}
  const renderer=makeRenderer(el);
  const scene=new THREE.Scene();scene.background=new THREE.Color(0x2a1a0e);
@@ -560,6 +591,7 @@ function initOffice(el,colleagues,onTap){
  const HOME={pos:new THREE.Vector3(0,7.7,12.3),look:new THREE.Vector3(0,-.25,.95)}; // wider + farther for spread desks
  camera.position.copy(HOME.pos);camera.lookAt(HOME.look);
  room(scene);
+ const coffeeObj=scene.getObjectByName("coffeeMachine");
  const people={};
  SEATS.forEach(([id,x,z])=>{
    const c=colleagues.find(k=>k.id===id),desk=deskUnit(c);
@@ -581,15 +613,91 @@ function initOffice(el,colleagues,onTap){
    if(b.dataset.seg==="團隊")document.querySelector('[data-view="people"]')?.click();
    else if(b.dataset.seg==="休息區"){camera.position.set(0,4.4,13.4);camera.lookAt(0,.45,8.15)}
    else{camera.position.copy(HOME.pos);camera.lookAt(HOME.look)}});
- const ray=new THREE.Raycaster(),ptr=new THREE.Vector2();let downAt=0;
- renderer.domElement.addEventListener("pointerdown",()=>downAt=Date.now());
- renderer.domElement.addEventListener("pointerup",e=>{
-   if(Date.now()-downAt>350)return;
+ const ray=new THREE.Raycaster(),ptr=new THREE.Vector2();
+ let downAt=0,downX=0,downY=0,coffeeHold=null,coffeeHoldTimer=0,coffeeGlow=0,coffeeSteamUntil=0;
+ function setPtrXY(cx,cy){
    const r=renderer.domElement.getBoundingClientRect();
-   ptr.set(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
-   ray.setFromCamera(ptr,camera);
-   const hit=ray.intersectObjects(scene.children,true).find(h=>h.object.userData.colleagueId);
-   if(hit)onTap(hit.object.userData.colleagueId)});
+   ptr.set(((cx-r.left)/r.width)*2-1,-((cy-r.top)/r.height)*2+1);
+ }
+ function setPtr(e){setPtrXY(e.clientX,e.clientY)}
+ function clearCoffeeHold(){
+   if(coffeeHoldTimer){clearTimeout(coffeeHoldTimer);coffeeHoldTimer=0}
+   coffeeHold=null;
+ }
+ function fireSecretCinema(){
+   if(!coffeeHold||coffeeHold.fired)return;
+   coffeeHold.fired=true;
+   clearCoffeeHold();
+   coffeeGlow=0;
+   if(coffeeObj){
+     if(coffeeObj.userData.glowLight)coffeeObj.userData.glowLight.intensity=0;
+     if(coffeeObj.userData.glowHalo)coffeeObj.userData.glowHalo.material.opacity=0;
+   }
+   if(typeof onSecretCinema==="function")onSecretCinema();
+ }
+ function startCoffeeHold(cx,cy){
+   clearCoffeeHold();
+   coffeeHold={start:performance.now(),x:cx,y:cy,fired:false};
+   coffeeHoldTimer=setTimeout(fireSecretCinema,3000);
+ }
+ function canOpenCinema(){
+   if(typeof window.__onecorpCanOpenCinema==="function")return window.__onecorpCanOpenCinema();
+   return typeof window.__onecorpIsVerifiedOwner==="function"&&window.__onecorpIsVerifiedOwner();
+ }
+ renderer.domElement.addEventListener("contextmenu",e=>{if(coffeeHold)e.preventDefault()});
+ renderer.domElement.addEventListener("touchstart",e=>{
+   if(!coffeeObj||!onSecretCinema||e.touches.length!==1)return;
+   if(!canOpenCinema())return;
+   const t=e.touches[0];
+   setPtrXY(t.clientX,t.clientY);ray.setFromCamera(ptr,camera);
+   if(ray.intersectObject(coffeeObj,true).length>0){
+     e.preventDefault();
+     downAt=Date.now();downX=t.clientX;downY=t.clientY;
+     startCoffeeHold(t.clientX,t.clientY);
+   }
+ },{passive:false});
+ renderer.domElement.addEventListener("touchmove",e=>{
+   if(!coffeeHold||!e.touches.length)return;
+   const t=e.touches[0];
+   if(Math.hypot(t.clientX-coffeeHold.x,t.clientY-coffeeHold.y)>16)clearCoffeeHold();
+ },{passive:true});
+ renderer.domElement.addEventListener("touchend",()=>{
+   const wasHolding=Boolean(coffeeHold&&!coffeeHold.fired);
+   const elapsed=Date.now()-downAt;
+   clearCoffeeHold();
+   if(wasHolding&&elapsed<=350)coffeeSteamUntil=performance.now()+2000;
+ });
+ renderer.domElement.addEventListener("touchcancel",clearCoffeeHold);
+ renderer.domElement.addEventListener("pointerdown",e=>{
+   downAt=Date.now();downX=e.clientX;downY=e.clientY;
+   if(e.pointerType==="touch")return;
+   clearCoffeeHold();
+   if(!coffeeObj||!onSecretCinema)return;
+   setPtr(e);ray.setFromCamera(ptr,camera);
+   const hitCoffee=ray.intersectObject(coffeeObj,true).length>0;
+   if(hitCoffee&&canOpenCinema()){
+     startCoffeeHold(e.clientX,e.clientY);
+   }
+ });
+ renderer.domElement.addEventListener("pointermove",e=>{
+   if(e.pointerType==="touch"||!coffeeHold)return;
+   if(Math.hypot(e.clientX-coffeeHold.x,e.clientY-coffeeHold.y)>16)clearCoffeeHold();
+ });
+ renderer.domElement.addEventListener("pointercancel",clearCoffeeHold);
+ renderer.domElement.addEventListener("pointerleave",clearCoffeeHold);
+ renderer.domElement.addEventListener("pointerup",e=>{
+   const fired=Boolean(coffeeHold&&coffeeHold.fired);
+   if(e.pointerType!=="touch")clearCoffeeHold();
+   if(fired)return;
+   if(Date.now()-downAt>350||Math.hypot(e.clientX-downX,e.clientY-downY)>16)return;
+   setPtr(e);ray.setFromCamera(ptr,camera);
+   const hits=ray.intersectObjects(scene.children,true);
+   const colHit=hits.find(h=>h.object.userData.colleagueId);
+   if(colHit){onTap(colHit.object.userData.colleagueId);return}
+   if(hits.find(h=>h.object.userData.coffeeMachine)){
+     coffeeSteamUntil=performance.now()+2000;
+   }
+ });
  function resize(){const w=el.clientWidth,h=el.clientHeight;
    renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()}
  new ResizeObserver(resize).observe(el);resize();
@@ -688,8 +796,38 @@ function initOffice(el,colleagues,onTap){
  const clock=new THREE.Clock();
  (function loop(){
    requestAnimationFrame(loop);
-   if(!el.offsetParent)return;
+   if(officePaused||!el.offsetParent)return;
    const t=clock.getElapsedTime(),now=performance.now();
+   if(coffeeObj){
+     let targetGlow=0;
+     if(coffeeHold&&!coffeeHold.fired){
+       const prog=Math.min(1,(now-coffeeHold.start)/3000);
+       targetGlow=prog;
+       if(prog>=1){
+         coffeeHold.fired=true;coffeeHold=null;coffeeGlow=0;targetGlow=0;
+         if(coffeeObj.userData.glowLight)coffeeObj.userData.glowLight.intensity=0;
+         if(coffeeObj.userData.glowHalo)coffeeObj.userData.glowHalo.material.opacity=0;
+         if(typeof onSecretCinema==="function")onSecretCinema();
+       }
+     }
+     coffeeGlow+=(targetGlow-coffeeGlow)*(targetGlow>coffeeGlow?.18:.22);
+     if(coffeeGlow<.002)coffeeGlow=0;
+     if(coffeeObj.userData.glowLight)coffeeObj.userData.glowLight.intensity=coffeeGlow*.85;
+     if(coffeeObj.userData.glowHalo)coffeeObj.userData.glowHalo.material.opacity=coffeeGlow*.26;
+     const steam=coffeeObj.userData.steam;
+     if(steam){
+       const rem=coffeeSteamUntil-now;
+       steam.forEach((p,i)=>{
+         if(rem>0){
+           const frac=1-rem/2000;
+           const ph=(frac*1.6+i*.28)%1;
+           p.position.y=.62+ph*.44;
+           p.position.x=(i-1)*.045+Math.sin(t*3+i)*.025;
+           p.material.opacity=Math.sin(ph*Math.PI)*.34*Math.min(1,rem/500);
+         }else{p.material.opacity=0}
+       });
+     }
+   }
    if(now>nextWalk)startWalk(now);
    const seatedRestIds=[];
    const lookAtMap={};
@@ -862,5 +1000,415 @@ function present(el,c){
    renderer.render(scene,camera)})();
  presenter={stop(){alive=false;renderer.dispose()}};
 }
-window.OneCorp3D={initOffice,present,LOOK};
+
+/* ---- 私人影院（3D 階梯影廳：11 位同事行入坐低、5 種反應動畫、後上方視角） ---- */
+const CINEMA_REACTIONS={
+ laugh:"笑到震膊",
+ cover:"掩嘴偷笑",
+ chat:"同隔籬細聲講嘢",
+ nod:"猛點頭",
+ sleep:"恰眼瞓",
+ watch:"專心睇緊"
+};
+function cinemaChair(){
+ const g=new THREE.Group();
+ const vel=mat(0x5a1a26,.80),velDark=mat(0x3f121b,.86),trim=mat(0x231d21,.62);
+ const base=new THREE.Mesh(new THREE.BoxGeometry(.62,.14,.56),trim);base.position.set(0,.20,0);g.add(base);
+ const seat=new THREE.Mesh(new THREE.BoxGeometry(.60,.14,.52),vel);seat.position.set(0,.33,0);g.add(seat);
+ /* backrest sits at +z (behind seated person facing -z), trimmed so shoulders/head/reactions read clearly */
+ const back=new THREE.Mesh(new THREE.BoxGeometry(.60,.52,.12),velDark);back.position.set(0,.58,.23);back.rotation.x=.08;g.add(back);
+ const topRoll=new THREE.Mesh(new THREE.BoxGeometry(.56,.10,.13),vel);topRoll.position.set(0,.84,.25);g.add(topRoll);
+ [-.33,.33].forEach(x=>{
+   const arm=new THREE.Mesh(new THREE.BoxGeometry(.08,.28,.54),trim);arm.position.set(x,.44,.02);g.add(arm);
+   const pad=new THREE.Mesh(new THREE.BoxGeometry(.09,.045,.44),velDark);pad.position.set(x,.60,.02);g.add(pad);
+ });
+ g.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true}});
+ return g;
+}
+function openCinema(el,colleagues,opts){
+ if(cinemaCtrl){cinemaCtrl.destroy();cinemaCtrl=null}
+ el.innerHTML="";
+ if(!window.THREE)return null;
+ officePaused=true;
+ const renderer=makeRenderer(el);
+ const scene=new THREE.Scene();
+ scene.background=new THREE.Color(0x090b10);
+ scene.fog=new THREE.Fog(0x090b10,16,32);
+ const camera=new THREE.PerspectiveCamera(54,1,.1,45);
+ camera.position.set(0,5.25,6.15);
+ camera.lookAt(0,1.15,-1.25);
+
+ /* Cinema room shell: acoustic dark wood-slate walls, stepped stadium carpet */
+ const carpetMat=mat(0x1b1520,.94),riserMat=mat(0x110e16,.92),wallMat=mat(0x161922,.86);
+ const floorMain=new THREE.Mesh(new THREE.BoxGeometry(9.6,.2,12.5),carpetMat);
+ floorMain.position.set(0,-.1,-1.2);floorMain.receiveShadow=true;scene.add(floorMain);
+
+ /* 3 stepped stadium tiers rising toward rear (+z) */
+ const TIERS=[
+   {row:0,y:0.00,z:-2.25,xs:[-1.56,-.52,.52,1.56]},
+   {row:1,y:0.32,z:-0.60,xs:[-1.48,-.49,.49,1.48]},
+   {row:2,y:0.64,z: 1.05,xs:[-1.06, 0.0,1.06]}
+ ];
+ [
+   {y:.16,h:.32,z: .10,d:3.1},
+   {y:.48,h:.32,z: 1.55,d:3.2},
+   {y:.80,h:.32,z: 2.85,d:1.8}
+ ].forEach(st=>{
+   const m=new THREE.Mesh(new THREE.BoxGeometry(8.6,st.h,st.d),carpetMat);
+   m.position.set(0,st.y,st.z);m.receiveShadow=true;scene.add(m);
+   const strip=new THREE.Mesh(
+     new THREE.BoxGeometry(5.6,.022,.04),
+     new THREE.MeshBasicMaterial({color:0xd89f4e}));
+   strip.position.set(0,st.y+st.h/2+.01,st.z-st.d/2+.02);scene.add(strip);
+ });
+ /* Side stairs LED step guides */
+ [-2.24,2.24].forEach(x=>{
+   for(let i=0;i<6;i++){
+     const led=new THREE.Mesh(
+       new THREE.BoxGeometry(.40,.02,.03),
+       new THREE.MeshBasicMaterial({color:0xc99242}));
+     led.position.set(x,.03+i*.15,-2.1+i*.95);scene.add(led);
+   }
+ });
+
+ /* Walls, acoustic slats & subtle velvet front curtains */
+ const frontWall=new THREE.Mesh(new THREE.BoxGeometry(10.5,6.4,.3),riserMat);
+ frontWall.position.set(0,3.0,-5.45);scene.add(frontWall);
+ [-3.85,3.85].forEach(x=>{
+   const w=new THREE.Mesh(new THREE.BoxGeometry(.3,6.4,13.0),wallMat);
+   w.position.set(x,3.0,-1.0);scene.add(w);
+   for(let i=0;i<7;i++){
+     const slat=new THREE.Mesh(new THREE.BoxGeometry(.08,4.6,.22),mat(0x28211b,.78));
+     slat.position.set(x-Math.sign(x)*.16,2.5,-4.2+i*1.3);scene.add(slat);
+   }
+   const sconce=new THREE.Mesh(
+     new THREE.BoxGeometry(.08,.36,.16),
+     new THREE.MeshBasicMaterial({color:0xf2bc6a}));
+   sconce.position.set(x-Math.sign(x)*.2,2.75,-.4);scene.add(sconce);
+ });
+ /* Dark stage platform below front wall */
+ const stage=new THREE.Mesh(new THREE.BoxGeometry(7.6,.26,1.4),mat(0x1f171c,.86));
+ stage.position.set(0,.13,-4.65);scene.add(stage);
+
+ /* Lighting: clear silhouette readability + warm theatre sconces + dynamic screen bounce */
+ scene.add(new THREE.HemisphereLight(0x9cb8df,0x33201c,1.35));
+ const rimBack=new THREE.DirectionalLight(0xffe0b5,.88);
+ rimBack.position.set(0,6.2,6.8);scene.add(rimBack);
+ [-3.1,3.1].forEach(x=>{
+   const p=new THREE.PointLight(0xffb45a,1.05,10,1.7);
+   p.position.set(x,2.95,-.2);scene.add(p);
+ });
+ const screenLight=new THREE.PointLight(0xa8d4ff,1.65,15,1.35);
+ screenLight.position.set(0,3.25,-4.2);scene.add(screenLight);
+
+ /* Assign all 11 colleagues to the 11 tiered cinema seats */
+ const order=SEATS.map(s=>s[0]);
+ const seatSpecs=[];
+ let idx=0;
+ TIERS.forEach(tier=>{
+   tier.xs.forEach((sx,colIdx)=>{
+     const chair=cinemaChair();
+     chair.position.set(sx,tier.y,tier.z);
+     scene.add(chair);
+     const id=order[idx++];
+     if(!id)return;
+     const side=sx<=0?-1:1;
+     const neighborDir=colIdx===0?-1:(colIdx===tier.xs.length-1?1:(colIdx%2===0?-1:1));
+     seatSpecs.push({id,row:tier.row,colIdx,tierY:tier.y,sx,sz:tier.z,side,neighborDir});
+   });
+ });
+
+ const reactionPool=["laugh","cover","chat","nod","sleep","watch"];
+ const actors={};
+ const clickable=[];
+ const skipWalk=Boolean(opts&&opts.instantSeat);
+ const startAt=performance.now();
+
+ seatSpecs.forEach((sp,i)=>{
+   const p=buildPerson(sp.id);
+   p.scale.setScalar(1.02);
+   p.traverse(o=>{o.userData.cinemaColleagueId=sp.id});
+   scene.add(p);
+   clickable.push(p);
+   const aisleX=sp.side*2.14;
+   const rowWalkZ=sp.sz-.46;
+   const seatY=sp.tierY+.08;
+   const seatZ=sp.sz+.08;
+   const enterPts=[
+     new THREE.Vector3(aisleX, .78, 2.05),
+     new THREE.Vector3(aisleX, sp.tierY, rowWalkZ),
+     new THREE.Vector3(sp.sx, sp.tierY, rowWalkZ),
+     new THREE.Vector3(sp.sx, seatY, seatZ)
+   ];
+   const initReact=reactionPool[i%reactionPool.length];
+   if(skipWalk){
+     p.position.set(sp.sx,seatY,seatZ);
+     p.rotation.y=Math.PI;
+     setPose(p,1,0);
+   }else{
+     p.position.copy(enterPts[0]);
+     p.rotation.y=Math.PI;
+     setPose(p,0,0);
+   }
+   actors[sp.id]={
+     id:sp.id,p,sp,seatY,seatZ,
+     state:skipWalk?"seated":"entering",
+     delay:skipWalk?0:(i*90),
+     pts:enterPts,ptIdx:1,
+     seat:skipWalk?1:0,
+     reaction:initReact,
+     nextReactAt:startAt+4500+i*900+Math.random()*3500
+   };
+ });
+
+ /* Subtle highlight ring for tapped colleague */
+ const selRing=new THREE.Mesh(
+   new THREE.RingGeometry(.30,.40,24),
+   new THREE.MeshBasicMaterial({color:0x34e0c8,side:THREE.DoubleSide,transparent:true,opacity:0}));
+ selRing.rotation.x=-Math.PI/2;
+ scene.add(selRing);
+ let selectedId=null,playingFlag=true,exiting=false,exitDoneCb=null,seatedNotified=skipWalk,alive=true;
+
+ const ray=new THREE.Raycaster(),ptr=new THREE.Vector2();
+ let tapDownAt=0,tapX=0,tapY=0;
+ renderer.domElement.addEventListener("pointerdown",e=>{
+   tapDownAt=Date.now();tapX=e.clientX;tapY=e.clientY;
+ });
+ renderer.domElement.addEventListener("pointerup",e=>{
+   if(exiting||Date.now()-tapDownAt>360||Math.hypot(e.clientX-tapX,e.clientY-tapY)>14)return;
+   const r=renderer.domElement.getBoundingClientRect();
+   ptr.set(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
+   ray.setFromCamera(ptr,camera);
+   const hit=ray.intersectObjects(clickable,true).find(h=>h.object.userData.cinemaColleagueId);
+   if(hit){
+     const cid=hit.object.userData.cinemaColleagueId;
+     selectedId=cid;
+     const a=actors[cid];
+     if(opts&&typeof opts.onSelectColleague==="function"){
+       opts.onSelectColleague(cid,CINEMA_REACTIONS[a?.reaction]||"專心睇緊");
+     }
+   }else{
+     selectedId=null;
+     if(opts&&typeof opts.onSelectColleague==="function")opts.onSelectColleague(null,"");
+   }
+ });
+
+ function resize(){
+   const w=el.clientWidth||390,h=el.clientHeight||640;
+   renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
+ }
+ const ro=new ResizeObserver(resize);ro.observe(el);resize();
+ const clock=new THREE.Clock();
+
+ function applyCinemaPose(a,t){
+   const p=a.p,u=p.userData,ph=u.phase;
+   setPose(p,a.seat,t);
+   /* Relaxed theatre seating baseline: elbows neatly on armrests, facing -z */
+   u.hips.position.y=.94-.44*a.seat;
+   u.hips.rotation.set(0,0,0);
+   u.head.rotation.set(-.12,0,0);
+   u.arms.L.sh.rotation.set(-.26,0,-.05);
+   u.arms.R.sh.rotation.set(-.26,0,.05);
+   u.arms.L.el.rotation.set(-.96,0,0);
+   u.arms.R.el.rotation.set(-.96,0,0);
+   if(a.seat<.85)return;
+
+   const r=a.reaction;
+   if(r==="laugh"){
+     /* 笑到震膊: elbows tucked in, shoulders & torso heave rapidly with laughter */
+     const shake=Math.sin(t*15+ph);
+     u.hips.position.y+=Math.abs(shake)*.052;
+     u.hips.rotation.x=-.06+shake*.05;
+     u.hips.rotation.z=Math.sin(t*7.5+ph)*.055;
+     u.arms.L.sh.rotation.set(-.45-Math.abs(shake)*.12,0,-.08);
+     u.arms.R.sh.rotation.set(-.45-Math.abs(shake)*.12,0,.08);
+     u.arms.L.el.rotation.set(-1.22,0,0);
+     u.arms.R.el.rotation.set(-1.22,0,0);
+     u.head.rotation.x=-.22+shake*.09;
+     u.head.rotation.y=Math.sin(t*5+ph)*.08;
+   }else if(r==="cover"){
+     /* 掩嘴: right hand brought cleanly up in front of mouth without shooting overhead */
+     const bob=Math.sin(t*7+ph)*.035;
+     u.arms.R.sh.rotation.set(-.98+bob,-.42,.12);
+     u.arms.R.el.rotation.set(-1.12,0,0);
+     u.arms.L.sh.rotation.set(-.34,0,-.06);
+     u.arms.L.el.rotation.set(-1.02,0,0);
+     u.head.rotation.x=-.06+bob*.5;
+     u.head.rotation.z=-.08;
+     u.hips.position.y+=Math.abs(bob)*.25;
+   }else if(r==="chat"){
+     /* 擰轉頭同隔籬講嘢: turns head & leans gently toward adjacent colleague */
+     const dir=a.sp.neighborDir;
+     u.head.rotation.y=dir*.78+Math.sin(t*3.8+ph)*.10;
+     u.head.rotation.x=-.03+Math.sin(t*5.2+ph)*.07;
+     u.hips.rotation.z=-dir*.10;
+     u.arms.L.sh.rotation.set(-.38+Math.sin(t*4+ph)*.08,0,-.06);
+     u.arms.R.sh.rotation.set(-.38-Math.sin(t*4+ph)*.08,0,.06);
+     u.arms.L.el.rotation.set(-1.05,0,0);
+     u.arms.R.el.rotation.set(-1.05,0,0);
+   }else if(r==="nod"){
+     /* 點頭: deliberate approving head nods */
+     u.head.rotation.x=-.10+Math.sin(t*4.6+ph)*.20;
+     u.head.rotation.y=Math.sin(t*.9+ph)*.06;
+   }else if(r==="sleep"){
+     /* 瞓着: head droops & tilts to one side, slow sway with tiny startle */
+     const droop=Math.sin(t*1.1+ph);
+     const startle=Math.pow(Math.max(0,Math.sin(t*.55+ph)),18)*-.24;
+     u.hips.rotation.x=.14;
+     u.hips.rotation.z=.10;
+     u.head.rotation.x=.46+droop*.07+startle;
+     u.head.rotation.z=.32+Math.cos(t*.9+ph)*.04;
+     u.arms.L.sh.rotation.set(-.18,0,-.04);u.arms.R.sh.rotation.set(-.18,0,.04);
+     u.arms.L.el.rotation.set(-.72,0,0);u.arms.R.el.rotation.set(-.72,0,0);
+   }else{
+     /* 專心睇緊: subtle attentive sway */
+     u.head.rotation.y=Math.sin(t*.7+ph)*.09;
+     u.head.rotation.x=-.13+Math.sin(t*1.3+ph)*.03;
+   }
+ }
+
+ function stepActorWalk(a,dt,speed){
+   let rem=speed*dt;
+   while(rem>0&&a.ptIdx<a.pts.length){
+     const tgt=a.pts[a.ptIdx];
+     const dx=tgt.x-a.p.position.x,dy=tgt.y-a.p.position.y,dz=tgt.z-a.p.position.z;
+     const dist=Math.hypot(dx,dy,dz);
+     if(dist<=rem+.02){
+       a.p.position.copy(tgt);
+       rem-=dist;
+       a.ptIdx++;
+     }else{
+       a.p.position.x+=(dx/dist)*rem;
+       a.p.position.y+=(dy/dist)*rem;
+       a.p.position.z+=(dz/dist)*rem;
+       if(Math.hypot(dx,dz)>.02)a.p.rotation.y=Math.atan2(dx,dz);
+       rem=0;
+     }
+   }
+   return a.ptIdx>=a.pts.length;
+ }
+
+ let rafId=0;
+ (function loop(){
+   if(!alive)return;
+   rafId=requestAnimationFrame(loop);
+   const dt=Math.min(.35,clock.getDelta());
+   const t=clock.getElapsedTime(),now=performance.now();
+
+   /* Dynamic screen bounce glow */
+   screenLight.intensity=playingFlag&&!exiting?(1.55+Math.sin(t*2.7)*.20+Math.sin(t*6.3)*.08):.10;
+
+   let seatedCount=0,exitedCount=0;
+   Object.values(actors).forEach(a=>{
+     if(a.state==="entering"){
+       if(now-startAt<a.delay){setPose(a.p,0,0);return}
+       a.seat=0;
+       const arrived=stepActorWalk(a,dt,3.4);
+       setPose(a.p,0,t*1.45);
+       if(arrived){a.state="sitting"}
+     }else if(a.state==="sitting"){
+       let diff=Math.PI-a.p.rotation.y;
+       while(diff>Math.PI)diff-=Math.PI*2;
+       while(diff<-Math.PI)diff+=Math.PI*2;
+       a.p.rotation.y+=diff*Math.min(1,dt*12);
+       a.seat=Math.min(1,a.seat+dt*3.2);
+       applyCinemaPose(a,t);
+       if(a.seat>=1){a.p.rotation.y=Math.PI;a.p.position.y=a.seatY;a.state="seated"}
+     }else if(a.state==="seated"){
+       seatedCount++;
+       if(now>a.nextReactAt){
+         const pool=reactionPool.filter(r=>r!==a.reaction);
+         a.reaction=pool[Math.floor(Math.random()*pool.length)];
+         a.nextReactAt=now+5500+Math.random()*6500;
+       }
+       applyCinemaPose(a,t);
+     }else if(a.state==="standing"){
+       a.seat=Math.max(0,a.seat-dt*4.2);
+       applyCinemaPose(a,t);
+       if(a.seat<=0){
+         const aisleX=a.sp.side*2.14;
+         const rowWalkZ=a.sp.sz-.46;
+         a.pts=[
+           new THREE.Vector3(a.sp.sx,a.sp.tierY,rowWalkZ),
+           new THREE.Vector3(aisleX,a.sp.tierY,rowWalkZ),
+           new THREE.Vector3(aisleX,.78,2.6)
+         ];
+         a.ptIdx=0;a.state="exiting";
+       }
+     }else if(a.state==="exiting"){
+       const done=stepActorWalk(a,dt,3.8);
+       setPose(a.p,0,t*1.6);
+       if(done){a.state="exited";a.p.visible=false}
+     }else if(a.state==="exited"){
+       exitedCount++;
+     }
+   });
+
+   if(!seatedNotified&&seatedCount===seatSpecs.length){
+     seatedNotified=true;
+     if(opts&&typeof opts.onSeated==="function")opts.onSeated();
+   }
+   if(exiting&&exitedCount===seatSpecs.length){
+     const cb=exitDoneCb;exitDoneCb=null;
+     if(cinemaCtrl)cinemaCtrl.destroy();
+     if(cb)cb();
+     return;
+   }
+
+   if(selectedId&&actors[selectedId]&&!exiting){
+     const p=actors[selectedId].p;
+     selRing.position.set(p.position.x,p.position.y+.04,p.position.z);
+     selRing.material.opacity=.85;
+   }else{selRing.material.opacity=0}
+
+   renderer.render(scene,camera);
+ })();
+
+ const ctrl={
+   setPlaying(on){playingFlag=Boolean(on)},
+   getReactionLabel(id){return CINEMA_REACTIONS[actors[id]?.reaction]||"專心睇緊"},
+   walkOut(onDone){
+     if(exiting){if(onDone)onDone();return}
+     exiting=true;playingFlag=false;exitDoneCb=onDone||null;
+     Object.values(actors).forEach(a=>{
+       if(a.state==="exited")return;
+       a.state="standing";
+     });
+     /* Hard safety fallback so exit never hangs */
+     setTimeout(()=>{
+       if(alive&&exiting){
+         const cb=exitDoneCb;exitDoneCb=null;
+         ctrl.destroy();
+         if(cb)cb();
+       }
+     },1650);
+   },
+   destroy(){
+     if(!alive)return;
+     alive=false;
+     cancelAnimationFrame(rafId);
+     ro.disconnect();
+     scene.traverse(o=>{
+       if(o.geometry)o.geometry.dispose();
+       if(o.material){
+         if(Array.isArray(o.material))o.material.forEach(m=>{if(m.map)m.map.dispose();m.dispose()});
+         else{if(o.material.map)o.material.map.dispose();o.material.dispose()}
+       }
+     });
+     renderer.dispose();
+     if(renderer.domElement&&renderer.domElement.parentNode)renderer.domElement.remove();
+     if(cinemaCtrl===ctrl)cinemaCtrl=null;
+     officePaused=false;
+   }
+ };
+ cinemaCtrl=ctrl;
+ return ctrl;
+}
+function closeCinema(immediate,onDone){
+ if(!cinemaCtrl){officePaused=false;if(onDone)onDone();return}
+ if(immediate){cinemaCtrl.destroy();if(onDone)onDone()}
+ else cinemaCtrl.walkOut(onDone);
+}
+
+window.OneCorp3D={initOffice,present,openCinema,closeCinema,LOOK};
 })();

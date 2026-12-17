@@ -1,0 +1,64 @@
+{
+  "entities": {
+    "UserDataEntry": {
+      "title": "UserDataEntry",
+      "description": "A single keyed OneCorp state record owned by an authenticated user under users/{uid}/data/{key}.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning Firebase Auth user; must match request.auth.uid and the {uid} path segment."
+        },
+        "key": {
+          "type": "string",
+          "enum": [
+            "tasks",
+            "drafts",
+            "expenses",
+            "watch",
+            "duties",
+            "fitness",
+            "episodes",
+            "memory",
+            "showPlates",
+            "dutyRan",
+            "holdings"
+          ],
+          "description": "State key name matching the {key} document ID."
+        },
+        "value": {
+          "type": "object",
+          "description": "Native Firestore value (bounded list, map, or boolean) for the corresponding OneCorp state key."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the key document was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the key document was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "key",
+        "value",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}/data/{key}": {
+      "schema": {
+        "$ref": "#/entities/UserDataEntry"
+      },
+      "description": "Per-user OneCorp application state documents strictly isolated to the authenticated owner."
+    }
+  }
+}

@@ -1,9 +1,118 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // 每位用戶只可讀寫自己嘅資料：users/{uid}/...
-    match /users/{uid}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+    // Global Safety Net: deny all unmatched paths by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAllowedOwnerEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in [
+          'alexlamchei@gmail.com',
+          'alex35.lch@gmail.com'
+        ];
+    }
+
+    function isOwner(uid) {
+      return isAllowedOwnerEmail() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDataKey(key) {
+      return key is string && key in [
+        'tasks',
+        'drafts',
+        'expenses',
+        'watch',
+        'duties',
+        'fitness',
+        'episodes',
+        'memory',
+        'showPlates',
+        'dutyRan',
+        'holdings'
+      ];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidMemoryValue(val) {
+      return val is map
+        && val.keys().hasAll(['avoid', 'budget', 'style'])
+        && val.keys().hasOnly(['avoid', 'budget', 'style'])
+        && val.avoid is string && val.avoid.size() <= 500
+        && val.budget is string && val.budget.size() <= 200
+        && val.style is string && val.style.size() <= 500;
+    }
+
+    function isValidListOfMaps(val, maxLen) {
+      return val is list
+        && val.size() <= maxLen
+        && (val.size() == 0 || val[0] is map);
+    }
+
+    function isValidValueForKey(key, val) {
+      return (key == 'tasks' && isValidListOfMaps(val, 200))
+        || (key == 'drafts' && isValidListOfMaps(val, 200))
+        || (key == 'expenses' && isValidListOfMaps(val, 500))
+        || (key == 'watch' && isValidListOfMaps(val, 100))
+        || (key == 'duties' && isValidListOfMaps(val, 30))
+        || (key == 'episodes' && isValidListOfMaps(val, 100))
+        || (key == 'fitness' && val is map && val.keys().size() <= 400)
+        || (key == 'dutyRan' && val is map && val.keys().size() <= 500)
+        || (key == 'memory' && isValidMemoryValue(val))
+        || (key == 'showPlates' && val is bool)
+        || (key == 'holdings' && isValidListOfMaps(val, 100));
+    }
+
+    function isValidUserDataEntry(data, uid, key) {
+      return data.keys().hasAll(['ownerId', 'key', 'value', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'key', 'value', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == uid
+        && isValidDataKey(data.key)
+        && data.key == key
+        && isValidValueForKey(key, data.value)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Strict per-user OneCorp state isolation: users/{uid}/data/{key}
+    match /users/{uid}/data/{key} {
+      allow get: if isOwner(uid) && isValidId(uid) && isValidDataKey(key);
+      allow list: if isOwner(uid) && isValidId(uid) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(uid)
+        && isValidId(uid)
+        && isValidDataKey(key)
+        && isValidUserDataEntry(incoming(), uid, key)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(uid)
+        && isValidId(uid)
+        && isValidDataKey(key)
+        && isValidUserDataEntry(incoming(), uid, key)
+        && incoming().ownerId == existing().ownerId
+        && incoming().key == existing().key
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['value', 'updatedAt']);
+      allow delete: if isOwner(uid) && isValidId(uid) && isValidDataKey(key);
     }
   }
 }

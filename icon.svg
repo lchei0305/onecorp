@@ -1,24 +1,50 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="silverFrame" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#f3f6fa"/>
-      <stop offset="48%" stop-color="#a7b2bf"/>
-      <stop offset="100%" stop-color="#dfe6ee"/>
+    <radialGradient id="bg" cx="50%" cy="50%" r="64%">
+      <stop offset="0%" stop-color="#14191f"/>
+      <stop offset="58%" stop-color="#06080a"/>
+      <stop offset="100%" stop-color="#000000"/>
+    </radialGradient>
+    <linearGradient id="leftSilver" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafd"/>
+      <stop offset="45%" stop-color="#d5dee8"/>
+      <stop offset="100%" stop-color="#a7b4c3"/>
     </linearGradient>
-    <linearGradient id="silverDoor" x1="0%" y1="15%" x2="100%" y2="85%">
-      <stop offset="0%" stop-color="#7c8794"/>
-      <stop offset="52%" stop-color="#c6d0db"/>
-      <stop offset="100%" stop-color="#edf2f7"/>
+    <linearGradient id="rightSteel" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#b2bfce"/>
+      <stop offset="52%" stop-color="#8493a5"/>
+      <stop offset="100%" stop-color="#5d6b7d"/>
     </linearGradient>
-    <linearGradient id="beam" x1="50%" y1="0%" x2="50%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity=".92"/>
-      <stop offset="35%" stop-color="#cbd7e6" stop-opacity=".5"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    <linearGradient id="roofTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#eef3f8"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+    <linearGradient id="tealCrown" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#14b8a6"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="108" fill="#000000"/>
-  <polygon points="184,344 328,344 436,482 76,482" fill="url(#beam)"/>
-  <rect x="172" y="88" width="168" height="258" fill="#05070a" stroke="url(#silverFrame)" stroke-width="14"/>
-  <polygon points="184,102 276,120 276,332 184,342" fill="url(#silverDoor)"/>
-  <rect x="255" y="218" width="14" height="5" rx="2.5" fill="#ffffff"/>
+
+  <!-- Deep matte obsidian-black background -->
+  <rect width="512" height="512" fill="url(#bg)"/>
+
+  <!-- Centered isometric skyscraper (exact vertical & horizontal center at 256,256; y=54..458, x=142..370) -->
+  <polygon points="256,54 370,96 256,138 142,96" fill="url(#roofTop)"/>
+  <polygon points="256,66 348,96 256,126 164,96" fill="#0d1317"/>
+  <polygon points="256,76 320,96 256,116 192,96" fill="none" stroke="url(#tealCrown)" stroke-width="4"/>
+
+  <!-- Left Facade (bright brushed silver): stacked ONE -->
+  <g transform="matrix(1,0.3818,0,1,142,100)" fill="url(#leftSilver)">
+    <path d="M0 0 H110 V100 H0 Z M38 24 V76 H72 V24 Z" fill-rule="evenodd"/>
+    <polygon points="0,108 35,108 75,172 75,108 110,108 110,208 75,208 35,144 35,208 0,208"/>
+    <polygon points="0,216 110,216 110,240 42,240 42,254 98,254 98,278 42,278 42,292 110,292 110,316 0,316"/>
+  </g>
+
+  <!-- Right Facade (shaded steel silver): stacked CORP -->
+  <g transform="matrix(1,-0.3818,0,1,260,142)" fill="url(#rightSteel)">
+    <polygon points="0,0 110,0 110,21 42,21 42,52 110,52 110,73 0,73"/>
+    <path d="M0 81 H110 V154 H0 Z M40 100 V135 H70 V100 Z" fill-rule="evenodd"/>
+    <path d="M0 162 H110 V204 H86 L110 235 H72 L54 208 H40 V235 H0 Z M40 177 V192 H72 V177 Z" fill-rule="evenodd"/>
+    <path d="M0 243 H110 V291 H42 V316 H0 Z M42 258 V276 H72 V258 Z" fill-rule="evenodd"/>
+  </g>
 </svg>

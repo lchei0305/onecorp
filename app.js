@@ -2,7 +2,7 @@
 const COLLEAGUES=[
 {id:"claire",name:"Claire",role:"幕僚長 COS",bg:"#e8c39a",duty:"每日簡報、餐廳搜尋",keys:["餐廳","簡報","總結","安排","計劃","排名"]},
 {id:"marcus",name:"Marcus",role:"財務長 CFO",bg:"#b8c7d9",duty:"記帳、預算、風險",keys:["記帳","錢","預算","開支","付款","風險","對數"]},
-{id:"evelyn",name:"Evelyn",role:"投資長 CIO",bg:"#d9b8c7",duty:"股票盯盤、投資建議",keys:["股票","投資","股價","買入","賣出","盯盤"]},
+{id:"evelyn",name:"Evelyn",role:"投資長 CIO",bg:"#d9b8c7",duty:"股票盯盤、解套追蹤、投資建議",keys:["股票","投資","股價","買入","賣出","盯盤","解套","持股"]},
 {id:"alan",name:"Dr. Alan",role:"私人導師",bg:"#c7d9b8",duty:"教學、教材庫",keys:["教","學","解釋","功課","ppt","podcast"]},
 {id:"vance",name:"Master Vance",role:"風水師",bg:"#d9cfa8",duty:"風水、擇日",keys:["風水","擇日","運程"]},
 {id:"nathan",name:"Nathan",role:"營運長 COO",bg:"#a8d0d9",duty:"交通、行程、營運",keys:["交通","巴士","地鐵","行程","去邊","營運"]},
@@ -30,6 +30,7 @@ const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))?
  set(k,v){localStorage.setItem("onecorp:"+k,JSON.stringify(v));if(window.__onecorpFirestoreSync)window.__onecorpFirestoreSync(k,v).catch(()=>{})}};
 let tasks=store.get("tasks",[]),drafts=store.get("drafts",[]),expenses=store.get("expenses",[]),
  watch=store.get("watch",[{code:"NVDA",buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"}]),
+ holdings=store.get("holdings",[]),expandedHoldingId=null,
  duties=store.get("duties",null),fitness=store.get("fitness",{}),episodes=store.get("episodes",[]),
  memorySeed=store.get("memory",null),toolTab="money",taskFilter="全部",taskColleague="全部",reportTab="簡報",tablePage=0,slideIdx=0;
 if(!duties){duties=COLLEAGUES.map(c=>({id:c.id,on:true,schedule:c.id==="claire"?"每日 08:30":c.id==="evelyn"?"交易時段":c.id==="marcus"?"每晚 21:00 對數":c.id==="ryan"?"朝早訓練／20:00 check":c.id==="sophie"?"全日跟進":"每日"}));store.set("duties",duties)}
@@ -76,25 +77,41 @@ function addDraft(text,silent){
 async function askGemini(colleague,prompt){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
   const headers={"Content-Type":"application/json"};
-  if(window.__onecorpIdToken)headers.Authorization="Bearer "+await window.__onecorpIdToken();
+  if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken();if(tok)headers.Authorization="Bearer "+tok}
   const r=await fetch(ep,{method:"POST",headers,body:JSON.stringify({colleague:colleague.id,role:colleague.role,prompt,memory:memorySeed})});
-  if(!r.ok)throw new Error("Gemini endpoint "+r.status);
-  return(await r.json()).text}
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok){const err=new Error(data.error||("Gemini endpoint "+r.status));err.status=r.status;throw err}
+  return data.text}
 function assign(text){let best=null,score=0;
   for(const c of COLLEAGUES){const s=c.keys.filter(k=>text.toLowerCase().includes(k)).length;if(s>score){score=s;best=c}}
   return best||byId("claire")}
 function relayFor(c,text){
+  const t=String(text||"");
   if(c.id==="evelyn")return["marcus","claire"];
-  if(c.id==="claire"&&/餐廳/.test(text))return["marcus"];
-  if(c.id==="marcus")return["claire"];
-  if(c.id==="ryan")return["harrison"];
-  return[]}
+  if(c.id==="marcus")return/股|解套|投資|倉位/.test(t)?["evelyn","claire"]:["claire"];
+  if(c.id==="claire")return/餐廳|行程|交通|去/.test(t)?["marcus","nathan"]:["sophie"];
+  if(c.id==="nathan")return["marcus","claire"];
+  if(c.id==="alan")return["claire"];
+  if(c.id==="vance")return["nathan","claire"];
+  if(c.id==="lucas")return["alan","claire"];
+  if(c.id==="victoria")return["marcus","harrison","claire"];
+  if(c.id==="harrison")return["ryan","claire"];
+  if(c.id==="ryan")return["harrison","claire"];
+  if(c.id==="sophie")return["claire"];
+  return["claire"]}
 async function createTask(colleague,text,viaSophie){
   const task={id:Date.now(),colleague:colleague.id,text,at:Date.now(),status:"進行中",report:"",feedback:[],relay:relayFor(colleague,text)};
   tasks.unshift(task);store.set("tasks",tasks);renderAll();
-  let report=null;try{report=await askGemini(colleague,text)}catch(e){console.warn(e)}
+  let report=null,geminiErr=null;
+  try{report=await askGemini(colleague,text)}catch(e){geminiErr=e;console.warn(e)}
   const relayTxt=task.relay.length?`\n接力：${task.relay.map(id=>byId(id).name).join(" → ")} 會跟進查核同總結。`:"";
-  task.report=report||`結論先行：已收到「${text}」，${colleague.name} 開工跟進。\n狀態：${viaSophie?"Sophie 已分派俾 "+colleague.name+"，":""}未接 Gemini 後端之前係本機示範報告，唔會虛構資料。${relayTxt}\n紅線：郁錢、買賣、訂位停低等你批准。`;
+  if(report){
+    task.report=report+(relayTxt||"");
+  }else if(geminiErr){
+    task.report=`結論先行：未能呼叫後端 Gemini（${geminiErr.message}）。\n吩咐內容：「${text}」已交俾 ${colleague.name}${viaSophie?"（經 Sophie 分派）":""}。${relayTxt}\n紅線：郁錢、買賣、訂位停低等你批准。`;
+  }else{
+    task.report=`結論先行：已收到「${text}」，${colleague.name} 開工跟進。\n狀態：${viaSophie?"Sophie 已分派俾 "+colleague.name+"，":""}未接 Gemini 後端之前係本機示範報告，唔會虛構資料。${relayTxt}\n紅線：郁錢、買賣、訂位停低等你批准。`;
+  }
   task.status="等你批准";store.set("tasks",tasks);renderAll();openReport(task);
   return task}
 function runDuty(c){
@@ -120,8 +137,14 @@ function reportPages(c,task){
   const pages=[{title:c.name+" "+c.role+" 簡報",lines:[lines[0]||"", "狀態："+(task?task.status:"待命"),"職責："+c.duty,"紅線：郁錢／買賣／訂位等老闆批准"]}];
   for(let i=1;i<lines.length;i+=4)pages.push({title:"詳細報告",lines:lines.slice(i,i+4)});
   if(c.id==="claire")pages.push({title:"餐廳表格（排名前列）",lines:RESTAURANTS.slice(0,6).map(r=>`${r[0]}｜${r[1]}｜${r[3]}`)});
-  if(c.id==="evelyn")pages.push({title:"盯盤表格",lines:watch.map(w=>`${w.code}｜買入區 ${w.buy}｜目標 ${w.target}｜止蝕 ${w.stop}｜價格未能核實（待接 Finnhub）`)});
-  if(c.id==="marcus")pages.push({title:"記帳表格",lines:[...drafts,...expenses].slice(0,8).map(x=>`${x.merchant}｜${money(x.amount)}｜${x.status||"已入帳"}`)});
+  if(c.id==="evelyn"){
+    pages.push({title:"盯盤表格",lines:watch.map(w=>`${w.code}｜買入區 ${w.buy}｜目標 ${w.target}｜止蝕 ${w.stop}｜${w.price?w.price:"價格未能核實"}`)});
+    if(holdings.length)pages.push({title:"解套追蹤（Evelyn 盯盤）",lines:holdings.map(h=>{const m=calcHolding(h);return`${h.code}｜現價 ${m.hasPrice?fmtCur(m.curPrice,h.currency):"未能核實"}｜距解套 ${m.gapPct===null?"—":m.gapPct<=0?"已解套":fmtSignedPct(m.gapPct)}｜進度 ${m.progressPct===null?"—":fmtPct(m.progressPct)}`})});
+  }
+  if(c.id==="marcus"){
+    pages.push({title:"記帳表格",lines:[...drafts,...expenses].slice(0,8).map(x=>`${x.merchant}｜${money(x.amount)}｜${x.status||"已入帳"}`)});
+    if(holdings.length)pages.push({title:"持股成本與真回本（Marcus 風控）",lines:holdings.map(h=>{const m=calcHolding(h);return`${h.code}｜成本 ${fmtCur(h.avgCost,h.currency)}｜真回本 ${fmtCur(m.trueBreakeven,h.currency)}｜股息 ${fmtCur(h.dividends||0,h.currency)}`})});
+  }
   return pages}
 function exportRowHtml(){return`<div class="export-row">
   <button data-export="ppt">下載 PPT</button><button data-export="pdf">下載 PDF</button>
@@ -223,7 +246,8 @@ function bindTable(c,refresh){refresh=refresh||renderPeople;
     const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv"}));
     a.download="onecorp-restaurants.csv";a.click();URL.revokeObjectURL(a.href)}}
 function watchHtml(){
-  return`<p class="warn">未接 Finnhub 行情，價格未能核實。唔虛構、唔自動買賣。接好後端就會顯示真價、來源同時間。</p>
+  return`<button class="primary" data-goto-be="1" style="width:100%;margin-bottom:10px">打開解套追蹤（Evelyn × Marcus × Claire）</button>
+  <p class="warn">唔虛構股價、唔自動買賣。登入並設定 Finnhub Secret 後會顯示真價、來源同時間。</p>
   <button class="primary" id="finnhubBtn" style="width:100%">更新行情（Finnhub）</button>
   <p class="hint" id="finnhubStatus"></p>
   ${watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> ${w.price?`<span>${esc(w.price)}（${esc(w.source||"Finnhub")}・${esc(w.at||"")}）</span>`:'<span class="warn">價格未能核實</span>'}
@@ -254,18 +278,432 @@ function drawSparks(){$$(".spark").forEach(cv=>{const g=cv.getContext("2d");g.cl
   g.setLineDash([])})}
 async function refreshFinnhub(){
   const st=$("#finnhubStatus"),ep=window.ONECORP_CONFIG?.finnhubEndpoint;
-  if(!ep){if(st)st.textContent="未接 Finnhub 後端：價格未能核實，唔虛構。填 config.js finnhubEndpoint（key 放 Firebase Secret）後再試。";return}
+  if(!ep){if(st)st.textContent="未接 Finnhub 後端：價格未能核實，唔虛構。填 config.js finnhubEndpoint（key 放後端 Secret）後再試。";return}
   if(st)st.textContent="Finnhub 更新緊…";
   try{const headers={};
-    if(window.__onecorpIdToken)headers.Authorization="Bearer "+await window.__onecorpIdToken();
+    if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken();if(tok)headers.Authorization="Bearer "+tok}
     for(const w of watch){
       const r=await fetch(ep+"?symbol="+encodeURIComponent(w.code),{headers});
-      if(!r.ok)throw new Error("Finnhub endpoint "+r.status);
-      const q=await r.json();
-      w.price=q.price;w.source=q.source||"Finnhub";w.at=q.at||new Date().toISOString()}
+      const q=await r.json().catch(()=>({}));
+      if(!r.ok)throw new Error(q.error||("Finnhub endpoint "+r.status));
+      w.price=q.price;w.source=q.source||"Finnhub";w.at=q.at||new Date().toLocaleString("zh-HK")}
     store.set("watch",watch);renderAll();
     const st2=$("#finnhubStatus");if(st2)st2.textContent="已更新：來源 Finnhub，時間 "+new Date().toLocaleString("zh-HK");
   }catch(e){if(st)st.textContent="Finnhub 更新失敗："+e.message+"（價格未能核實）"}}
+
+/* ---- 解套追蹤（Evelyn 盯盤 × Marcus 風控 × Claire 總結）---- */
+function curPrefix(c){return({USD:"US$",HKD:"HK$",CNY:"CN¥"})[c]||(String(c||"USD")+" ")}
+function fmtNum(n,d=2){const v=Number(n);if(!Number.isFinite(v))return"—";return v.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d})}
+function fmtCur(n,c){const v=Number(n);if(!Number.isFinite(v))return"—";return curPrefix(c)+fmtNum(v,2)}
+function fmtSignedCur(n,c){const v=Number(n);if(!Number.isFinite(v))return"—";return(v>0?"+":v<0?"-":"")+curPrefix(c)+fmtNum(Math.abs(v),2)}
+function fmtPct(p){const v=Number(p);if(!Number.isFinite(v))return"—";return v.toFixed(1)+"%"}
+function fmtSignedPct(p){const v=Number(p);if(!Number.isFinite(v))return"—";return(v>0?"+":"")+v.toFixed(1)+"%"}
+function numCls(n){const v=Number(n);if(!Number.isFinite(v)||v===0)return"num-flat";return v>0?"num-up":"num-down"}
+function safeExternalUrl(raw){try{const u=new URL(String(raw||""));return(u.protocol==="https:"||u.protocol==="http:")?u.toString():""}catch{return""}}
+function calcHolding(h){
+  const shares=Number(h.shares)||0,avgCost=Number(h.avgCost)||0,buyFee=Number(h.buyFee)||0,dividends=Number(h.dividends)||0;
+  const costBasis=shares*avgCost,netCost=costBasis+buyFee-dividends;
+  const trueBreakeven=shares>0?Math.max(0,netCost/shares):0;
+  const hasPrice=typeof h.price==="number"&&Number.isFinite(h.price)&&h.price>0;
+  const curPrice=hasPrice?h.price:null;
+  const marketValue=hasPrice?shares*curPrice:null;
+  const pnl=hasPrice?marketValue-costBasis:null;
+  const pnlPct=hasPrice&&avgCost>0?((curPrice-avgCost)/avgCost)*100:null;
+  const netPnl=hasPrice?marketValue-netCost:null;
+  const gapPct=hasPrice?(avgCost/curPrice-1)*100:null;
+  const trueGapPct=hasPrice?(trueBreakeven/curPrice-1)*100:null;
+  const progressPct=hasPrice&&avgCost>0?(curPrice/avgCost)*100:null;
+  const alerts=[];
+  if(hasPrice){
+    if(Number(h.alertTarget)>0&&curPrice>=Number(h.alertTarget))alerts.push("已觸及目標價 "+fmtCur(h.alertTarget,h.currency));
+    if(Number(h.alertStop)>0&&curPrice<=Number(h.alertStop))alerts.push("已觸及止蝕價 "+fmtCur(h.alertStop,h.currency));
+    if(Number(h.alertBuyLow)>0&&Number(h.alertBuyHigh)>0&&curPrice>=Number(h.alertBuyLow)&&curPrice<=Number(h.alertBuyHigh)){
+      alerts.push("已進入買入區 "+fmtCur(h.alertBuyLow,h.currency)+" – "+fmtCur(h.alertBuyHigh,h.currency));
+    }
+  }
+  return{shares,avgCost,buyFee,dividends,costBasis,netCost,trueBreakeven,hasPrice,curPrice,marketValue,pnl,pnlPct,netPnl,gapPct,trueGapPct,progressPct,alerts};
+}
+function calcPortfolioWeight(h,addCapital=0){
+  const same=holdings.filter(x=>x.currency===h.currency);
+  let total=0,mine=0;
+  same.forEach(x=>{
+    const m=calcHolding(x);
+    const val=m.marketValue!==null?m.marketValue:m.costBasis;
+    total+=val;
+    if(x.id===h.id)mine=val;
+  });
+  const denom=total+addCapital;
+  const weightPct=denom>0?((mine+addCapital)/denom)*100:0;
+  const multiCur=new Set(holdings.map(x=>x.currency)).size>1;
+  return{weightPct,multiCur,sameCurCount:same.length};
+}
+function claireOverallSummary(){
+  if(!holdings.length)return"未有持股記錄；請先新增持股，Evelyn 會接力更新報價同解套進度，Marcus 再查真回本同風險。";
+  let underwater=0,maxGap=0,maxCode="",alertCount=0,unpriced=0,concentrated=[];
+  holdings.forEach(h=>{
+    const m=calcHolding(h),w=calcPortfolioWeight(h,0);
+    if(!m.hasPrice)unpriced++;
+    if(m.gapPct!==null&&m.gapPct>0){underwater++;if(m.gapPct>maxGap){maxGap=m.gapPct;maxCode=h.code}}
+    alertCount+=m.alerts.length;
+    if(w.sameCurCount>1&&w.weightPct>=30)concentrated.push(h.code);
+  });
+  const parts=[`追蹤緊 ${holdings.length} 隻持股`];
+  if(unpriced===holdings.length)parts.push("暫未更新即時報價（請先撳更新報價）");
+  else if(underwater>0)parts.push(`${underwater} 隻未解套（${maxCode} 距解套 ${fmtPct(maxGap)} 最遠）`);
+  else parts.push("已核實報價嘅持股全部高於平均成本");
+  if(alertCount>0)parts.push(`${alertCount} 項到價提示觸發`);
+  if(concentrated.length)parts.push(`Marcus 標記 ${concentrated.join("、")} 單股佔比偏高`);
+  return parts.join("，")+"；任何買賣決定停低等你批准。";
+}
+function claireStockSummary(h,m,w){
+  const evPart=!m.hasPrice?"Evelyn 未能核實即時價，請先更新報價"
+    :m.gapPct>0?`Evelyn 報距平均成本仲要升 ${fmtPct(m.gapPct)}（進度 ${fmtPct(m.progressPct)}）`
+    :`Evelyn 報已高於平均成本 ${fmtSignedPct(m.pnlPct)}`;
+  const mkPart=m.trueBreakeven<=0?"Marcus 計埋股息已完全回本"
+    :`Marcus 計真回本價 ${fmtCur(m.trueBreakeven,h.currency)}${w.sameCurCount>1&&w.weightPct>=30?`（佔比 ${fmtPct(w.weightPct)} 偏集中）`:""}`;
+  return`${evPart}；${mkPart}，所有買賣等你批准。`;
+}
+function openBreakevenTab(){
+  toolTab="breakeven";
+  document.querySelector('[data-view="tools"]')?.click();
+  renderTools();
+}
+function buildBreakevenReportTask(singleHolding){
+  const list=singleHolding?[singleHolding]:holdings;
+  if(!list.length)return;
+  const evLines=list.map(h=>{
+    const m=calcHolding(h);
+    const px=m.hasPrice?`${fmtCur(m.curPrice,h.currency)}（${h.priceSource||"Finnhub"}・${h.priceAt||""}）`:"價格未能核實";
+    const gap=m.gapPct===null?"—":m.gapPct<=0?"已解套":`要升 ${fmtPct(m.gapPct)}`;
+    const al=m.alerts.length?`｜提醒：${m.alerts.join("；")}`:"";
+    const newsCnt=Array.isArray(h.news)&&h.news.length?`${h.news.length} 則已核實新聞`:"新聞未能核實";
+    return`- ${h.code}${h.name?" "+h.name:""}：現價 ${px}｜距解套 ${gap}｜進度 ${m.progressPct===null?"—":fmtPct(m.progressPct)}｜${newsCnt}${al}`;
+  });
+  const mkLines=list.map(h=>{
+    const m=calcHolding(h),w=calcPortfolioWeight(h,0);
+    const basePx=m.hasPrice?m.curPrice:m.avgCost;
+    const worst30=m.shares*(basePx*0.7)-m.netCost;
+    const warn=w.sameCurCount>1&&w.weightPct>=30?"（超 30% 集中警告）":"";
+    return`- ${h.code}：成本 ${fmtCur(h.avgCost,h.currency)}｜手續費 ${fmtCur(m.buyFee,h.currency)}｜股息 ${fmtCur(m.dividends,h.currency)}｜真回本價 ${fmtCur(m.trueBreakeven,h.currency)}｜佔比 ${fmtPct(w.weightPct)}${warn}｜再跌 30% 淨損益 ${fmtSignedCur(worst30,h.currency)}`;
+  });
+  const claireSum=singleHolding?claireStockSummary(singleHolding,calcHolding(singleHolding),calcPortfolioWeight(singleHolding,0)):claireOverallSummary();
+  const title=singleHolding?`解套聯合匯報：${singleHolding.code}`:`解套追蹤聯合匯報（${list.length} 隻持股）`;
+  const reportText=
+    `結論先行（Claire 幕僚長）：${claireSum}\n`+
+    `【Evelyn 投資長｜盯盤與解套】\n${evLines.join("\n")}\n（預測同價位建議唔係投資保證，查唔到嘅價錢與新聞唔虛構）\n`+
+    `【Marcus 財務長｜真回本與風控】\n${mkLines.join("\n")}\n`+
+    `【接力流程】Evelyn 盯盤 → Marcus 查資金同風險 → Claire 總結；任何買賣停低等你批准，絕不自動落盤。`;
+  const task={id:Date.now(),colleague:"evelyn",text:title,at:Date.now(),status:"等你批准",relay:["marcus","claire"],feedback:[],report:reportText};
+  tasks.unshift(task);store.set("tasks",tasks);renderAll();openReport(task,"簡報");
+}
+async function refreshHoldingIntel(targetId){
+  const st=$("#beStatus"),ep=window.ONECORP_CONFIG?.finnhubIntelEndpoint;
+  if(!ep){if(st)st.textContent="未設定 Finnhub 後端接口，價格同新聞未能核實。";return}
+  const targets=targetId?holdings.filter(h=>h.id===targetId):holdings;
+  if(!targets.length){if(st)st.textContent="未有持股可以更新。";return}
+  if(st)st.textContent="Evelyn 更新緊 Finnhub 報價、持股新聞同事件日曆…";
+  const headers={};
+  if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken();if(tok)headers.Authorization="Bearer "+tok}
+  let okCount=0,failMsgs=[];
+  for(const h of targets){
+    try{
+      const r=await fetch(ep+"?symbol="+encodeURIComponent(h.code),{headers});
+      const data=await r.json().catch(()=>({}));
+      if(!r.ok){failMsgs.push(`${h.code}：${data.error||("錯誤 "+r.status)}`);continue}
+      if(data.quote&&typeof data.quote.rawPrice==="number"&&data.quote.rawPrice>0){
+        h.price=data.quote.rawPrice;
+        h.changePct=data.quote.changePct;
+        h.prevClose=data.quote.prevClose;
+        h.priceSource=data.quote.source||"Finnhub";
+        h.priceAt=data.quote.at||data.checkedAt||new Date().toLocaleString("zh-HK");
+        h.priceStale=false;
+        okCount++;
+      }else{
+        h.priceStale=Boolean(h.price);
+        failMsgs.push(`${h.code}：未能取得最新即時價${h.priceAt?"（保留最後更新 "+h.priceAt+"）":"（價格未能核實）"}`);
+      }
+      if(Array.isArray(data.news)){h.news=data.news;h.newsAt=data.checkedAt||new Date().toLocaleString("zh-HK")}
+      if(Array.isArray(data.events)){h.events=data.events;h.eventsAt=data.checkedAt||new Date().toLocaleString("zh-HK")}
+    }catch(e){
+      h.priceStale=Boolean(h.price);
+      failMsgs.push(`${h.code}：連線失敗（${e.message}）`);
+    }
+  }
+  store.set("holdings",holdings);
+  renderTools();
+  const st2=$("#beStatus");
+  if(st2){
+    if(okCount>0&&!failMsgs.length)st2.textContent=`已更新 ${okCount} 隻持股（來源 Finnhub，時間 ${new Date().toLocaleString("zh-HK")}）`;
+    else if(okCount>0)st2.textContent=`已更新 ${okCount} 隻；其餘：${failMsgs.join("；")}`;
+    else st2.textContent=failMsgs[0]||"未能更新報價（保留最後更新時間，唔會扮即時）。";
+  }
+}
+function openHoldingForm(existing){
+  const h=existing||{code:"",name:"",shares:"",avgCost:"",currency:"USD",buyFee:"0",dividends:"0",alertTarget:"",alertStop:"",alertBuyLow:"",alertBuyHigh:""};
+  openSheet(`
+    <h2 class="task-title">${existing?"編輯持股":"新增持股"}</h2>
+    <p class="hint">資料會存入你個人帳戶（已登入同步 Firestore users/{uid}/data/holdings；未登入先存本機）。</p>
+    <div class="row">
+      <label><small>股票代號 *</small><input id="hfCode" placeholder="例：NVDA" value="${esc(h.code)}"></label>
+      <label><small>貨幣 *</small><select id="hfCur">${["USD","HKD","CNY"].map(c=>`<option value="${c}" ${h.currency===c?"selected":""}>${c}</option>`).join("")}</select></label>
+    </div>
+    <label><small>股票名稱</small><input id="hfName" placeholder="例：NVIDIA" value="${esc(h.name||"")}"></label>
+    <div class="row">
+      <label><small>股數 *</small><input id="hfShares" type="number" step="any" min="0" placeholder="例：50" value="${esc(h.shares)}"></label>
+      <label><small>平均成本價 *</small><input id="hfCost" type="number" step="any" min="0" placeholder="例：135.50" value="${esc(h.avgCost)}"></label>
+    </div>
+    <div class="row">
+      <label><small>買入手續費</small><input id="hfFee" type="number" step="any" min="0" placeholder="0" value="${esc(h.buyFee??0)}"></label>
+      <label><small>累計已收股息</small><input id="hfDiv" type="number" step="any" min="0" placeholder="0" value="${esc(h.dividends??0)}"></label>
+    </div>
+    <h4>價位提醒設定（選填・僅限 App 內提示）</h4>
+    <div class="row">
+      <label><small>目標價</small><input id="hfTarget" type="number" step="any" min="0" placeholder="選填" value="${esc(h.alertTarget??"")}"></label>
+      <label><small>止蝕價</small><input id="hfStop" type="number" step="any" min="0" placeholder="選填" value="${esc(h.alertStop??"")}"></label>
+    </div>
+    <div class="row">
+      <label><small>買入區下限</small><input id="hfBuyLow" type="number" step="any" min="0" placeholder="選填" value="${esc(h.alertBuyLow??"")}"></label>
+      <label><small>買入區上限</small><input id="hfBuyHigh" type="number" step="any" min="0" placeholder="選填" value="${esc(h.alertBuyHigh??"")}"></label>
+    </div>
+    <p id="hfErr" class="bad"></p>
+    <button class="primary" id="hfSave" style="width:100%">${existing?"儲存更改":"加入解套追蹤"}</button>
+  `);
+  $("#hfSave").onclick=()=>{
+    const code=$("#hfCode").value.trim().toUpperCase();
+    const name=$("#hfName").value.trim();
+    const currency=$("#hfCur").value||"USD";
+    const shares=Number($("#hfShares").value);
+    const avgCost=Number($("#hfCost").value);
+    const buyFee=Math.max(0,Number($("#hfFee").value)||0);
+    const dividends=Math.max(0,Number($("#hfDiv").value)||0);
+    const numOrNull=id=>{const v=Number($(id).value);return Number.isFinite(v)&&v>0?v:null};
+    const errEl=$("#hfErr");
+    if(!/^[A-Z0-9.\-]{1,16}$/.test(code)){errEl.textContent="請輸入有效股票代號（例：NVDA、AAPL、0700.HK）。";return}
+    if(!Number.isFinite(shares)||shares<=0){errEl.textContent="股數必須大於 0。";return}
+    if(!Number.isFinite(avgCost)||avgCost<=0){errEl.textContent="平均成本價必須大於 0。";return}
+    const alertTarget=numOrNull("#hfTarget"),alertStop=numOrNull("#hfStop"),alertBuyLow=numOrNull("#hfBuyLow"),alertBuyHigh=numOrNull("#hfBuyHigh");
+    if(existing){
+      Object.assign(existing,{code,name,currency,shares,avgCost,buyFee,dividends,alertTarget,alertStop,alertBuyLow,alertBuyHigh});
+      expandedHoldingId=existing.id;
+    }else{
+      const item={id:Date.now(),code,name,currency,shares,avgCost,buyFee,dividends,price:null,changePct:null,prevClose:null,priceSource:"",priceAt:"",priceStale:false,alertTarget,alertStop,alertBuyLow,alertBuyHigh,news:[],events:[],newsAt:"",eventsAt:""};
+      holdings.unshift(item);
+      expandedHoldingId=item.id;
+    }
+    store.set("holdings",holdings);
+    $("#sheet").classList.add("hidden");
+    renderTools();
+  };
+}
+function renderSimOutput(h,m,addSharesVal,addBudgetVal,customPriceVal){
+  const cur=h.currency;
+  const simPrice=m.hasPrice?m.curPrice:(Number(customPriceVal)>0?Number(customPriceVal):0);
+  if(!(simPrice>0))return`<p class="hint" style="margin:4px 0 0">未有現價：請先更新 Finnhub 報價，或喺上面輸入試算假設價。</p>`;
+  let addShares=Number(addSharesVal)>0?Number(addSharesVal):0;
+  let addCapital=Number(addBudgetVal)>0?Number(addBudgetVal):0;
+  if(addShares>0){addCapital=addShares*simPrice}
+  else if(addCapital>0){addShares=addCapital/simPrice}
+  else return`<p class="hint" style="margin:4px 0 0">輸入「想加幾多股」或「想用幾多錢加注」即時試算。只係試算，唔會自動落盤。</p>`;
+  const newShares=m.shares+addShares;
+  const newAvg=(m.costBasis+addCapital)/newShares;
+  const newTrue=Math.max(0,(m.netCost+addCapital)/newShares);
+  const newGap=(newAvg/simPrice-1)*100;
+  const wAfter=calcPortfolioWeight(h,addCapital);
+  const weightLabel=wAfter.multiCur?`加注後佔同幣別（${cur}）組合比例`:"加注後佔組合比例";
+  let warnHtml="";
+  if(wAfter.sameCurCount>1&&wAfter.weightPct>=30){
+    warnHtml=`<div class="attention-box"><b>Marcus 集中度警告</b><br><small>加注後 ${esc(h.code)} 佔${wAfter.multiCur?"同幣別":""}組合 <b>${fmtPct(wAfter.weightPct)}</b>（超過 30.0% 單一持股上限），風險過於集中，建議分批或減注。只係試算，唔會自動落盤。</small></div>`;
+  }else if(wAfter.sameCurCount===1){
+    warnHtml=`<div class="attention-box"><b>Marcus 倉位提醒</b><br><small>現時組合得一隻 ${esc(cur)} 持股（佔比 100.0%），加注會令風險進一步集中於單一股票。只係試算，唔會自動落盤。</small></div>`;
+  }
+  return`<div class="be-sim-out">
+    <div class="kv"><span>試算參考價${m.hasPrice?"（現價）":"（假設價，非即時）"}</span><b>${fmtCur(simPrice,cur)}</b></div>
+    <div class="kv"><span>預計加注股數／需要資金</span><b>${fmtNum(addShares,2)} 股｜${fmtCur(addCapital,cur)}</b></div>
+    <div class="kv"><span>加注後新平均成本</span><b>${fmtCur(newAvg,cur)}</b></div>
+    <div class="kv"><span>加注後新真回本價（連息費）</span><b>${fmtCur(newTrue,cur)}</b></div>
+    <div class="kv"><span>新距解套 %</span><b class="${newGap<=0?"num-up":"num-warn"}">${newGap<=0?"已解套（"+fmtSignedPct(((simPrice-newAvg)/newAvg)*100)+"）":fmtSignedPct(newGap)}</b></div>
+    <div class="kv"><span>${weightLabel}</span><b class="${wAfter.weightPct>=30?"num-warn":"num-flat"}">${fmtPct(wAfter.weightPct)}</b></div>
+    ${warnHtml}
+    <p class="be-disclaimer">以上只係 Marcus 資金試算，絕唔會自動落盤或動用你嘅證券戶口。</p>
+  </div>`;
+}
+function breakevenHtml(){
+  const allAlerts=[];
+  holdings.forEach(h=>{const m=calcHolding(h);m.alerts.forEach(a=>allAlerts.push(`${h.code}：${a}`))});
+  const alertBanner=allAlerts.length?`<div class="attention-box" style="margin:0 0 12px"><b>到價提醒（App 內提示）</b><br><small>${allAlerts.map(esc).join("<br>")}</small><br><small>提示只喺開啟 App 或更新報價時檢查，未接後端定時推送。</small></div>`:"";
+  const cards=holdings.length?holdings.map(h=>{
+    const m=calcHolding(h),w=calcPortfolioWeight(h,0),open=expandedHoldingId===h.id,cur=h.currency;
+    const priceMain=m.hasPrice?fmtCur(m.curPrice,cur):"價格未能核實";
+    const priceMeta=m.hasPrice
+      ?`${h.priceStale?"最後更新：":""}${esc(h.priceSource||"Finnhub")}・${esc(h.priceAt||"")}`
+      :"未取得報價（唔會虛構）";
+    const pnlText=m.pnl!==null?`${fmtSignedCur(m.pnl,cur)} (${fmtSignedPct(m.pnlPct)})`:"—";
+    const gapText=m.gapPct===null?"—":m.gapPct<=0?"已解套":`+${fmtPct(m.gapPct)}`;
+    const gapCls=m.gapPct===null?"num-flat":m.gapPct<=0?"num-up":"num-warn";
+    const progText=m.progressPct===null?"—":fmtPct(m.progressPct);
+    const barW=m.progressPct===null?0:Math.max(0,Math.min(100,m.progressPct));
+    const barCls=m.progressPct!==null&&m.progressPct>=100?"":"pending";
+    let detailHtml="";
+    if(open){
+      const baseStressPx=m.hasPrice?m.curPrice:m.avgCost;
+      const stressRows=[0.1,0.2,0.3].map(drop=>{
+        const sp=baseStressPx*(1-drop);
+        const sVal=m.shares*sp;
+        const sPnl=sVal-m.costBasis;
+        const sPnlPct=m.avgCost>0?((sp-m.avgCost)/m.avgCost)*100:0;
+        const sNet=sVal-m.netCost;
+        return`<tr><td>再跌 ${(drop*100).toFixed(0)}%</td><td>${fmtCur(sp,cur)}</td><td class="${numCls(sPnl)}">${fmtSignedCur(sPnl,cur)}<br><small>${fmtSignedPct(sPnlPct)}</small></td><td class="${numCls(sNet)}">${fmtSignedCur(sNet,cur)}</td></tr>`;
+      }).join("");
+      const newsBlock=Array.isArray(h.news)&&h.news.length
+        ?h.news.map(n=>{const href=safeExternalUrl(n.url);return`<div class="be-news-item">${href?`<a href="${esc(href)}" target="_blank" rel="noopener">${esc(n.headline)}</a>`:esc(n.headline)}<small>來源：${esc(n.source||"Finnhub")}｜時間：${esc(n.at||"未能核實")}</small></div>`}).join("")
+        :`<p class="hint" style="margin:4px 0">未能核實（按「更新報價與新聞」拉取 Finnhub 持股新聞；查唔到唔會虛構）。</p>`;
+      const eventsBlock=Array.isArray(h.events)&&h.events.length
+        ?h.events.map(ev=>`<div class="be-news-item"><b>${esc(ev.type||"事件")}</b>・${esc(ev.label)}<small>日期：${esc(ev.date)}｜來源：${esc(ev.source||"Finnhub")}｜更新：${esc(ev.at||"")}</small></div>`).join("")
+        :`<p class="hint" style="margin:4px 0">未能核實（目前只接 Finnhub 業績日曆，派息／法說會若查唔到一律標「未能核實」，唔會虛構日期）。</p>`;
+      const harrisonNote=m.pnlPct!==null&&m.pnlPct<=-20?`<p class="hint" style="margin:8px 0 0"><b>Dr. Harrison（心理醫生協作提醒）：</b>帳面跌幅已超過 20.0%，請按 Marcus 倉位上限分批評估，避免情緒化溝貨。</p>`:"";
+      detailHtml=`<div class="be-detail">
+        <div class="be-sec">
+          <span class="be-role-tag evelyn">Evelyn・投資長｜盯盤、解套與持股消息</span>
+          <div class="kv"><span>市值（股數 × 現價）</span><b>${m.marketValue!==null?fmtCur(m.marketValue,cur):"價格未能核實"}</b></div>
+          <div class="kv"><span>現價與漲跌</span><b class="${numCls(h.changePct)}">${m.hasPrice?`${fmtCur(m.curPrice,cur)}${typeof h.changePct==="number"?" ("+fmtSignedPct(h.changePct)+")":""}`:"價格未能核實"}</b></div>
+          <div class="kv"><span>距解套（成本 ÷ 現價 － 1）</span><b class="${gapCls}">${gapText}</b></div>
+          <div class="kv"><span>解套進度（現價 ÷ 成本）</span><b>${progText}</b></div>
+          <button class="primary" data-be-refresh="${h.id}" style="width:100%;margin-top:8px">更新 ${esc(h.code)} 報價、新聞與事件</button>
+          <h4>價位提醒設定（目標／止蝕／買入區）</h4>
+          <div class="be-sim-grid">
+            <label><small>目標價（${esc(cur)}）</small><input data-al-target="${h.id}" type="number" step="any" min="0" placeholder="未設" value="${esc(h.alertTarget??"")}"></label>
+            <label><small>止蝕價（${esc(cur)}）</small><input data-al-stop="${h.id}" type="number" step="any" min="0" placeholder="未設" value="${esc(h.alertStop??"")}"></label>
+            <label><small>買入區下限</small><input data-al-low="${h.id}" type="number" step="any" min="0" placeholder="未設" value="${esc(h.alertBuyLow??"")}"></label>
+            <label><small>買入區上限</small><input data-al-high="${h.id}" type="number" step="any" min="0" placeholder="未設" value="${esc(h.alertBuyHigh??"")}"></label>
+          </div>
+          <button data-al-save="${h.id}" style="width:100%">儲存價位提醒</button>
+          <p class="be-disclaimer">價位建議同預測唔係投資保證；到價只喺 App 內提示，目前未接後端即時推送。</p>
+          <h4>持股相關新聞${h.newsAt?`（更新：${esc(h.newsAt)}）`:""}</h4>
+          ${newsBlock}
+          <h4>事件日曆（業績／派息／法說會）</h4>
+          ${eventsBlock}
+        </div>
+
+        <div class="be-sec">
+          <span class="be-role-tag marcus">Marcus・財務長｜真回本、加注試算與風控</span>
+          <div class="kv"><span>持股數／平均成本</span><b>${fmtNum(m.shares,2)} 股｜${fmtCur(m.avgCost,cur)}</b></div>
+          <div class="kv"><span>買入手續費／累計已收股息</span><b>${fmtCur(m.buyFee,cur)}｜${fmtCur(m.dividends,cur)}</b></div>
+          <div class="kv"><span>現時佔${w.multiCur?"同幣別":""}組合比例</span><b class="${w.sameCurCount>1&&w.weightPct>=30?"num-warn":"num-flat"}">${fmtPct(w.weightPct)}</b></div>
+          <div class="be-true-box">${m.trueBreakeven<=0?"累計已收股息已覆蓋全部成本同手續費，已真正回本。":`計埋股息同手續費，升到 <b>${fmtCur(m.trueBreakeven,cur)}</b> 先真正回本${m.trueGapPct!==null?(m.trueGapPct<=0?"（現價已高於真回本價）":`（距真回本仲要升 ${fmtPct(m.trueGapPct)}）`):""}。`}</div>
+          <h4>加注試算（只係試算，唔會自動買賣）</h4>
+          ${m.hasPrice?"":`<label><small>試算假設價（${esc(cur)}・非即時報價）</small><input data-sim-px="${h.id}" type="number" step="any" min="0" placeholder="例：${esc(m.avgCost)}"></label>`}
+          <div class="be-sim-grid">
+            <label><small>想加幾多股</small><input data-sim-shares="${h.id}" type="number" step="any" min="0" placeholder="輸入股數"></label>
+            <label><small>或想用幾多錢加注（${esc(cur)}）</small><input data-sim-budget="${h.id}" type="number" step="any" min="0" placeholder="輸入金額"></label>
+          </div>
+          <div id="beSimOut-${h.id}">${renderSimOutput(h,m,0,0,0)}</div>
+          <h4>情景試算（以${m.hasPrice?"現價":"成本價（未有現價）"}再跌）</h4>
+          <table class="be-stress">
+            <tr><th>情境</th><th>假設價</th><th>帳面損益</th><th>連息費淨損益</th></tr>
+            ${stressRows}
+          </table>
+          ${harrisonNote}
+        </div>
+
+        <div class="be-sec">
+          <span class="be-role-tag claire">Claire・幕僚長｜一句總結與批准把關</span>
+          <p style="margin:4px 0 10px;font-weight:700">${esc(claireStockSummary(h,m,w))}</p>
+          <div class="row">
+            <button class="approve" data-be-report="${h.id}">生成匯報等批准</button>
+            <button data-be-edit="${h.id}">編輯持股</button>
+          </div>
+          <button class="danger" data-be-del="${h.id}" style="width:100%;margin-top:8px">刪除持股</button>
+        </div>
+      </div>`;
+    }
+    return`<div class="be-card ${m.alerts.length?"has-alert":""}">
+      <div class="be-head" data-be-toggle="${h.id}">
+        <div class="be-title-wrap"><span class="be-code">${esc(h.code)}</span>${h.name?`<span class="be-name">${esc(h.name)}</span>`:""}</div>
+        <div class="be-price-wrap"><span class="be-price">${priceMain}</span><span class="be-meta">${priceMeta}</span></div>
+      </div>
+      ${m.alerts.length?`<div class="be-alert-strip">到價提醒：${esc(m.alerts.join("｜"))}</div>`:""}
+      <div class="be-metrics" data-be-toggle="${h.id}">
+        <div class="be-metric"><span>損益</span><b class="${numCls(m.pnl)}">${pnlText}</b></div>
+        <div class="be-metric"><span>距解套</span><b class="${gapCls}">${gapText}</b></div>
+        <div class="be-metric"><span>解套進度</span><b>${progText}</b></div>
+      </div>
+      <div class="be-prog-row" data-be-toggle="${h.id}">
+        <div class="progress"><i class="${barCls}" style="width:${barW}%"></i></div>
+        <span class="be-prog-toggle">${open?"收起詳情":"展開試算與新聞"}</span>
+      </div>
+      ${detailHtml}
+    </div>`;
+  }).join(""):`<div class="card empty"><p>未有持股記錄，系統唔會寫死示範持股。</p><p class="hint">按下面「新增持股」輸入代號、股數同平均成本價，Evelyn、Marcus 同 Claire 就會分工幫你追蹤解套進度同風控。</p><button class="primary" id="beAddEmpty" style="width:100%">新增第一隻持股</button></div>`;
+
+  return`
+    <div class="be-claire">
+      <span class="be-role-tag claire">Claire・幕僚長｜總結</span>
+      <p style="margin:2px 0 0;font-weight:700">${esc(claireOverallSummary())}</p>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <button class="primary" id="beRefreshAll">更新報價與新聞</button>
+      <button id="beAddBtn">新增持股</button>
+    </div>
+    ${holdings.length?`<button class="approve" id="beJointReport" style="width:100%;margin-bottom:8px">生成三人聯合匯報等批准（Evelyn → Marcus → Claire）</button>`:""}
+    <p class="hint" id="beStatus" style="margin:4px 0 8px">資料來源：Finnhub（經後端 Secret）；唔虛構股價新聞、唔自動買賣。</p>
+    ${alertBanner}
+    ${cards}`;
+}
+function bindBreakeven(){
+  const add=$("#beAddBtn"),addE=$("#beAddEmpty");
+  if(add)add.onclick=()=>openHoldingForm(null);
+  if(addE)addE.onclick=()=>openHoldingForm(null);
+  const refAll=$("#beRefreshAll");
+  if(refAll)refAll.onclick=()=>refreshHoldingIntel(null);
+  const jr=$("#beJointReport");
+  if(jr)jr.onclick=()=>buildBreakevenReportTask(null);
+  $$("[data-be-toggle]").forEach(el=>el.onclick=()=>{
+    const id=Number(el.dataset.beToggle);
+    expandedHoldingId=expandedHoldingId===id?null:id;
+    renderTools();
+  });
+  $$("[data-be-refresh]").forEach(b=>b.onclick=()=>refreshHoldingIntel(Number(b.dataset.beRefresh)));
+  $$("[data-al-save]").forEach(b=>b.onclick=()=>{
+    const id=Number(b.dataset.alSave),h=holdings.find(x=>x.id===id);if(!h)return;
+    const readPos=sel=>{const el=document.querySelector(sel);const v=Number(el?.value);return Number.isFinite(v)&&v>0?v:null};
+    h.alertTarget=readPos(`[data-al-target="${id}"]`);
+    h.alertStop=readPos(`[data-al-stop="${id}"]`);
+    h.alertBuyLow=readPos(`[data-al-low="${id}"]`);
+    h.alertBuyHigh=readPos(`[data-al-high="${id}"]`);
+    store.set("holdings",holdings);
+    renderTools();
+    const st=$("#beStatus");if(st)st.textContent=`已儲存 ${h.code} 價位提醒（只限 App 內提示）。`;
+  });
+  $$("[data-sim-shares],[data-sim-budget],[data-sim-px]").forEach(inp=>{
+    const id=Number(inp.dataset.simShares||inp.dataset.simBudget||inp.dataset.simPx);
+    inp.oninput=()=>{
+      const h=holdings.find(x=>x.id===id);if(!h)return;
+      const shEl=document.querySelector(`[data-sim-shares="${id}"]`);
+      const bgEl=document.querySelector(`[data-sim-budget="${id}"]`);
+      const pxEl=document.querySelector(`[data-sim-px="${id}"]`);
+      if(inp===shEl&&shEl.value&&bgEl)bgEl.value="";
+      if(inp===bgEl&&bgEl.value&&shEl)shEl.value="";
+      const out=document.querySelector(`#beSimOut-${id}`);
+      if(out)out.innerHTML=renderSimOutput(h,calcHolding(h),shEl?.value,bgEl?.value,pxEl?.value);
+    };
+  });
+  $$("[data-be-report]").forEach(b=>b.onclick=()=>{
+    const h=holdings.find(x=>x.id===Number(b.dataset.beReport));
+    if(h)buildBreakevenReportTask(h);
+  });
+  $$("[data-be-edit]").forEach(b=>b.onclick=()=>{
+    const h=holdings.find(x=>x.id===Number(b.dataset.beEdit));
+    if(h)openHoldingForm(h);
+  });
+  $$("[data-be-del]").forEach(b=>b.onclick=()=>{
+    const id=Number(b.dataset.beDel),h=holdings.find(x=>x.id===id);if(!h)return;
+    if(b.dataset.armed!=="1"){b.dataset.armed="1";b.textContent=`再撳一次確認刪除 ${h.code}`;return}
+    holdings=holdings.filter(x=>x.id!==id);
+    if(expandedHoldingId===id)expandedHoldingId=null;
+    store.set("holdings",holdings);
+    renderTools();
+  });
+}
 function moreHtml(c,duty){
   let extra="";
   if(c.id==="alan")extra=`<div class="card"><h3>教材庫</h3>
@@ -347,6 +785,7 @@ function bindMoney(refresh){
   $$("[data-drop]").forEach(b=>b.onclick=()=>{drafts=drafts.filter(d=>d.id!=b.dataset.drop);store.set("drafts",drafts);renderAll();refresh()})}
 function bindWatch(refresh){
   drawSparks();
+  $$("[data-goto-be]").forEach(b=>b.onclick=openBreakevenTab);
   const fb=$("#finnhubBtn");if(fb)fb.onclick=refreshFinnhub;
   const add=$("#addStock");if(add)add.onclick=()=>{const code=$("#stockCode").value.trim().toUpperCase();if(!code)return;
     watch.unshift({code,buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"});
@@ -434,7 +873,7 @@ function renderAll(){
    <div class="kv"><span>Marcus 對數</span><b>每晚 21:00</b></div>
    <div class="kv"><span>Ryan 今日訓練</span><b>${fitness[todayKey()]?"已打卡 ✓":"未打卡"}</b></div>`;
   if(!officeStarted&&window.OneCorp3D){officeStarted=true;
-    OneCorp3D.initOffice($("#office3d"),COLLEAGUES,id=>colleagueSheet(byId(id)))}
+    OneCorp3D.initOffice($("#office3d"),COLLEAGUES,id=>colleagueSheet(byId(id)),()=>openPrivateCinema())}
   renderPeople();
   $("#taskFilter").innerHTML=["全部","等你批准","已批准","進行中"].map(f=>
     `<button class="chip ${f===taskFilter?"on":""}" data-filter="${f}">${f}</button>`).join("");
@@ -457,11 +896,12 @@ function renderAll(){
   $$("[data-task]").forEach(b=>b.onclick=()=>{reportPage=0;openReport(tasks.find(t=>t.id==b.dataset.task),"簡報")});
   renderTools()}
 function renderTools(){
-  const tabs=[["money","Marcus 記帳"],["trip","Nathan 行程"],["watch","Evelyn 盯盤"],["materials","Alan 教材庫"],["fitness","Ryan 健身打卡"],["duties","自動工作"],["more","更多"]];
+  const tabs=[["money","Marcus 記帳"],["breakeven","解套追蹤"],["watch","Evelyn 盯盤"],["trip","Nathan 行程"],["materials","Alan 教材庫"],["fitness","Ryan 健身打卡"],["duties","自動工作"],["more","更多"]];
   $("#toolTabs").innerHTML=tabs.map(([k,v])=>`<button class="chip ${k===toolTab?"on":""}" data-tool="${k}">${v}</button>`).join("");
   $$("[data-tool]").forEach(b=>b.onclick=()=>{toolTab=b.dataset.tool;renderTools()});
   const body=$("#toolBody");
   if(toolTab==="money"){body.innerHTML=moneyHtml();bindMoney(renderTools)}
+  else if(toolTab==="breakeven"){body.innerHTML=breakevenHtml();bindBreakeven()}
   else if(toolTab==="trip"){body.innerHTML=`<div class="card"><h3>Nathan 行程</h3>
     <p class="hint">話 Nathan 知去邊、幾時出發，佢查路線同時間寫報告；訂車訂位要你批准先。</p>
     <label><small>由邊度出發</small><input id="tripFrom" placeholder="例：屋企／尖沙咀"></label>
@@ -496,7 +936,7 @@ function renderTools(){
   else{const isStandalone=window.matchMedia("(display-mode: standalone)").matches||window.navigator.standalone===true;
    const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent);
    const installCard=isStandalone?"":`<div class="card"><h3>安裝到主畫面</h3>
-    <div class="install-row"><img class="install-icon" src="/pwa-192x192.png?v=2" alt="OneCorp App Icon" width="52" height="52" referrerpolicy="no-referrer">
+    <div class="install-row"><img class="install-icon" src="/pwa-192x192.png?v=13" alt="OneCorp App Icon" width="52" height="52" referrerpolicy="no-referrer">
      <div><b>OneCorp</b><br><small>將 OneCorp 圖示加入手機主畫面，當原生 App 打開。</small></div></div>
     ${window.__deferredInstallPrompt?`<button class="primary" id="pwaInstallBtn" style="width:100%">立即安裝 OneCorp</button>`:
       isIOS?`<p class="hint" style="margin-bottom:0">iPhone／iPad：喺 Safari 底部撳「分享」圖示，再揀「加入主畫面」。</p>`:
@@ -508,8 +948,8 @@ function renderTools(){
     <label><small>喜好</small><input id="memStyle" value="${esc(memorySeed.style)}"></label>
     <button class="primary" id="memSave" style="width:100%">儲存記憶</button>
     <p class="hint">完整種子檔：memory-seed.json，Gemini 做嘢時會餵返俾佢。</p></div>
-   <div class="card"><h3>登入</h3><p id="authState" class="hint">未接 Firebase：本機模式，資料存呢部裝置。接好 Auth／Firestore 後雲端同步。</p>
-    <input id="email" type="email" placeholder="Email" autocomplete="email">
+   <div class="card"><h3>登入</h3><p id="authState" class="hint">${window.__onecorpUser?(window.__onecorpUser.verified?`已登入：${esc(window.__onecorpUser.email||window.__onecorpUser.uid)}，資料同步 Firestore。`:`已登入 ${esc(window.__onecorpUser.email||"")}，請先去收件箱撳驗證連結，再撳「登入」完成啟用。`):window.__onecorpAuth?"已鎖定只限擁有人帳號登入：未登入時資料存本機，驗證登入後同步 Firestore 並啟用後端服務。":"未接 Firebase：本機模式，資料存呢部裝置。接好 Auth／Firestore 後雲端同步。"}</p>
+    <input id="email" type="email" placeholder="Email" autocomplete="email" value="${esc(window.__onecorpUser?.email||"")}">
     <input id="password" type="password" placeholder="密碼" autocomplete="current-password">
     <div class="row"><button id="loginBtn" class="primary">登入</button><button id="registerBtn">註冊</button><button id="logoutBtn">登出</button></div></div>
    <div class="card"><h3>紅線</h3><p class="hint">郁錢、股票買賣、訂位：同事只建議，等你批准。股價新聞未核實標明，唔虛構。Gemini key 只放後端 Secret，唔入前端。</p></div>`;
@@ -517,14 +957,31 @@ function renderTools(){
     $("#memSave").onclick=()=>{memorySeed={avoid:$("#memAvoid").value,budget:$("#memBudget").value,style:$("#memStyle").value};
       store.set("memory",memorySeed);alert("記憶已儲存")};
     const auth=async kind=>{
-      if(window.__onecorpAuth){try{await window.__onecorpAuth(kind,$("#email").value,$("#password").value);
-        $("#authState").textContent="已登入，資料同步 Firestore。";$("#modeBadge").textContent="雲端模式";return}
-        catch(e){alert(e.message);return}}
+      if(window.__onecorpAuth){
+        const st=$("#authState");
+        if(st)st.textContent=kind==="logout"?"登出緊…":kind==="register"?"註冊緊…":"登入緊…";
+        try{
+          const res=await window.__onecorpAuth(kind,$("#email").value,$("#password").value);
+          if(kind==="logout"){
+            if(st)st.textContent="已登出，目前為本機模式。登入後會同步 Firestore 同啟用後端服務。";
+            $("#modeBadge").textContent="本機模式";
+          }else if(res?.needsVerify){
+            if(st)st.textContent=`驗證電郵已寄到 ${res.email||$("#email").value}，請去收件箱撳驗證連結，完成後再撳「登入」即可同步 Firestore 同用後端服務。`;
+            $("#modeBadge").textContent="本機模式";
+            $("#password").value="";
+          }else{
+            if(st)st.textContent=`已登入：${res?.email||$("#email").value}，資料同步 Firestore。`;
+            $("#modeBadge").textContent="雲端模式";
+            $("#password").value="";
+          }
+          return}
+        catch(e){if(st)st.textContent="登入／註冊錯誤："+e.message;return}}
       alert("未接 Firebase Auth，而家係本機模式。填好 config.js 並接 Auth 後就用到 email 登入。")};
     $("#loginBtn").onclick=()=>auth("login");$("#registerBtn").onclick=()=>auth("register");$("#logoutBtn").onclick=()=>auth("logout")}}
 
 /* ---- 導覽 / Sophie / 啟動 ---- */
 $$("nav [data-view]").forEach(b=>b.onclick=()=>{
+  if(typeof closePrivateCinema==="function")closePrivateCinema(true);
   $$("nav [data-view]").forEach(x=>x.classList.toggle("active",x===b));
   $$(".view").forEach(v=>v.classList.toggle("active",v.id==="view-"+b.dataset.view));
   $("#appHeader").style.display=b.dataset.view==="office"?"flex":"none";
@@ -532,6 +989,7 @@ $$("nav [data-view]").forEach(b=>b.onclick=()=>{
   window.scrollTo(0,0)});
 $("#approvePill").onclick=()=>document.querySelector('[data-view="tasks"]').click();
 $("#sophieBtn").onclick=()=>{
+  if(typeof closePrivateCinema==="function")closePrivateCinema(true);
   openSheet(`<div class="present-stage" id="presentStage"></div>
   <h2 style="text-align:center;margin:12px 0 4px">Sophie 秘書</h2>
   <p class="hint" style="text-align:center">話我知想做咩，我自動分派俾合適同事，跟進到匯報。</p>
@@ -584,4 +1042,704 @@ setInterval(()=>{
     const key=d.id+":"+todayKey()+":"+hhmm;
     if(due&&!ran[key]){ran[key]=1;store.set("dutyRan",ran);runDuty(byId(d.id))}});
 },60000);
-window.OneCorp={parsePayment,assign,COLLEAGUES,RESTAURANTS,reportPages};
+window.__onecorpHydrateFromCloud=function(cloudData){
+  if(!cloudData||typeof cloudData!=="object")return;
+  const saveLocal=(k,v)=>{try{localStorage.setItem("onecorp:"+k,JSON.stringify(v))}catch{}};
+  if(Array.isArray(cloudData.tasks)){tasks=cloudData.tasks;saveLocal("tasks",tasks)}
+  if(Array.isArray(cloudData.drafts)){drafts=cloudData.drafts;saveLocal("drafts",drafts)}
+  if(Array.isArray(cloudData.expenses)){expenses=cloudData.expenses;saveLocal("expenses",expenses)}
+  if(Array.isArray(cloudData.watch)){watch=cloudData.watch;saveLocal("watch",watch)}
+  if(Array.isArray(cloudData.holdings)){holdings=cloudData.holdings;saveLocal("holdings",holdings)}
+  if(Array.isArray(cloudData.duties)&&cloudData.duties.length){duties=cloudData.duties;saveLocal("duties",duties)}
+  if(cloudData.fitness&&typeof cloudData.fitness==="object"&&!Array.isArray(cloudData.fitness)){fitness=cloudData.fitness;saveLocal("fitness",fitness)}
+  if(Array.isArray(cloudData.episodes)){episodes=cloudData.episodes;saveLocal("episodes",episodes)}
+  if(cloudData.memory&&typeof cloudData.memory==="object"&&!Array.isArray(cloudData.memory)){memorySeed=cloudData.memory;saveLocal("memory",memorySeed)}
+  if(typeof cloudData.showPlates==="boolean"){
+    saveLocal("showPlates",cloudData.showPlates);
+    const box=$("#nameplates"),btn=$("#plateToggle");
+    if(box)box.classList.toggle("plates-off",!cloudData.showPlates);
+    if(btn)btn.setAttribute("aria-pressed",String(cloudData.showPlates));
+  }
+  if(cloudData.dutyRan&&typeof cloudData.dutyRan==="object"&&!Array.isArray(cloudData.dutyRan)){saveLocal("dutyRan",cloudData.dutyRan)}
+  renderAll();
+};
+
+/* ---- 私人影院（片目讀取、篩選、中段 1 分鐘 VK 播放、自動跳過、localStorage 記憶） ---- */
+const CINEMA_PREVIEW_EXEMPT_AUTH=true; // 預覽確認期間暫豁免登入；正式部署前改回 false 恢復擁有人帳號鎖定
+window.__onecorpCanOpenCinema=()=>CINEMA_PREVIEW_EXEMPT_AUTH||(typeof window.__onecorpIsVerifiedOwner==="function"&&window.__onecorpIsVerifiedOwner());
+const CINEMA_FEED_URL="https://lchei0305.github.io/soleplay/data.json";
+const CINEMA_BOSS_URL="https://lchei0305.github.io/soleplay/";
+const CINEMA_OK_KEY="onecorp:cinema:ok",CINEMA_BAD_KEY="onecorp:cinema:bad",CINEMA_BOSS_FAV_KEY="onecorp:cinema:bossfavs";
+const VK_ORIGIN_RE=/^https:\/\/([a-z0-9-]+\.)?vk(video)?\.(com|ru)$/i;
+let cinCatalog=null,cinOpen=false,cinClosing=false,cinMuted=true,cinMode="staff";
+let cinOverlay=null,cin3d=null,cinIframe=null,cinVkOrigin="*",cinScaleObs=null;
+let cinClip=null,cinSeg=null,cinStarted=false,cinInited=false,cinAdExtended=false;
+let cinPlayStartedAt=0,cinElapsedSec=0,cinSelectedColleague=null,cinSelectedReaction="";
+let cinSkipped=0,cinConsecFails=0,cinBatchFails=0;
+let cinHandshakeTimer=0,cinWaitTimer=0,cinTickTimer=0,cinSkipTimer=0;
+const cinSeenSession=new Set(),cinCreatorFails=new Map(),cinCreatorCooldown=new Map();
+let cinBossTab="long",cinBossQuery="",cinBossCreator="",cinBossLimit=24,cinBossClip=null,cinBossPlaying=false,cinBossIframe=null,cinBossVkOrigin="*",cinBossHsTimer=0,cinBossShuffled=null;
+
+function cinLoadSet(key){
+  try{const a=JSON.parse(localStorage.getItem(key)||"[]");return new Set(Array.isArray(a)?a.map(String):[])}
+  catch{return new Set()}
+}
+function cinSaveSet(key,set,limit){
+  try{localStorage.setItem(key,JSON.stringify(Array.from(set).slice(-limit)))}catch{}
+}
+const cinOkSet=cinLoadSet(CINEMA_OK_KEY);
+const cinBadSet=cinLoadSet(CINEMA_BAD_KEY);
+const cinBossFavs=cinLoadSet(CINEMA_BOSS_FAV_KEY);
+
+function cinIsPaidFlag(v){
+  if(v===true||v===1)return true;
+  if(typeof v==="string"){const s=v.trim().toLowerCase();return s!==""&&s!=="0"&&s!=="false"}
+  return Boolean(v);
+}
+function cinCalcSegment(durationSec){
+  const dur=Math.max(0,Math.floor(Number(durationSec)||0));
+  if(dur>0&&dur<60)return{start:0,playLen:dur,isMid:false,durationSec:dur};
+  const start=Math.max(0,Math.floor(dur/2-30));
+  return{start,playLen:60,isMid:true,durationSec:dur};
+}
+function cinFilterRows(rows){
+  if(!Array.isArray(rows))return[];
+  const out=[];
+  for(const r of rows){
+    if(!Array.isArray(r)||r.length<12)continue;
+    if(r[8]!=="VKVideo")continue;
+    if(r[9]!=="available")continue;
+    const oidVid=String(r[10]||"").trim();
+    if(!/^-?\d+_\d+$/.test(oidVid))continue;
+    if(r[14]==="subscription_required")continue;
+    if(cinIsPaidFlag(r[11]))continue;
+    const [oid,vid]=oidVid.split("_");
+    const dur=Math.max(0,Math.floor(Number(r[5])||0));
+    const durLabel=String(r[6]||"")||(dur?`${Math.floor(dur/60)}:${String(dur%60).padStart(2,"0")}`:"未知");
+    const srcUrl=String(r[7]||"").trim();
+    const coverUrl=String(r[13]||"").trim();
+    out.push({
+      id:String(r[0]),
+      title:String(r[1]||"未命名影片").trim(),
+      creator:String(r[2]||"").trim(),
+      region:String(r[3]||"").trim(),
+      topics:Array.isArray(r[4])?r[4].map(String):[],
+      durationSec:dur,
+      durationLabel:durLabel,
+      sourceUrl:/^https?:\/\//i.test(srcUrl)?srcUrl:`https://vkvideo.ru/video${oid}_${vid}`,
+      coverUrl:/^https?:\/\//i.test(coverUrl)?coverUrl:"",
+      oid,vid
+    });
+  }
+  return out;
+}
+function cinFmtClock(sec){
+  const s=Math.max(0,Math.floor(sec||0));
+  return `${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`;
+}
+function cinPickNext(catalog){
+  if(!catalog||!catalog.length)return null;
+  const now=Date.now();
+  const isCooled=c=>Boolean(c.creator&&(cinCreatorCooldown.get(c.creator)||0)>now);
+  const avail=catalog.filter(c=>!cinBadSet.has(c.id));
+  if(!avail.length)return null;
+  let pool=avail.filter(c=>!cinSeenSession.has(c.id)&&!isCooled(c));
+  if(!pool.length)pool=avail.filter(c=>!cinSeenSession.has(c.id));
+  if(!pool.length){cinSeenSession.clear();pool=avail.filter(c=>!isCooled(c))}
+  if(!pool.length)pool=avail;
+
+  const pickRand=arr=>arr[Math.floor(Math.random()*arr.length)];
+  const okLong=pool.filter(c=>cinOkSet.has(c.id)&&c.durationSec>=600);
+  if(okLong.length)return pickRand(okLong);
+  const okShort=pool.filter(c=>cinOkSet.has(c.id));
+  if(okShort.length)return pickRand(okShort);
+  const newLong=pool.filter(c=>c.durationSec>=600);
+  if(newLong.length)return pickRand(newLong);
+  return pickRand(pool);
+}
+function cinClearTimers(){
+  clearInterval(cinHandshakeTimer);cinHandshakeTimer=0;
+  clearTimeout(cinWaitTimer);cinWaitTimer=0;
+  clearInterval(cinTickTimer);cinTickTimer=0;
+  clearTimeout(cinSkipTimer);cinSkipTimer=0;
+}
+function cinPostVk(payload){
+  if(!cinIframe||!cinIframe.contentWindow)return;
+  try{cinIframe.contentWindow.postMessage(payload,cinVkOrigin||"*")}catch{}
+}
+function cinSetScreenMsg(text,retryLabel,onRetry){
+  if(!cinOverlay)return;
+  const box=cinOverlay.querySelector("#cinScreenMsg");
+  if(!box)return;
+  if(!text){box.classList.add("hidden");box.innerHTML="";return}
+  box.classList.remove("hidden");
+  box.innerHTML=`<span>${esc(text)}</span>${retryLabel?`<button type="button" id="cinRetryBtn">${esc(retryLabel)}</button>`:""}`;
+  if(retryLabel&&onRetry){
+    const b=box.querySelector("#cinRetryBtn");
+    if(b)b.onclick=onRetry;
+  }
+}
+let cinStatusNote="";
+function cinSetStatusNote(text){
+  cinStatusNote=text||"";
+  cinUpdateMeta();
+}
+function cinUpdateMeta(){
+  if(!cinOverlay)return;
+  const tEl=cinOverlay.querySelector("#cinMetaTitle");
+  const sEl=cinOverlay.querySelector("#cinMetaSub");
+  const nEl=cinOverlay.querySelector("#cinMetaNote");
+  const dot=cinOverlay.querySelector("#cinLiveDot");
+  if(dot)dot.classList.toggle("off",!cinStarted);
+  if(!cinClip||!cinSeg){
+    if(tEl)tEl.textContent="私人影院準備緊…";
+    if(sEl)sEl.textContent="等緊員工入場坐低";
+    if(nEl){nEl.textContent=cinStatusNote;nEl.classList.toggle("hidden",!cinStatusNote)}
+    return;
+  }
+  if(tEl)tEl.textContent=cinClip.title;
+  const segTag=cinSeg.isMid?`中段精華（1 分鐘）`:"足本播放";
+  const prog=cinStarted?` · ${cinFmtClock(cinElapsedSec)} / ${cinFmtClock(cinSeg.playLen)}`:"";
+  if(sEl)sEl.textContent=`${segTag} · 原片 ${cinClip.durationLabel}${prog}`;
+  if(nEl){nEl.textContent=cinStatusNote;nEl.classList.toggle("hidden",!cinStatusNote)}
+  cinUpdateWhoCard();
+}
+function cinUpdateWhoCard(){
+  if(!cinOverlay)return;
+  const card=cinOverlay.querySelector("#cinWhoCard");
+  if(!card)return;
+  if(!cinSelectedColleague){card.classList.add("hidden");return}
+  const c=byId(cinSelectedColleague);
+  if(!c){card.classList.add("hidden");return}
+  const react=cin3d?.getReactionLabel?.(cinSelectedColleague)||cinSelectedReaction||"專心睇緊";
+  card.classList.remove("hidden");
+  card.querySelector("#cinWhoName").innerHTML=`${esc(c.name)}<span>${esc(c.role)} · ${esc(react)}</span>`;
+  card.querySelector("#cinWhoClip").textContent=cinClip?`睇緊：${cinClip.title}`:"等緊開畫…";
+  card.querySelector("#cinWhoTime").textContent=cinStarted
+    ?`已睇 ${cinFmtClock(cinElapsedSec)}（${cinSeg?.isMid?"中段精華":"足本"}・原片 ${cinClip?.durationLabel||"--"}）`
+    :"揀緊可播放片段…";
+}
+function cinUpdateMuteBtn(){
+  if(!cinOverlay)return;
+  const b=cinOverlay.querySelector("#cinMuteBtn");
+  if(!b)return;
+  b.textContent=cinMuted?"開聲":"靜音";
+  b.classList.toggle("on",!cinMuted);
+}
+function cinMarkStarted(){
+  if(cinStarted||!cinOpen||cinClosing||cinMode!=="staff")return;
+  cinStarted=true;
+  cinPlayStartedAt=Date.now();
+  cinElapsedSec=0;
+  clearTimeout(cinWaitTimer);cinWaitTimer=0;
+  cinConsecFails=0;cinBatchFails=0;cinSkipped=0;
+  if(cinClip){
+    cinOkSet.add(cinClip.id);
+    cinSaveSet(CINEMA_OK_KEY,cinOkSet,300);
+    if(cinClip.creator)cinCreatorFails.set(cinClip.creator,0);
+  }
+  cinSetScreenMsg("");
+  cinSetStatusNote("");
+  cin3d?.setPlaying?.(true);
+  cinUpdateMeta();
+  clearInterval(cinTickTimer);
+  cinTickTimer=setInterval(()=>{
+    if(!cinOpen||cinClosing||cinMode!=="staff"||!cinStarted||!cinSeg)return;
+    cinElapsedSec=Math.floor((Date.now()-cinPlayStartedAt)/1000);
+    cinUpdateMeta();
+    if(cinElapsedSec>=cinSeg.playLen){
+      cinPlayNext(false);
+    }
+  },1000);
+}
+function cinHandleFailure(reason){
+  if(!cinOpen||cinClosing||cinMode!=="staff")return;
+  cinClearTimers();
+  cin3d?.setPlaying?.(false);
+  if(cinClip){
+    cinBadSet.add(cinClip.id);
+    cinSaveSet(CINEMA_BAD_KEY,cinBadSet,800);
+    if(cinClip.creator){
+      const n=(cinCreatorFails.get(cinClip.creator)||0)+1;
+      cinCreatorFails.set(cinClip.creator,n);
+      if(n>=2){
+        cinCreatorCooldown.set(cinClip.creator,Date.now()+10*60*1000);
+        cinCreatorFails.set(cinClip.creator,0);
+      }
+    }
+  }
+  cinSkipped++;cinConsecFails++;cinBatchFails++;
+  if(cinBatchFails>=12){
+    cinSetStatusNote("");
+    cinSetScreenMsg(`暫時連續 ${cinBatchFails} 套未能播放（可能網絡或來源限制）`,"再試下一套",()=>{
+      cinBatchFails=0;cinPlayNext(false);
+    });
+    return;
+  }
+  cinSetStatusNote(`揀緊播得到嘅片…已自動跳過 ${cinSkipped} 套`);
+  cinSkipTimer=setTimeout(()=>{if(cinOpen&&!cinClosing&&cinMode==="staff")cinPlayNext(false)},380);
+}
+function cinOnVkMessage(e){
+  if(!cinOpen||cinClosing)return;
+  if(!VK_ORIGIN_RE.test(String(e.origin||"")))return;
+  if(cinMode==="boss"&&cinBossIframe&&e.source===cinBossIframe.contentWindow){
+    cinBossVkOrigin=e.origin;
+    let d=e.data;
+    if(typeof d==="string"){try{d=JSON.parse(d)}catch{return}}
+    if(!d||typeof d!=="object")return;
+    const send=p=>{try{cinBossIframe?.contentWindow?.postMessage(p,cinBossVkOrigin||"*")}catch{}};
+    if(d.event==="inited"){
+      clearInterval(cinBossHsTimer);cinBossHsTimer=0;
+      send({method:"unmute"});send({method:"set_volume",volume:1});send({method:"play"});
+    }else if(d.event==="autoplaySoundProhibited"){
+      send({method:"mute"});send({method:"play"});
+    }
+    return;
+  }
+  if(cinMode!=="staff"||!cinIframe||e.source!==cinIframe.contentWindow)return;
+  cinVkOrigin=e.origin;
+  let data=e.data;
+  if(typeof data==="string"){try{data=JSON.parse(data)}catch{return}}
+  if(!data||typeof data!=="object")return;
+  const ev=data.event;
+  if(ev==="inited"){
+    cinInited=true;
+    clearInterval(cinHandshakeTimer);cinHandshakeTimer=0;
+    if(cinSeg&&cinSeg.start>0)cinPostVk({method:"seek",time:cinSeg.start});
+    cinPostVk({method:cinMuted?"mute":"unmute"});
+    if(!cinMuted)cinPostVk({method:"set_volume",volume:1});
+    cinPostVk({method:"play"});
+    return;
+  }
+  if(ev==="started"||ev==="resumed"){
+    cinMarkStarted();return;
+  }
+  if(ev==="timeupdate"){
+    const cur=Number(data.time)||0;
+    if(!cinStarted&&cur>0.2)cinMarkStarted();
+    if(cinStarted&&cinSeg){
+      const rel=Math.max(0,cur-cinSeg.start);
+      if(rel>cinElapsedSec&&rel<=cinSeg.playLen+2)cinElapsedSec=Math.floor(rel);
+      if(cur>=cinSeg.start+cinSeg.playLen-0.35){cinPlayNext(false);return}
+      cinUpdateMeta();
+    }
+    return;
+  }
+  if(ev==="adStarted"){
+    if(!cinAdExtended&&!cinStarted){
+      cinAdExtended=true;
+      clearTimeout(cinWaitTimer);
+      cinWaitTimer=setTimeout(()=>{if(!cinStarted)cinHandleFailure("ad_timeout")},15000);
+    }
+    return;
+  }
+  if(ev==="autoplaySoundProhibited"){
+    cinMuted=true;
+    cinUpdateMuteBtn();
+    cinPostVk({method:"mute"});
+    cinPostVk({method:"play"});
+    return;
+  }
+  if(ev==="ended"){cinPlayNext(false);return}
+  if(ev==="error"){cinHandleFailure("vk_error")}
+}
+function cinSyncScreenScale(){
+  if(!cinOverlay)return;
+  const wrap=cinOverlay.querySelector(".cin-screen-wrap");
+  const host=cinOverlay.querySelector("#cinFrameHost");
+  if(!wrap||!host)return;
+  const w=wrap.clientWidth;
+  if(w>0)host.style.transform=`scale(${Math.max(0.2,w/480)})`;
+}
+function cinUnloadBossFrame(){
+  clearInterval(cinBossHsTimer);cinBossHsTimer=0;
+  if(cinBossIframe){
+    try{cinBossIframe.contentWindow?.postMessage({method:"pause"},cinBossVkOrigin||"*");cinBossIframe.src="about:blank"}catch{}
+    cinBossIframe.remove();cinBossIframe=null;
+  }
+  cinBossPlaying=false;
+}
+function cinBossFiltered(){
+  const base=cinBossShuffled||cinCatalog||[];
+  const q=cinBossQuery.trim().toLowerCase();
+  return base.filter(v=>{
+    if(cinBossCreator&&v.creator!==cinBossCreator)return false;
+    if(cinBossTab==="fav"&&!cinBossFavs.has(v.id))return false;
+    if(cinBossTab==="long"&&v.durationSec<600)return false;
+    if(q){
+      const hay=`${v.title} ${v.creator} ${v.region} ${v.topics.join(" ")}`.toLowerCase();
+      if(!hay.includes(q))return false;
+    }
+    return true;
+  });
+}
+function cinBossStartPlay(clip){
+  const stage=cinOverlay?.querySelector("#cinBossStage");
+  if(!stage||!clip)return;
+  cinUnloadBossFrame();
+  cinBossPlaying=true;cinBossVkOrigin="*";
+  stage.innerHTML="";
+  const f=document.createElement("iframe");
+  f.setAttribute("allow","autoplay; encrypted-media; fullscreen; picture-in-picture");
+  f.setAttribute("allowfullscreen","");
+  f.title="老闆影院播放器";
+  cinBossIframe=f;
+  let retries=0;
+  f.onload=()=>{
+    if(f!==cinBossIframe||!cinOpen||cinClosing||cinMode!=="boss")return;
+    try{f.contentWindow?.postMessage({method:"init"},"*")}catch{}
+    clearInterval(cinBossHsTimer);
+    cinBossHsTimer=setInterval(()=>{
+      if(f!==cinBossIframe||!cinOpen||cinClosing||cinMode!=="boss"||retries>=3){
+        clearInterval(cinBossHsTimer);cinBossHsTimer=0;return;
+      }
+      retries++;
+      try{f.contentWindow?.postMessage({method:"init"},"*")}catch{}
+    },1200);
+  };
+  f.src=`https://vk.com/video_ext.php?oid=${encodeURIComponent(clip.oid)}&id=${encodeURIComponent(clip.vid)}&hd=2&autoplay=1&mute=0&js_api=1`;
+  stage.appendChild(f);
+}
+function cinRenderBoss(){
+  const body=cinOverlay?.querySelector("#cinBossBody");
+  if(!body)return;
+  if(!cinCatalog||!cinCatalog.length){
+    body.innerHTML=`<div class="cin-boss-note" style="text-align:center;padding:34px 12px">讀取緊片目…</div>`;
+    return;
+  }
+  if(cinBossClip){
+    const v=cinBossClip;
+    const isFav=cinBossFavs.has(v.id);
+    const meta=[v.creator,v.region,v.durationLabel].filter(Boolean).join(" · ");
+    body.innerHTML=`
+      <div class="cin-boss-detail-top">
+        <button type="button" id="cinBossListBack" class="cin-boss-backbtn">← 返回片單</button>
+        <span style="font-size:12px;color:var(--muted)">原片 ${esc(v.durationLabel)}</span>
+      </div>
+      <div id="cinBossStage" class="cin-boss-stage">
+        ${v.coverUrl?`<img src="${esc(v.coverUrl)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">`:""}
+        <button type="button" id="cinBossPlayBtn" class="cin-boss-playbtn">▶ 即場播放</button>
+      </div>
+      <h2 class="cin-boss-dtitle">${esc(v.title)}</h2>
+      <p class="cin-boss-dmeta">${esc(meta)}</p>
+      <div class="cin-boss-dactions">
+        <a class="pri" href="${esc(v.sourceUrl)}" target="_blank" rel="noopener noreferrer">去原站睇 ↗</a>
+        <button type="button" id="cinBossFavBtn" class="sec ${isFav?"on":""}">${isFav?"♥ 已收藏":"♡ 收藏"}</button>
+        ${v.creator?`<button type="button" id="cinBossCreatorBtn" class="sec">睇晒 ${esc(v.creator)} 嘅片</button>`:""}
+      </div>
+      <p class="cin-boss-note">撳上面「▶ 即場播放」直接喺影院全片播放；如果個別影片 VK 要求登入或限制內嵌，可撳「去原站睇 ↗」用新分頁開原站。</p>`;
+    body.scrollTop=0;
+    body.querySelector("#cinBossListBack").onclick=()=>{cinUnloadBossFrame();cinBossClip=null;cinRenderBoss()};
+    body.querySelector("#cinBossPlayBtn").onclick=()=>cinBossStartPlay(v);
+    body.querySelector("#cinBossFavBtn").onclick=()=>{
+      if(cinBossFavs.has(v.id))cinBossFavs.delete(v.id);else cinBossFavs.add(v.id);
+      cinSaveSet(CINEMA_BOSS_FAV_KEY,cinBossFavs,500);
+      const b=body.querySelector("#cinBossFavBtn");
+      const nowFav=cinBossFavs.has(v.id);
+      if(b){b.textContent=nowFav?"♥ 已收藏":"♡ 收藏";b.classList.toggle("on",nowFav)}
+    };
+    const cb=body.querySelector("#cinBossCreatorBtn");
+    if(cb)cb.onclick=()=>{cinUnloadBossFrame();cinBossClip=null;cinBossCreator=v.creator;cinBossTab="all";cinBossLimit=24;cinRenderBoss()};
+    return;
+  }
+
+  const list=cinBossFiltered();
+  const shown=list.slice(0,cinBossLimit);
+  body.innerHTML=`
+    <form id="cinBossSearchForm" class="cin-boss-search">
+      <input id="cinBossQ" type="search" value="${esc(cinBossQuery)}" placeholder="搜尋片名、創作者或標籤…">
+      <button type="submit">搵片</button>
+    </form>
+    <div class="cin-boss-tabs">
+      <button type="button" data-bt="long" class="${cinBossTab==="long"?"on":""}">推薦長片</button>
+      <button type="button" data-bt="all" class="${cinBossTab==="all"?"on":""}">全部可播（${cinCatalog.length}）</button>
+      <button type="button" data-bt="fav" class="${cinBossTab==="fav"?"on":""}">收藏（${cinBossFavs.size}）</button>
+      <button type="button" id="cinBossShuffle">隨機洗牌</button>
+    </div>
+    ${cinBossCreator?`<div class="cin-boss-pick"><span>創作者：${esc(cinBossCreator)}（${list.length} 套）</span><button type="button" id="cinBossClearC">清除</button></div>`:""}
+    ${shown.length?`<div class="cin-boss-grid">${shown.map(v=>`
+      <button type="button" class="cin-boss-card" data-vid="${esc(v.id)}">
+        <div class="cin-boss-thumb">
+          ${v.coverUrl?`<img src="${esc(v.coverUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`:""}
+          <span class="cin-boss-dur">${esc(v.durationLabel)}</span>
+        </div>
+        <div class="cin-boss-info">
+          <div class="cin-boss-ctitle">${esc(v.title)}</div>
+          <div class="cin-boss-cmeta">${esc(v.creator||v.region||"VKVideo")}</div>
+        </div>
+      </button>`).join("")}</div>`
+      :`<p class="cin-boss-note" style="text-align:center;padding:28px 0">搵唔到符合條件嘅影片。</p>`}
+    ${list.length>shown.length?`<button type="button" id="cinBossMore" class="cin-boss-more">載入更多（仲有 ${list.length-shown.length} 套）</button>`:""}`;
+
+  body.querySelector("#cinBossSearchForm").onsubmit=e=>{
+    e.preventDefault();
+    cinBossQuery=body.querySelector("#cinBossQ")?.value||"";
+    cinBossLimit=24;cinRenderBoss();
+  };
+  body.querySelectorAll("[data-bt]").forEach(b=>b.onclick=()=>{
+    cinBossTab=b.dataset.bt;cinBossLimit=24;cinRenderBoss();
+  });
+  body.querySelector("#cinBossShuffle").onclick=()=>{
+    const arr=[...cinCatalog];
+    for(let i=arr.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]]}
+    cinBossShuffled=arr;cinBossLimit=24;cinRenderBoss();
+  };
+  const cc=body.querySelector("#cinBossClearC");
+  if(cc)cc.onclick=()=>{cinBossCreator="";cinBossLimit=24;cinRenderBoss()};
+  body.querySelectorAll(".cin-boss-card").forEach(card=>card.onclick=()=>{
+    const v=cinCatalog.find(x=>x.id===card.dataset.vid);
+    if(v){cinBossClip=v;cinRenderBoss()}
+  });
+  const more=body.querySelector("#cinBossMore");
+  if(more)more.onclick=()=>{cinBossLimit+=24;cinRenderBoss()};
+}
+async function cinEnsureBossCatalog(){
+  if(cinCatalog&&cinCatalog.length){cinRenderBoss();return}
+  cinRenderBoss();
+  try{
+    const res=await fetch(CINEMA_FEED_URL,{cache:"no-store"});
+    if(!res.ok)throw new Error(`HTTP ${res.status}`);
+    const raw=await res.json();
+    const rows=Array.isArray(raw)?raw:(raw?.rows||raw?.items||[]);
+    const list=cinFilterRows(rows);
+    if(!list.length)throw new Error("暫時冇可播片目");
+    cinCatalog=list;
+    if(cinOpen&&!cinClosing&&cinMode==="boss")cinRenderBoss();
+  }catch(err){
+    const body=cinOverlay?.querySelector("#cinBossBody");
+    if(body&&cinMode==="boss"){
+      body.innerHTML=`<div style="text-align:center;padding:34px 12px"><p class="cin-boss-note">片目載入失敗（${esc(err.message||"網絡錯誤")}）</p><button type="button" id="cinBossRetry" class="cin-boss-backbtn" style="margin-top:10px">重試</button></div>`;
+      const rb=body.querySelector("#cinBossRetry");
+      if(rb)rb.onclick=()=>cinEnsureBossCatalog();
+    }
+  }
+}
+function cinSwitchMode(mode){
+  if(!cinOpen||cinClosing||cinMode===mode)return;
+  cinMode=mode;
+  const bossView=cinOverlay?.querySelector("#cinBossView");
+  if(mode==="boss"){
+    cinStopVideoImmediately();
+    if(bossView)bossView.classList.remove("hidden");
+    cinEnsureBossCatalog();
+  }else{
+    cinUnloadBossFrame();
+    if(bossView)bossView.classList.add("hidden");
+    cinOverlay?.querySelector(".cin-screen-wrap")?.classList.remove("blackout");
+    cinSyncScreenScale();
+    cinLoadCatalogAndPlay(false);
+  }
+}
+function cinPlayNext(manualReset){
+  if(!cinOpen||cinClosing||cinMode!=="staff")return;
+  cinClearTimers();
+  if(manualReset){cinSkipped=0;cinConsecFails=0;cinBatchFails=0}
+  const clip=cinPickNext(cinCatalog);
+  if(!clip){
+    cinClip=null;cinSeg=null;cinStarted=false;
+    cin3d?.setPlaying?.(false);
+    cinUpdateMeta();
+    cinSetScreenMsg("暫時冇剩餘可播放片段。","重新載入片目",()=>cinLoadCatalogAndPlay(true));
+    return;
+  }
+  cinSeenSession.add(clip.id);
+  cinClip=clip;
+  cinSeg=cinCalcSegment(clip.durationSec);
+  cinStarted=false;cinInited=false;cinAdExtended=false;cinElapsedSec=0;cinVkOrigin="*";
+  cin3d?.setPlaying?.(false);
+  cinSetScreenMsg("");
+  cinSetStatusNote(cinSkipped>0?`揀緊播得到嘅片…已自動跳過 ${cinSkipped} 套`:"載入緊影片…");
+
+  const host=cinOverlay?.querySelector("#cinFrameHost");
+  if(!host)return;
+  cinSyncScreenScale();
+  host.innerHTML="";
+  const f=document.createElement("iframe");
+  f.className="cin-frame";
+  f.style.opacity="0";
+  f.style.transition="opacity .25s ease";
+  f.setAttribute("allow","autoplay; encrypted-media; picture-in-picture");
+  f.title="私人影院銀幕";
+  cinIframe=f;
+  let retries=0;
+  f.onload=()=>{
+    if(f!==cinIframe||!cinOpen||cinClosing||cinMode!=="staff")return;
+    f.style.opacity="1";
+    cinSetScreenMsg("");
+    cin3d?.setPlaying?.(true);
+    cinPostVk({method:"init"});
+    clearInterval(cinHandshakeTimer);
+    cinHandshakeTimer=setInterval(()=>{
+      if(f!==cinIframe||!cinOpen||cinClosing||cinMode!=="staff"||cinInited||retries>=3){
+        clearInterval(cinHandshakeTimer);cinHandshakeTimer=0;return;
+      }
+      retries++;
+      cinPostVk({method:"init"});
+    },1200);
+  };
+  f.src=`https://vk.com/video_ext.php?oid=${encodeURIComponent(clip.oid)}&id=${encodeURIComponent(clip.vid)}&hd=2&autoplay=1&mute=${cinMuted?1:0}&js_api=1&t=${cinSeg.start}`;
+  host.appendChild(f);
+
+  const waitMs=cinConsecFails===0?7500:(cinConsecFails===1?6200:4800);
+  cinWaitTimer=setTimeout(()=>{
+    if(f===cinIframe&&!cinStarted&&cinOpen&&!cinClosing&&cinMode==="staff")cinHandleFailure("start_timeout");
+  },waitMs);
+}
+async function cinLoadCatalogAndPlay(forceReload){
+  if(!cinOpen||cinClosing||cinMode!=="staff")return;
+  if(cinCatalog&&cinCatalog.length&&!forceReload){cinPlayNext(true);return}
+  cinSetScreenMsg("讀取緊片目…");
+  try{
+    const res=await fetch(CINEMA_FEED_URL,{cache:"no-store"});
+    if(!res.ok)throw new Error(`HTTP ${res.status}`);
+    const raw=await res.json();
+    const rows=Array.isArray(raw)?raw:(raw?.rows||raw?.items||[]);
+    const list=cinFilterRows(rows);
+    if(!list.length)throw new Error("片目入面暫時冇符合條件嘅可嵌入片段");
+    cinCatalog=list;
+    if(cinOpen&&!cinClosing&&cinMode==="staff")cinPlayNext(true);
+  }catch(err){
+    if(!cinOpen||cinClosing||cinMode!=="staff")return;
+    cinSetScreenMsg(`片目載入失敗（${err.message||"網絡錯誤"}）`,"重試",()=>cinLoadCatalogAndPlay(true));
+  }
+}
+function cinStopVideoImmediately(){
+  cinClearTimers();
+  cinStarted=false;cinInited=false;
+  if(cinIframe){
+    try{cinPostVk({method:"pause"});cinIframe.src="about:blank"}catch{}
+    cinIframe.remove();cinIframe=null;
+  }
+  const host=cinOverlay?.querySelector("#cinFrameHost");
+  if(host)host.innerHTML="";
+  cinOverlay?.querySelector(".cin-screen-wrap")?.classList.add("blackout");
+  cinSetScreenMsg("");
+  cinSetStatusNote("");
+  cin3d?.setPlaying?.(false);
+}
+function closePrivateCinema(immediate){
+  if(!cinOpen)return;
+  cinClosing=true;
+  cinUnloadBossFrame();
+  cinOverlay?.querySelector("#cinBossView")?.classList.add("hidden");
+  cinStopVideoImmediately();
+  if(cinScaleObs){try{cinScaleObs.disconnect()}catch{}cinScaleObs=null}
+  window.removeEventListener("resize",cinSyncScreenScale);
+  window.removeEventListener("message",cinOnVkMessage);
+  const cleanup=()=>{
+    if(cinOverlay){cinOverlay.remove();cinOverlay=null}
+    cin3d=null;cinOpen=false;cinClosing=false;cinMode="staff";cinBossClip=null;cinSelectedColleague=null;cinClip=null;cinSeg=null;
+  };
+  if(immediate||!window.OneCorp3D){
+    if(window.OneCorp3D)OneCorp3D.closeCinema(true);
+    cleanup();
+  }else{
+    cinSetScreenMsg("散場，員工行緊返辦公室…");
+    OneCorp3D.closeCinema(false,cleanup);
+  }
+}
+function openPrivateCinema(opts){
+  if(cinOpen||cinClosing)return;
+  if(typeof window.__onecorpCanOpenCinema!=="function"||!window.__onecorpCanOpenCinema())return;
+  if(!window.OneCorp3D||typeof OneCorp3D.openCinema!=="function")return;
+  cinOpen=true;cinClosing=false;cinMuted=true;cinMode="staff";cinBossClip=null;
+  cinSkipped=0;cinConsecFails=0;cinBatchFails=0;cinSelectedColleague=null;
+
+  const ov=document.createElement("div");
+  ov.id="cinemaOverlay";ov.className="cin-overlay";
+  ov.innerHTML=`
+    <div id="cinStage" class="cin-stage" aria-label="私人影院 3D 影廳"></div>
+    <div class="cin-top">
+      <div class="cin-bar-head">
+        <span class="cin-title-pill"><i id="cinLiveDot" class="cin-dot off"></i>私人影院</span>
+        <div class="cin-seg" role="tablist" aria-label="影廳切換">
+          <button type="button" id="cinTabStaff" class="on" role="tab" aria-selected="true">員工影廳</button>
+          <button type="button" id="cinTabBoss" class="boss" role="tab" aria-selected="false">老闆影院</button>
+        </div>
+      </div>
+      <div class="cin-screen-wrap">
+        <div id="cinFrameHost" class="cin-scale-host"></div>
+        <div id="cinScreenMsg" class="cin-screen-msg">讀取緊片目…</div>
+      </div>
+      <div class="cin-meta">
+        <span id="cinMetaTitle" class="cin-meta-title">私人影院準備緊…</span>
+        <span id="cinMetaSub" class="cin-meta-sub">員工入場坐低緊，同步試播中</span>
+        <span id="cinMetaNote" class="cin-meta-note hidden"></span>
+      </div>
+    </div>
+    <div class="cin-spacer"></div>
+    <div class="cin-bottom">
+      <div id="cinWhoCard" class="cin-who hidden">
+        <div class="cin-who-main">
+          <div id="cinWhoName" class="cin-who-name"></div>
+          <div id="cinWhoClip" class="cin-who-clip"></div>
+          <div id="cinWhoTime" class="cin-who-time"></div>
+        </div>
+        <button type="button" id="cinWhoClose" class="cin-who-close" aria-label="關閉">✕</button>
+      </div>
+      <div class="cin-controls">
+        <button type="button" id="cinNextBtn">下一套</button>
+        <button type="button" id="cinMuteBtn" class="cin-sound">開聲</button>
+        <button type="button" id="cinExitBtn" class="cin-exit">散場</button>
+      </div>
+    </div>
+    <div id="cinBossView" class="cin-boss hidden">
+      <div class="cin-boss-bar">
+        <div class="cin-seg" role="tablist" aria-label="影廳切換">
+          <button type="button" id="cinBossBack" role="tab" aria-selected="false">員工影廳</button>
+          <button type="button" class="boss on" role="tab" aria-selected="true">老闆影院</button>
+        </div>
+        <div class="cin-boss-actions">
+          <a class="cin-boss-link" href="${CINEMA_BOSS_URL}" target="_blank" rel="noopener noreferrer">獨立分頁 ↗</a>
+          <button type="button" id="cinBossExit" class="cin-boss-exit">散場</button>
+        </div>
+      </div>
+      <div id="cinBossBody" class="cin-boss-body"></div>
+    </div>`;
+  document.body.appendChild(ov);
+  cinOverlay=ov;
+  cinUpdateMuteBtn();
+  cinSyncScreenScale();
+  const wrap=ov.querySelector(".cin-screen-wrap");
+  if(wrap&&typeof ResizeObserver==="function"){
+    cinScaleObs=new ResizeObserver(cinSyncScreenScale);
+    cinScaleObs.observe(wrap);
+  }
+  window.addEventListener("resize",cinSyncScreenScale);
+
+  ov.querySelector("#cinTabStaff").onclick=()=>cinSwitchMode("staff");
+  ov.querySelector("#cinTabBoss").onclick=()=>cinSwitchMode("boss");
+  ov.querySelector("#cinBossBack").onclick=()=>cinSwitchMode("staff");
+  ov.querySelector("#cinBossExit").onclick=()=>closePrivateCinema(false);
+  ov.querySelector("#cinNextBtn").onclick=()=>cinPlayNext(true);
+  ov.querySelector("#cinMuteBtn").onclick=()=>{
+    cinMuted=!cinMuted;
+    cinUpdateMuteBtn();
+    if(cinInited){
+      cinPostVk({method:cinMuted?"mute":"unmute"});
+      if(!cinMuted)cinPostVk({method:"set_volume",volume:1});
+      cinPostVk({method:"play"});
+    }
+  };
+  ov.querySelector("#cinExitBtn").onclick=()=>closePrivateCinema(false);
+  ov.querySelector("#cinWhoClose").onclick=()=>{cinSelectedColleague=null;cinUpdateWhoCard()};
+
+  window.addEventListener("message",cinOnVkMessage);
+  cin3d=OneCorp3D.openCinema(ov.querySelector("#cinStage"),COLLEAGUES,{
+    instantSeat:Boolean(opts&&opts.instantSeat),
+    onSelectColleague:(id,react)=>{
+      cinSelectedColleague=id;cinSelectedReaction=react||"";
+      cinUpdateWhoCard();
+    }
+  });
+  /* Start catalog load & video probing immediately while colleagues walk to their seats */
+  cinLoadCatalogAndPlay(false);
+}
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden&&cinOpen&&!cinClosing)closePrivateCinema(true);
+});
+window.addEventListener("pagehide",()=>{
+  if(cinOpen)closePrivateCinema(true);
+});
+
+window.OneCorp={parsePayment,assign,COLLEAGUES,RESTAURANTS,reportPages,cinCalcSegment,cinFilterRows};
