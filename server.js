@@ -1,6 +1,8 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
+const webpush = require('web-push');
 const { initializeApp, getApps, getApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { GoogleGenAI } = require('@google/genai');
@@ -9,6 +11,7 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 const ROOT = __dirname;
+const RUNTIME_DIR = path.join(ROOT, '.onecorp-runtime');
 
 const BLOCKED_PREFIXES = [
   '/server.js',
@@ -27,7 +30,44 @@ const BLOCKED_PREFIXES = [
   '/functions',
   '/tests',
   '/.git',
+  '/.onecorp-runtime',
+  '/.gmp_cache',
 ];
+
+function ensureRuntimeDir() {
+  if (!fs.existsSync(RUNTIME_DIR)) {
+    fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+  }
+}
+
+function runtimeFilePath(name) {
+  if (!/^[a-z0-9_-]+\.json$/.test(name)) {
+    throw new Error('Invalid runtime store filename');
+  }
+  const resolved = path.resolve(RUNTIME_DIR, name);
+  if (!resolved.startsWith(RUNTIME_DIR + path.sep)) {
+    throw new Error('Path traversal blocked');
+  }
+  return resolved;
+}
+
+function readRuntimeJson(name, fallback) {
+  try {
+    const file = runtimeFilePath(name);
+    if (!fs.existsSync(file)) return fallback;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeRuntimeJson(name, data) {
+  ensureRuntimeDir();
+  const file = runtimeFilePath(name);
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
 
 function loadFirebaseProjectId() {
   try {
@@ -57,6 +97,135 @@ function getGeminiClient() {
   });
 }
 
+function getMapsApiKey() {
+  const raw = process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
+  return String(raw).trim();
+}
+
+/* ---- Personal Shortcut / Cron Token Management ---- */
+function getOrCreateTokens() {
+  const envShortcut = String(process.env.SHORTCUT_TOKEN || '').trim();
+  const envCron = String(process.env.CRON_SECRET || '').trim();
+  let stored = readRuntimeJson('tokens.json', null);
+  if (!stored || typeof stored !== 'object' || !stored.shortcutToken || !stored.cronToken) {
+    stored = {
+      shortcutToken: crypto.randomBytes(24).toString('hex'),
+      cronToken: crypto.randomBytes(24).toString('hex'),
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      writeRuntimeJson('tokens.json', stored);
+    } catch {
+      // Non-fatal if filesystem is read-only
+    }
+  }
+  return {
+    shortcutToken: envShortcut || stored.shortcutToken,
+    cronToken: envCron || stored.cronToken,
+    envLockedShortcut: Boolean(envShortcut),
+    envLockedCron: Boolean(envCron),
+  };
+}
+
+function safeTokenEqual(provided, expected) {
+  const a = String(provided || '').trim();
+  const b = String(expected || '').trim();
+  if (!a || !b || a.length < 16 || a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function extractRequestToken(req) {
+  const hdr = req.headers['x-onecorp-token'] || req.headers['x-cron-secret'] || '';
+  if (typeof hdr === 'string' && hdr.trim()) return hdr.trim();
+  const authHdr = String(req.headers.authorization || '');
+  if (authHdr.startsWith('Token ')) return authHdr.slice(6).trim();
+  if (typeof req.query.token === 'string' && req.query.token.trim()) return req.query.token.trim();
+  return '';
+}
+
+function requireShortcutToken(req, res, next) {
+  const provided = extractRequestToken(req);
+  const { shortcutToken } = getOrCreateTokens();
+  if (!safeTokenEqual(provided, shortcutToken)) {
+    return res.status(401).json({ error: '捷徑 Token 無效或未提供（請喺 OneCorp → Marcus 記帳 複製最新 Token）。' });
+  }
+  return next();
+}
+
+function requireCronToken(req, res, next) {
+  const provided = extractRequestToken(req);
+  const { cronToken, shortcutToken } = getOrCreateTokens();
+  if (!safeTokenEqual(provided, cronToken) && !safeTokenEqual(provided, shortcutToken)) {
+    return res.status(401).json({ error: 'Cron Token 無效或未提供。' });
+  }
+  return next();
+}
+
+/* ---- Web Push VAPID Management ---- */
+function getVapidKeys() {
+  const envPub = String(process.env.VAPID_PUBLIC_KEY || '').trim();
+  const envPriv = String(process.env.VAPID_PRIVATE_KEY || '').trim();
+  if (envPub && envPriv) {
+    return { publicKey: envPub, privateKey: envPriv, envLocked: true };
+  }
+  let stored = readRuntimeJson('vapid.json', null);
+  if (!stored || !stored.publicKey || !stored.privateKey) {
+    const generated = webpush.generateVAPIDKeys();
+    stored = {
+      publicKey: generated.publicKey,
+      privateKey: generated.privateKey,
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      writeRuntimeJson('vapid.json', stored);
+    } catch {
+      // Continue in memory if read-only
+    }
+  }
+  return { publicKey: stored.publicKey, privateKey: stored.privateKey, envLocked: false };
+}
+
+function configureWebPush() {
+  const { publicKey, privateKey } = getVapidKeys();
+  webpush.setVapidDetails('mailto:onecorp@local.invalid', publicKey, privateKey);
+  return publicKey;
+}
+
+async function dispatchWebPush(payloadObj) {
+  configureWebPush();
+  const data = readRuntimeJson('push.json', { subscriptions: [] });
+  const subs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+  if (!subs.length) return { sent: 0, total: 0 };
+
+  const body = JSON.stringify(payloadObj);
+  const kept = [];
+  let sent = 0;
+
+  for (const sub of subs) {
+    if (!sub || typeof sub.endpoint !== 'string' || !sub.endpoint.startsWith('https://')) continue;
+    try {
+      await webpush.sendNotification(sub, body, { TTL: 3600 });
+      sent++;
+      kept.push(sub);
+    } catch (err) {
+      const code = Number(err?.statusCode || 0);
+      if (code !== 404 && code !== 410) {
+        kept.push(sub);
+      }
+    }
+  }
+
+  if (kept.length !== subs.length) {
+    writeRuntimeJson('push.json', { subscriptions: kept });
+  }
+  return { sent, total: kept.length };
+}
+
+/* ---- Firebase Auth Middleware ---- */
 const ALLOWED_OWNER_EMAILS = new Set([
   'alexlamchei@gmail.com',
   'alex35.lch@gmail.com',
@@ -110,6 +279,110 @@ function sanitizeMemory(raw) {
   };
 }
 
+function safeHttpUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+function isoDateOffset(daysOffset) {
+  const d = new Date(Date.now() + daysOffset * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
+/* ---- HK Payment Parser (Server-side for Shortcuts Background Intake) ---- */
+function parseHkPaymentText(rawText, explicitSource) {
+  const t = String(rawText || '').trim();
+  if (!t) return null;
+  const srcHint = String(explicitSource || '').trim().slice(0, 40);
+
+  if (/退款|退回|refund/i.test(t)) {
+    const m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+    if (m) {
+      return {
+        amount: Number(m[1].replace(/,/g, '')),
+        merchant: '退款（唔當開支）',
+        source: srcHint || '退款通知',
+        raw: t.slice(0, 600),
+        refund: true,
+      };
+    }
+  }
+
+  if (/八達通|Octopus/i.test(t) && /沒有收費|no\s*charge/i.test(t)) {
+    return { amount: 0, merchant: '八達通（沒有收費）', source: '八達通', raw: t.slice(0, 600), ignore: true };
+  }
+
+  // Octopus top-up or deduction
+  let m = t.match(/增值[：:\s]*\+?(?:HKD|HK\$|\$)?\s*([\d,]+\.?\d*)/i);
+  if (m && /八達通|Octopus/i.test(t)) {
+    return {
+      amount: Number(m[1].replace(/,/g, '')),
+      merchant: '八達通增值',
+      source: srcHint || '八達通',
+      raw: t.slice(0, 600),
+    };
+  }
+  if (/八達通|Octopus/i.test(t)) {
+    m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+    if (m) {
+      const merch =
+        (t.match(/(?:於|在|商戶[：:\s]*|at\s+)([^\n,，。()]{2,40})/i) || [])[1] ||
+        '八達通消費';
+      return {
+        amount: Number(m[1].replace(/,/g, '')),
+        merchant: merch.trim().slice(0, 60),
+        source: srcHint || '八達通',
+        raw: t.slice(0, 600),
+      };
+    }
+  }
+
+  // AlipayHK
+  m = t.match(/\[AlipayHK\][\s\S]*?(?:支付|付款|扣款)\s*(?:HKD|HK\$)\s*([\d,]+\.?\d*)/i)
+    || t.match(/AlipayHK[\s\S]*?(?:HKD|HK\$)\s*([\d,]+\.?\d*)/i);
+  if (m) {
+    const merch = (t.match(/通過\s*(.+?)\s*授權/) || t.match(/向\s*(.+?)\s*支付/) || [])[1] || 'AlipayHK';
+    return {
+      amount: Number(m[1].replace(/,/g, '')),
+      merchant: merch.trim().slice(0, 60),
+      source: srcHint || 'AlipayHK 短訊',
+      raw: t.slice(0, 600),
+    };
+  }
+
+  // PayMe
+  m = t.match(/你已付款給\s*(.+?)(?:\s|。|\n)[\s\S]*?(?:港幣|HKD|HK\$)\s*([\d,]+\.?\d*)/i);
+  if (m) {
+    return {
+      amount: Number(m[2].replace(/,/g, '')),
+      merchant: m[1].trim().slice(0, 60),
+      source: srcHint || 'PayMe 郵件',
+      raw: t.slice(0, 600),
+    };
+  }
+
+  // HK Banks (HSBC / Hang Seng / BOC / SCB / Mox / ZA / Citi / DBS / BEA / AE)
+  const bankMatch = t.match(/(HSBC|滙豐|恒生|Hang Seng|中銀|BOCHK|渣打|SCB|Standard Chartered|Mox|ZA Bank|Citibank|花旗|DBS|星展|東亞|BEA|AE|Amex|FPS|轉數快)/i);
+  m = t.match(/(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i) || t.match(/\$\s*([\d,]+\.\d{2})/);
+  if (m) {
+    const merch =
+      (t.match(/(?:at|於|在|商戶[：:\s]*|to\s+)([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i) || [])[1] ||
+      (bankMatch ? `${bankMatch[1]} 簽帳` : '未識別商戶');
+    return {
+      amount: Number(m[1].replace(/,/g, '')),
+      merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
+      source: srcHint || (bankMatch ? `${bankMatch[1]} 通知` : '捷徑背景通知'),
+      raw: t.slice(0, 600),
+    };
+  }
+  return null;
+}
+
+/* ---- Block Sensitive Files ---- */
 app.use((req, res, next) => {
   const reqPath = req.path.toLowerCase();
   if (
@@ -122,8 +395,11 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use('/api', express.json({ limit: '64kb' }));
+// Larger JSON body limit ONLY for shortcut intake (optional receipt image OCR)
+app.use('/api/shortcut/intake', express.json({ limit: '4mb' }));
+app.use('/api', express.json({ limit: '128kb' }));
 
+/* ---- 1. Gemini General Colleague API ---- */
 app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
@@ -180,7 +456,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   } catch (err) {
     const status = Number(err?.status || err?.statusCode) || 502;
     const msg = String(err?.message || '');
-    if (status === 403 || status === 400 && msg.includes('API_KEY')) {
+    if (status === 403 || (status === 400 && msg.includes('API_KEY'))) {
       return res.status(502).json({
         error: 'Gemini API key 無效或權限不足，請喺 Google AI Studio 的 Settings > Secrets 檢查。',
       });
@@ -195,6 +471,1209 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   }
 });
 
+/* ---- 2. Lucas Script & Storyboard Studio (No Video Gen — Copy to Google Flow) ---- */
+app.post('/api/lucas/storyboard', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const idea = typeof body.idea === 'string' ? body.idea.trim().slice(0, 600) : '';
+  const style = typeof body.style === 'string' ? body.style.trim().slice(0, 80) : '電影感港產寫實';
+  const shotCount = Math.min(8, Math.max(3, Number(body.shots) || 4));
+
+  if (!idea) {
+    return res.status(400).json({ error: '請先輸入短劇意念或故事大綱。' });
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: '後端未設定 GEMINI_API_KEY，未能叫 Lucas 寫劇本。',
+    });
+  }
+
+  const schema = {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      logline: { type: 'string' },
+      style: { type: 'string' },
+      totalDuration: { type: 'string' },
+      scenes: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            shot: { type: 'integer' },
+            duration: { type: 'string' },
+            camera: { type: 'string' },
+            visualZh: { type: 'string' },
+            dialogueZh: { type: 'string' },
+            flowPrompt: { type: 'string' },
+          },
+          required: ['shot', 'duration', 'camera', 'visualZh', 'dialogueZh', 'flowPrompt'],
+        },
+      },
+    },
+    required: ['title', 'logline', 'style', 'totalDuration', 'scenes'],
+  };
+
+  const systemInstruction =
+    '你係 OneCorp 編劇導演 Lucas。你唔需要生成影片，專責寫高質短劇劇本同分鏡表，方便老闆 Lam 直接複製 prompt 去 Google Flow 生成影片。' +
+    '所有中文欄位（title, logline, camera, visualZh, dialogueZh）用自然香港繁體中文；' +
+    '每個分鏡的 flowPrompt 必須用精準、具畫面感、可直接貼入 Google Flow（Veo）嘅英文電影鏡頭提示詞，包含鏡頭運動、光影、人物動作、環境氣氛、風格一致性。';
+
+  const prompt =
+    `短劇意念：${idea}\n視覺風格：${style}\n分鏡數目：${shotCount} 個鏡頭（每個 5–8 秒）。` +
+    '請輸出嚴格 JSON，唔好加任何多餘解釋。';
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction: systemInstruction,
+      input: prompt,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema,
+      },
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    });
+
+    const rawText = (interaction?.output_text || '').trim();
+    const parsed = JSON.parse(rawText);
+    if (!parsed || !Array.isArray(parsed.scenes) || !parsed.scenes.length) {
+      return res.status(502).json({ error: 'Lucas 未能生成完整分鏡，請再試一次。' });
+    }
+    return res.json({
+      title: String(parsed.title || idea).slice(0, 120),
+      logline: String(parsed.logline || '').slice(0, 300),
+      style: String(parsed.style || style).slice(0, 80),
+      totalDuration: String(parsed.totalDuration || `${parsed.scenes.length * 6} 秒`).slice(0, 40),
+      scenes: parsed.scenes.slice(0, 8).map((s, idx) => ({
+        shot: Number(s.shot) || idx + 1,
+        duration: String(s.duration || '6s').slice(0, 24),
+        camera: String(s.camera || '中景推鏡').slice(0, 80),
+        visualZh: String(s.visualZh || '').slice(0, 400),
+        dialogueZh: String(s.dialogueZh || '（無對白）').slice(0, 300),
+        flowPrompt: String(s.flowPrompt || '').slice(0, 1000),
+      })),
+    });
+  } catch (err) {
+    const status = Number(err?.status || err?.statusCode) || 502;
+    console.error('Lucas storyboard error:', status, err?.message || err);
+    if (status === 429) {
+      return res.status(429).json({ error: 'Gemini 配額暫時已滿，請稍後再試。' });
+    }
+    return res.status(502).json({ error: 'Lucas 生成劇本分鏡失敗，請稍後再試。' });
+  }
+});
+
+/* ---- 3. Google Maps Platform Proxies (Places API New, Routes API, Maps JS Config) ---- */
+app.get('/api/maps/config', requireFirebaseAuth, (req, res) => {
+  const apiKey = getMapsApiKey();
+  return res.json({
+    configured: Boolean(apiKey),
+    apiKey: apiKey || '',
+  });
+});
+
+app.post('/api/maps/places', requireFirebaseAuth, async (req, res) => {
+  const apiKey = getMapsApiKey();
+  if (!apiKey) {
+    return res.status(503).json({
+      error: '後端未設定 VITE_GOOGLE_MAPS_API_KEY，未能搜尋真實餐廳。',
+    });
+  }
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawQuery = typeof body.query === 'string' ? body.query.trim().slice(0, 160) : '';
+  const district = typeof body.district === 'string' ? body.district.trim().slice(0, 60) : '';
+  const openNow = Boolean(body.openNow);
+  const restaurantOnly = body.restaurantOnly !== false;
+  const priceLevel = typeof body.priceLevel === 'string' ? body.priceLevel.trim() : '';
+
+  if (!rawQuery && !district) {
+    return res.status(400).json({ error: '請輸入菜式、餐廳名或香港地區。' });
+  }
+
+  const combined = [rawQuery || '餐廳', district, /香港|Hong Kong/i.test(rawQuery + district) ? '' : '香港']
+    .filter(Boolean)
+    .join(' ');
+
+  const payload = {
+    textQuery: combined,
+    languageCode: 'zh-HK',
+    regionCode: 'HK',
+    pageSize: 8,
+    locationBias: {
+      circle: {
+        center: { latitude: 22.3193, longitude: 114.1694 },
+        radius: 25000.0,
+      },
+    },
+  };
+  if (restaurantOnly) {
+    payload.includedType = 'restaurant';
+  }
+  if (openNow) {
+    payload.openNow = true;
+  }
+  const validPrices = new Set([
+    'PRICE_LEVEL_INEXPENSIVE',
+    'PRICE_LEVEL_MODERATE',
+    'PRICE_LEVEL_EXPENSIVE',
+    'PRICE_LEVEL_VERY_EXPENSIVE',
+  ]);
+  if (validPrices.has(priceLevel)) {
+    payload.priceLevels = [priceLevel];
+  }
+
+  const fieldMask = [
+    'places.id',
+    'places.displayName',
+    'places.formattedAddress',
+    'places.rating',
+    'places.userRatingCount',
+    'places.priceLevel',
+    'places.currentOpeningHours.openNow',
+    'places.location',
+    'places.googleMapsUri',
+  ].join(',');
+
+  try {
+    const upstream = await fetch('https://places.googleapis.com/v1/places:searchText', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask': fieldMask,
+        'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await upstream.json().catch(() => ({}));
+    const errStatus = String(data?.error?.status || '');
+    const errMsg = String(data?.error?.message || '');
+
+    if (
+      upstream.status === 429 ||
+      errStatus === 'RESOURCE_EXHAUSTED' ||
+      errStatus === 'OVER_QUERY_LIMIT' ||
+      /quota|RESOURCE_EXHAUSTED|OVER_QUERY_LIMIT/i.test(errMsg)
+    ) {
+      return res.status(429).json({
+        error: 'Google Maps Places API 配額已達上限，請稍後再試或改用自己的 API Key。',
+        quotaExceeded: true,
+      });
+    }
+    if (!upstream.ok) {
+      return res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({
+        error: `Google Places 查詢失敗（${upstream.status}）：${errMsg || '請稍後再試'}`,
+      });
+    }
+
+    const places = (Array.isArray(data.places) ? data.places : []).map((p) => ({
+      id: String(p.id || ''),
+      name: String(p.displayName?.text || '未命名地點'),
+      address: String(p.formattedAddress || ''),
+      rating: typeof p.rating === 'number' ? p.rating : null,
+      ratingCount: typeof p.userRatingCount === 'number' ? p.userRatingCount : 0,
+      priceLevel: String(p.priceLevel || ''),
+      openNow: typeof p.currentOpeningHours?.openNow === 'boolean' ? p.currentOpeningHours.openNow : null,
+      location:
+        typeof p.location?.latitude === 'number' && typeof p.location?.longitude === 'number'
+          ? { lat: p.location.latitude, lng: p.location.longitude }
+          : null,
+      mapsUri: safeHttpUrl(p.googleMapsUri),
+    }));
+
+    return res.json({
+      query: combined,
+      places,
+      fetchedAt: new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' }),
+    });
+  } catch (err) {
+    console.error('Places proxy error:', err?.message || err);
+    return res.status(502).json({ error: '連線 Google Places 失敗，請稍後再試。' });
+  }
+});
+
+app.post('/api/maps/routes', requireFirebaseAuth, async (req, res) => {
+  const apiKey = getMapsApiKey();
+  if (!apiKey) {
+    return res.status(503).json({
+      error: '後端未設定 VITE_GOOGLE_MAPS_API_KEY，未能計算實時路線。',
+    });
+  }
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const originText = typeof body.origin === 'string' ? body.origin.trim().slice(0, 160) : '';
+  const destText = typeof body.destination === 'string' ? body.destination.trim().slice(0, 160) : '';
+  const modeRaw = String(body.mode || 'TRANSIT').toUpperCase();
+  const travelMode = ['TRANSIT', 'DRIVE', 'WALK'].includes(modeRaw) ? modeRaw : 'TRANSIT';
+
+  const makeWaypoint = (text, coords) => {
+    if (
+      coords &&
+      typeof coords.lat === 'number' &&
+      typeof coords.lng === 'number' &&
+      Number.isFinite(coords.lat) &&
+      Number.isFinite(coords.lng)
+    ) {
+      return {
+        location: {
+          latLng: { latitude: coords.lat, longitude: coords.lng },
+        },
+      };
+    }
+    if (!text) return null;
+    const addr = /香港|Hong Kong/i.test(text) ? text : `${text}, Hong Kong`;
+    return { address: addr };
+  };
+
+  const origin = makeWaypoint(originText, body.originLatLng);
+  const destination = makeWaypoint(destText, body.destLatLng);
+
+  if (!origin || !destination) {
+    return res.status(400).json({ error: '請填寫出發地同目的地。' });
+  }
+
+  const payload = {
+    origin,
+    destination,
+    travelMode,
+    languageCode: 'zh-HK',
+    regionCode: 'HK',
+    units: 'METRIC',
+  };
+
+  if (travelMode === 'DRIVE') {
+    payload.routingPreference = 'TRAFFIC_AWARE';
+  } else if (travelMode === 'TRANSIT') {
+    payload.transitPreferences = { routingPreference: 'LESS_WALKING' };
+  }
+  // WALK must omit routingPreference per Routes API v2 rules
+
+  const fieldMask = [
+    'routes.duration',
+    'routes.distanceMeters',
+    'routes.polyline.encodedPolyline',
+    'routes.legs.startLocation',
+    'routes.legs.endLocation',
+    'routes.legs.localizedValues',
+    'routes.legs.steps.distanceMeters',
+    'routes.legs.steps.staticDuration',
+    'routes.legs.steps.travelMode',
+    'routes.legs.steps.navigationInstruction',
+    'routes.legs.steps.localizedValues',
+    'routes.legs.steps.transitDetails',
+  ].join(',');
+
+  try {
+    const upstream = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask': fieldMask,
+        'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await upstream.json().catch(() => ({}));
+    const errStatus = String(data?.error?.status || '');
+    const errMsg = String(data?.error?.message || '');
+
+    if (
+      upstream.status === 429 ||
+      errStatus === 'RESOURCE_EXHAUSTED' ||
+      errStatus === 'OVER_QUERY_LIMIT' ||
+      /quota|RESOURCE_EXHAUSTED|OVER_QUERY_LIMIT/i.test(errMsg)
+    ) {
+      return res.status(429).json({
+        error: 'Google Maps Routes API 配額已達上限，請稍後再試或改用自己的 API Key。',
+        quotaExceeded: true,
+      });
+    }
+    if (!upstream.ok) {
+      return res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({
+        error: `Google Routes 查詢失敗（${upstream.status}）：${errMsg || '請檢查地點名稱'}`,
+      });
+    }
+
+    const route = Array.isArray(data.routes) ? data.routes[0] : null;
+    if (!route) {
+      return res.status(404).json({ error: '暫時搵唔到呢段路線，請試下寫清楚香港地點名（例：尖沙咀海港城）。' });
+    }
+
+    const leg = Array.isArray(route.legs) ? route.legs[0] : null;
+    const rawSteps = Array.isArray(leg?.steps) ? leg.steps : [];
+    const steps = rawSteps.slice(0, 25).map((s) => {
+      const td = s.transitDetails || null;
+      const line = td?.transitLine || null;
+      return {
+        mode: String(s.travelMode || travelMode),
+        instruction: String(s.navigationInstruction?.instructions || '').trim(),
+        distanceText: String(s.localizedValues?.distance?.text || (s.distanceMeters ? `${s.distanceMeters} m` : '')),
+        durationText: String(s.localizedValues?.staticDuration?.text || ''),
+        transit: td
+          ? {
+              lineName: String(line?.nameShort || line?.name || '').trim(),
+              vehicle: String(line?.vehicle?.name?.text || line?.vehicle?.type || '').trim(),
+              color: /^#[0-9a-fA-F]{6}$/.test(String(line?.color || '')) ? line.color : '',
+              departureStop: String(td.stopDetails?.departureStop?.name || '').trim(),
+              arrivalStop: String(td.stopDetails?.arrivalStop?.name || '').trim(),
+              stopCount: Number(td.stopCount) || 0,
+              headsign: String(td.headsign || '').trim(),
+            }
+          : null,
+      };
+    });
+
+    const durSec = parseInt(String(route.duration || '0').replace(/s$/, ''), 10) || 0;
+    const mins = Math.max(1, Math.round(durSec / 60));
+    const km = typeof route.distanceMeters === 'number' ? (route.distanceMeters / 1000).toFixed(1) : null;
+
+    return res.json({
+      travelMode,
+      durationSec: durSec,
+      durationText: leg?.localizedValues?.duration?.text || (mins >= 60 ? `${Math.floor(mins / 60)} 小時 ${mins % 60} 分鐘` : `${mins} 分鐘`),
+      distanceText: leg?.localizedValues?.distance?.text || (km ? `${km} 公里` : ''),
+      encodedPolyline: String(route.polyline?.encodedPolyline || ''),
+      startLocation: leg?.startLocation?.latLng
+        ? { lat: leg.startLocation.latLng.latitude, lng: leg.startLocation.latLng.longitude }
+        : null,
+      endLocation: leg?.endLocation?.latLng
+        ? { lat: leg.endLocation.latLng.latitude, lng: leg.endLocation.latLng.longitude }
+        : null,
+      steps,
+      walkBetaNotice: travelMode === 'WALK',
+      fetchedAt: new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' }),
+    });
+  } catch (err) {
+    console.error('Routes proxy error:', err?.message || err);
+    return res.status(502).json({ error: '連線 Google Routes 失敗，請稍後再試。' });
+  }
+});
+
+/* ---- 4. iOS Shortcuts Background Intake (Marcus Expenses + Apple Health) ---- */
+app.get('/api/shortcut/token', requireFirebaseAuth, (req, res) => {
+  return res.json(getOrCreateTokens());
+});
+
+app.post('/api/shortcut/token/rotate', requireFirebaseAuth, (req, res) => {
+  const current = getOrCreateTokens();
+  const next = {
+    shortcutToken: current.envLockedShortcut ? current.shortcutToken : crypto.randomBytes(24).toString('hex'),
+    cronToken: current.envLockedCron ? current.cronToken : crypto.randomBytes(24).toString('hex'),
+    updatedAt: new Date().toISOString(),
+  };
+  writeRuntimeJson('tokens.json', next);
+  return res.json({
+    ...next,
+    envLockedShortcut: current.envLockedShortcut,
+    envLockedCron: current.envLockedCron,
+  });
+});
+
+app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const text = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
+  const source = typeof body.source === 'string' ? body.source.trim().slice(0, 50) : '';
+  const merchantInput = typeof body.merchant === 'string' ? body.merchant.trim().slice(0, 80) : '';
+  const amountRaw = body.amount !== undefined && body.amount !== null && body.amount !== ''
+    ? Number(String(body.amount).replace(/[^\d.-]/g, ''))
+    : NaN;
+  const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+  const mimeType = typeof body.mimeType === 'string' && /^image\/(png|jpeg|jpg|webp|heic)$/i.test(body.mimeType)
+    ? body.mimeType
+    : 'image/jpeg';
+
+  let parsed = null;
+
+  // Priority 1: Direct structured Apple Pay / Octopus Transaction fields from iOS Shortcuts!
+  if (Number.isFinite(amountRaw) && amountRaw > 0) {
+    parsed = {
+      amount: Math.round(amountRaw * 100) / 100,
+      merchant: merchantInput || 'Apple Pay / 八達通消費',
+      source: source || 'iOS 捷徑（Apple Pay／八達通）',
+      raw: text || `${merchantInput || '消費'} HK$${amountRaw}`,
+      refund: false,
+    };
+  }
+
+  // Priority 2: Text parsing (Bank SMS / Apple Mail / Octopus / AlipayHK / PayMe)
+  if (!parsed && text) {
+    parsed = parseHkPaymentText(text, source);
+  }
+
+  // Priority 3: Optional receipt/notification screenshot OCR via Gemini
+  if (!parsed && imageBase64 && imageBase64.length < 3_500_000) {
+    const ai = getGeminiClient();
+    if (ai) {
+      try {
+        const cleanB64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+        const ocrSchema = {
+          type: 'object',
+          properties: {
+            amount: { type: 'number' },
+            merchant: { type: 'string' },
+            source: { type: 'string' },
+            refund: { type: 'boolean' },
+          },
+          required: ['amount', 'merchant', 'source', 'refund'],
+        };
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          input: [
+            { type: 'text', text: '從呢張香港付款通知或收據截圖提取港幣金額（數字）、商戶名稱、付款來源（如八達通／AlipayHK／PayMe／銀行卡）同是否退款。輸出嚴格 JSON。' },
+            { type: 'image', data: cleanB64, mime_type: mimeType },
+          ],
+          response_format: { type: 'text', mime_type: 'application/json', schema: ocrSchema },
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
+        const j = JSON.parse((interaction?.output_text || '').trim());
+        if (typeof j?.amount === 'number' && Number.isFinite(j.amount) && j.amount > 0) {
+          parsed = {
+            amount: Math.round(j.amount * 100) / 100,
+            merchant: String(j.merchant || '截圖商戶').slice(0, 60),
+            source: source || String(j.source || '截圖 OCR').slice(0, 40),
+            raw: text || 'iOS 捷徑截圖自動識別',
+            refund: Boolean(j.refund),
+          };
+        }
+      } catch (err) {
+        console.error('Shortcut OCR error:', err?.message || err);
+      }
+    }
+  }
+
+  if (!parsed) {
+    return res.status(400).json({ error: '認唔到金額，請檢查捷徑傳入嘅金額或通知文字。' });
+  }
+  if (parsed.ignore) {
+    return res.json({ ok: true, ignored: true, message: '沒有收費，已略過。' });
+  }
+
+  const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+  if (!Array.isArray(pending.drafts)) pending.drafts = [];
+
+  const now = Date.now();
+  const isDup = pending.drafts.some(
+    (x) => x.amount === parsed.amount && x.merchant === parsed.merchant && Math.abs(now - (x.at || 0)) < 10 * 60 * 1000
+  );
+
+  const draft = {
+    id: now + Math.floor(Math.random() * 1000),
+    amount: parsed.amount,
+    merchant: parsed.merchant,
+    source: parsed.source,
+    raw: parsed.raw,
+    refund: Boolean(parsed.refund),
+    at: now,
+    status: parsed.refund ? '退款待確認' : isDup ? '疑似重複' : '待確認',
+  };
+
+  pending.drafts.unshift(draft);
+  pending.drafts = pending.drafts.slice(0, 100);
+  writeRuntimeJson('pending.json', pending);
+
+  // Best-effort notification to iPhone Notification Center
+  dispatchWebPush({
+    title: 'Marcus 新記帳草稿（等你確認）',
+    body: `HK$${draft.amount.toFixed(2)}｜${draft.merchant}（${draft.source}）`,
+    url: '/?view=tools&tool=money',
+  }).catch(() => {});
+
+  return res.json({ ok: true, draft, queuedCount: pending.drafts.length });
+});
+
+app.post('/api/health/sync', requireShortcutToken, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const hkNow = new Date(Date.now() + 8 * 3600 * 1000);
+  const defaultDate = hkNow.toISOString().slice(0, 10);
+  const dateStr = typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim())
+    ? body.date.trim()
+    : defaultDate;
+
+  const numField = (v, max) => {
+    const n = Number(String(v ?? '').replace(/[^\d.]/g, ''));
+    return Number.isFinite(n) && n >= 0 && n <= max ? Math.round(n * 10) / 10 : null;
+  };
+
+  const entry = {
+    date: dateStr,
+    steps: numField(body.steps, 200000),
+    activeKcal: numField(body.activeKcal ?? body.kcal, 20000),
+    weightKg: numField(body.weightKg ?? body.weight, 300),
+    sleepHours: numField(body.sleepHours ?? body.sleep, 24),
+    workoutMinutes: numField(body.workoutMinutes ?? body.workout, 1440),
+    workoutType: typeof body.workoutType === 'string' ? body.workoutType.trim().slice(0, 40) : '',
+    syncedAt: new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' }),
+  };
+
+  const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+  if (!pending.health || typeof pending.health !== 'object') pending.health = {};
+  const prev = pending.health[dateStr] || {};
+  pending.health[dateStr] = {
+    date: dateStr,
+    steps: entry.steps ?? prev.steps ?? null,
+    activeKcal: entry.activeKcal ?? prev.activeKcal ?? null,
+    weightKg: entry.weightKg ?? prev.weightKg ?? null,
+    sleepHours: entry.sleepHours ?? prev.sleepHours ?? null,
+    workoutMinutes: entry.workoutMinutes ?? prev.workoutMinutes ?? null,
+    workoutType: entry.workoutType || prev.workoutType || '',
+    syncedAt: entry.syncedAt,
+  };
+
+  const keys = Object.keys(pending.health).sort().slice(-90);
+  const trimmed = {};
+  for (const k of keys) trimmed[k] = pending.health[k];
+  pending.health = trimmed;
+  writeRuntimeJson('pending.json', pending);
+
+  return res.json({ ok: true, date: dateStr, entry: pending.health[dateStr] });
+});
+
+app.get('/api/shortcut/pending', requireFirebaseAuth, (req, res) => {
+  const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+  return res.json({
+    drafts: Array.isArray(pending.drafts) ? pending.drafts : [],
+    health: pending.health && typeof pending.health === 'object' ? pending.health : {},
+  });
+});
+
+app.post('/api/shortcut/ack', requireFirebaseAuth, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const draftIds = new Set(Array.isArray(body.draftIds) ? body.draftIds.map(String) : []);
+  const healthDates = new Set(Array.isArray(body.healthDates) ? body.healthDates.map(String) : []);
+
+  const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+  if (Array.isArray(pending.drafts) && draftIds.size) {
+    pending.drafts = pending.drafts.filter((d) => !draftIds.has(String(d.id)));
+  }
+  if (pending.health && typeof pending.health === 'object' && healthDates.size) {
+    for (const dt of healthDates) {
+      delete pending.health[dt];
+    }
+  }
+  writeRuntimeJson('pending.json', pending);
+  return res.json({ ok: true });
+});
+
+/* ---- 5. Web Push Notifications + Free Cron Wake Endpoint ---- */
+app.get('/api/push/vapid-public-key', requireFirebaseAuth, (req, res) => {
+  const publicKey = configureWebPush();
+  return res.json({ publicKey });
+});
+
+app.post('/api/push/subscribe', requireFirebaseAuth, (req, res) => {
+  const sub = req.body?.subscription;
+  if (
+    !sub ||
+    typeof sub.endpoint !== 'string' ||
+    !sub.endpoint.startsWith('https://') ||
+    typeof sub.keys?.p256dh !== 'string' ||
+    typeof sub.keys?.auth !== 'string'
+  ) {
+    return res.status(400).json({ error: '推送訂閱資料無效。' });
+  }
+
+  const data = readRuntimeJson('push.json', { subscriptions: [] });
+  const list = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+  const filtered = list.filter((s) => s && s.endpoint !== sub.endpoint);
+  filtered.unshift({
+    endpoint: sub.endpoint.slice(0, 1000),
+    expirationTime: sub.expirationTime ?? null,
+    keys: {
+      p256dh: sub.keys.p256dh.slice(0, 300),
+      auth: sub.keys.auth.slice(0, 200),
+    },
+    addedAt: new Date().toISOString(),
+  });
+  writeRuntimeJson('push.json', { subscriptions: filtered.slice(0, 10) });
+  return res.json({ ok: true, count: Math.min(filtered.length, 10) });
+});
+
+app.delete('/api/push/subscribe', requireFirebaseAuth, (req, res) => {
+  const endpoint = String(req.body?.endpoint || '');
+  const data = readRuntimeJson('push.json', { subscriptions: [] });
+  const list = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+  const next = endpoint ? list.filter((s) => s && s.endpoint !== endpoint) : [];
+  writeRuntimeJson('push.json', { subscriptions: next });
+  return res.json({ ok: true, count: next.length });
+});
+
+app.post('/api/push/test', requireFirebaseAuth, async (req, res) => {
+  const result = await dispatchWebPush({
+    title: 'OneCorp 通知中心測試',
+    body: 'Claire：老闆，手機通知中心已經連好！行事曆同每日工作提醒會直接彈喺度。',
+    url: '/?view=tools&tool=calendar',
+  });
+  if (result.total === 0) {
+    return res.status(400).json({ error: '呢部裝置仲未開啟通知訂閱，請先撳「開啟通知中心提醒」。' });
+  }
+  return res.json({ ok: true, ...result });
+});
+
+/* ---- 5b. Hong Kong Real-Time Bus ETA (KMB/LWB & Citybus Official Open Data, Zero API Key) ---- */
+const KMB_BASE = 'https://data.etabus.gov.hk/v1/transport/kmb';
+const CTB_BASE = 'https://rt.data.gov.hk/v2/transport/citybus';
+let kmbStopMapCache = { map: null, fetchedAt: 0 };
+const ctbStopNameCache = new Map();
+
+function sanitizeBusRoute(raw) {
+  const r = String(raw || '').trim().toUpperCase();
+  return /^[A-Z0-9]{1,8}$/.test(r) ? r : '';
+}
+
+function sanitizeStopId(raw) {
+  const s = String(raw || '').trim();
+  return /^[A-Za-z0-9]{4,32}$/.test(s) ? s : '';
+}
+
+function sanitizeBusDir(raw) {
+  const d = String(raw || '').trim().toLowerCase();
+  if (d === 'inbound' || d === 'i') return 'inbound';
+  if (d === 'outbound' || d === 'o') return 'outbound';
+  return '';
+}
+
+async function fetchJsonSafe(url, timeoutMs = 8000) {
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) return null;
+  return res.json().catch(() => null);
+}
+
+async function getKmbStopMap() {
+  const now = Date.now();
+  if (kmbStopMapCache.map && now - kmbStopMapCache.fetchedAt < 12 * 3600 * 1000) {
+    return kmbStopMapCache.map;
+  }
+  const data = await fetchJsonSafe(`${KMB_BASE}/stop`, 10000);
+  if (Array.isArray(data?.data) && data.data.length > 0) {
+    const map = new Map();
+    for (const s of data.data) {
+      if (s?.stop) {
+        map.set(String(s.stop), {
+          nameTc: String(s.name_tc || s.name_en || s.stop),
+          nameEn: String(s.name_en || ''),
+        });
+      }
+    }
+    kmbStopMapCache = { map, fetchedAt: now };
+    return map;
+  }
+  return kmbStopMapCache.map || new Map();
+}
+
+async function getCtbStopName(stopId) {
+  const cached = ctbStopNameCache.get(stopId);
+  if (cached && Date.now() - cached.at < 24 * 3600 * 1000) return cached.info;
+  const data = await fetchJsonSafe(`${CTB_BASE}/stop/${encodeURIComponent(stopId)}`, 7000);
+  const info = {
+    nameTc: String(data?.data?.name_tc || data?.data?.name_en || stopId),
+    nameEn: String(data?.data?.name_en || ''),
+  };
+  ctbStopNameCache.set(stopId, { info, at: Date.now() });
+  return info;
+}
+
+async function fetchLiveBusEta({ company, route, direction, stopId, serviceType = '1', stopSeq = null }) {
+  const co = String(company || '').toUpperCase();
+  const cleanRoute = sanitizeBusRoute(route);
+  const cleanStop = sanitizeStopId(stopId);
+  const cleanDir = sanitizeBusDir(direction);
+  const cleanSvc = /^[0-9]{1,3}$/.test(String(serviceType || '1')) ? String(serviceType || '1') : '1';
+  if (!cleanRoute || !cleanStop || !cleanDir) {
+    throw new Error('巴士路線、方向或車站資料無效。');
+  }
+
+  const targetDirChar = cleanDir === 'outbound' ? 'O' : 'I';
+  let rawList = [];
+
+  if (co === 'KMB') {
+    const json = await fetchJsonSafe(
+      `${KMB_BASE}/eta/${encodeURIComponent(cleanStop)}/${encodeURIComponent(cleanRoute)}/${encodeURIComponent(cleanSvc)}`,
+      8000
+    );
+    rawList = Array.isArray(json?.data) ? json.data : [];
+  } else if (co === 'CTB') {
+    const json = await fetchJsonSafe(
+      `${CTB_BASE}/eta/CTB/${encodeURIComponent(cleanStop)}/${encodeURIComponent(cleanRoute)}`,
+      8000
+    );
+    rawList = Array.isArray(json?.data) ? json.data : [];
+  } else {
+    throw new Error('暫時只支援九巴／龍運（KMB）同城巴（CTB）。');
+  }
+
+  const nowMs = Date.now();
+  let matched = rawList.filter((item) => {
+    const dir = String(item?.dir || '').toUpperCase();
+    return !dir || dir === targetDirChar;
+  });
+  if (stopSeq !== null && Number.isFinite(Number(stopSeq))) {
+    const seqFiltered = matched.filter((item) => Number(item?.seq) === Number(stopSeq));
+    if (seqFiltered.length > 0) matched = seqFiltered;
+  }
+
+  const arrivals = matched
+    .filter((item) => item && typeof item.eta === 'string' && item.eta.trim())
+    .map((item) => {
+      const etaMs = Date.parse(item.eta);
+      const mins = Number.isFinite(etaMs) ? Math.round((etaMs - nowMs) / 60000) : null;
+      const hkTime = Number.isFinite(etaMs)
+        ? new Date(etaMs).toLocaleTimeString('zh-HK', {
+            timeZone: 'Asia/Hong_Kong',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          })
+        : '';
+      return {
+        etaIso: item.eta,
+        hkTime,
+        mins,
+        remark: String(item.rmk_tc || item.rmk_en || '').trim(),
+        destName: String(item.dest_tc || item.dest_en || '').trim(),
+      };
+    })
+    .filter((a) => a.mins !== null && a.mins >= -1 && a.mins <= 120)
+    .sort((a, b) => a.mins - b.mins)
+    .slice(0, 4);
+
+  const remarks = matched
+    .map((i) => String(i?.rmk_tc || '').trim())
+    .filter(Boolean);
+
+  return {
+    company: co,
+    route: cleanRoute,
+    direction: cleanDir,
+    stopId: cleanStop,
+    arrivals,
+    within30: arrivals.filter((a) => a.mins <= 30),
+    remark: remarks[0] || '',
+    checkedAt: new Date().toLocaleTimeString('zh-HK', {
+      timeZone: 'Asia/Hong_Kong',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }),
+  };
+}
+
+function buildBusPushMessage(alert, etaRes) {
+  const walkMin = Math.max(0, Math.min(45, Number(alert.walkMinutes) || 5));
+  const list30 = Array.isArray(etaRes?.within30) ? etaRes.within30 : [];
+  const coLabel = alert.company === 'CTB' ? '城巴' : '九巴';
+  const headerDest = alert.destName ? `往${alert.destName}` : '';
+
+  if (list30.length === 0) {
+    const nextAny = etaRes?.arrivals?.[0];
+    const extra = nextAny
+      ? `下一班約 ${nextAny.mins} 分鐘後（${nextAny.hkTime}）`
+      : (etaRes?.remark || '未來 30 分鐘暫未有實時班次');
+    return {
+      hasBusWithin30: false,
+      title: `Nathan 巴士提醒：${coLabel} ${alert.route} ${headerDest}`.trim(),
+      body: `${alert.stopName}｜${extra}`,
+      url: '/?view=tools&tool=trip',
+    };
+  }
+
+  const fmtMin = (m) => (m <= 0 ? '即將到站' : `${m} 分鐘`);
+  const minsSummary = list30.map((a) => `${fmtMin(a.mins)}(${a.hkTime})`).join('、');
+
+  const catchable = list30.find((a) => a.mins >= walkMin);
+  let advice = '';
+  if (catchable) {
+    const leaveIn = catchable.mins - walkMin;
+    if (leaveIn <= 2) {
+      advice = `行過去 ${walkMin} 分鐘，建議而家出發剛剛好！`;
+    } else {
+      advice = `行過去 ${walkMin} 分鐘，約 ${leaveIn} 分鐘後出發（趕 ${catchable.hkTime} 班車）`;
+    }
+  } else {
+    advice = `最近班次得返 ${fmtMin(list30[0].mins)}，步行 ${walkMin} 分鐘可能較趕`;
+  }
+
+  return {
+    hasBusWithin30: true,
+    title: `Nathan 巴士：${alert.route} ${headerDest}（${fmtMin(list30[0].mins)}）`.trim(),
+    body: `${alert.stopName}｜30分鐘內：${minsSummary}｜${advice}`,
+    url: '/?view=tools&tool=trip',
+  };
+}
+
+app.get('/api/bus/route-search', requireFirebaseAuth, async (req, res) => {
+  const route = sanitizeBusRoute(req.query.route);
+  const coFilter = String(req.query.company || 'ALL').toUpperCase();
+  if (!route) {
+    return res.status(400).json({ error: '請輸入有效香港巴士路線號碼（例：968、268X、101、A21）。' });
+  }
+
+  const results = [];
+  const tasks = [];
+
+  if (coFilter === 'ALL' || coFilter === 'KMB') {
+    for (const dir of ['outbound', 'inbound']) {
+      tasks.push(
+        fetchJsonSafe(`${KMB_BASE}/route/${encodeURIComponent(route)}/${dir}/1`, 7000).then((j) => {
+          const d = j?.data;
+          if (d && d.route && (d.dest_tc || d.dest_en)) {
+            results.push({
+              company: 'KMB',
+              companyLabel: '九巴／龍運',
+              route: String(d.route),
+              direction: dir,
+              serviceType: String(d.service_type || '1'),
+              origName: String(d.orig_tc || d.orig_en || ''),
+              destName: String(d.dest_tc || d.dest_en || ''),
+            });
+          }
+        }).catch(() => {})
+      );
+    }
+  }
+
+  if (coFilter === 'ALL' || coFilter === 'CTB') {
+    tasks.push(
+      fetchJsonSafe(`${CTB_BASE}/route/CTB/${encodeURIComponent(route)}`, 7000).then(async (j) => {
+        const d = j?.data;
+        if (!d || !d.route) return;
+        const [outStops, inStops] = await Promise.all([
+          fetchJsonSafe(`${CTB_BASE}/route-stop/CTB/${encodeURIComponent(route)}/outbound`, 7000).catch(() => null),
+          fetchJsonSafe(`${CTB_BASE}/route-stop/CTB/${encodeURIComponent(route)}/inbound`, 7000).catch(() => null),
+        ]);
+        if (Array.isArray(outStops?.data) && outStops.data.length > 0) {
+          results.push({
+            company: 'CTB',
+            companyLabel: '城巴',
+            route: String(d.route),
+            direction: 'outbound',
+            serviceType: '1',
+            origName: String(d.orig_tc || d.orig_en || ''),
+            destName: String(d.dest_tc || d.dest_en || ''),
+          });
+        }
+        if (Array.isArray(inStops?.data) && inStops.data.length > 0) {
+          results.push({
+            company: 'CTB',
+            companyLabel: '城巴',
+            route: String(d.route),
+            direction: 'inbound',
+            serviceType: '1',
+            origName: String(d.dest_tc || d.dest_en || ''),
+            destName: String(d.orig_tc || d.orig_en || ''),
+          });
+        }
+      }).catch(() => {})
+    );
+  }
+
+  await Promise.all(tasks);
+  if (results.length === 0) {
+    return res.status(404).json({ error: `搵唔到路線 ${route}（九巴／龍運／城巴），請檢查號碼再試。` });
+  }
+  return res.json({ route, directions: results });
+});
+
+app.get('/api/bus/stops', requireFirebaseAuth, async (req, res) => {
+  const company = String(req.query.company || '').toUpperCase();
+  const route = sanitizeBusRoute(req.query.route);
+  const direction = sanitizeBusDir(req.query.direction);
+  const serviceType = /^[0-9]{1,3}$/.test(String(req.query.serviceType || '1')) ? String(req.query.serviceType || '1') : '1';
+
+  if (!route || !direction || (company !== 'KMB' && company !== 'CTB')) {
+    return res.status(400).json({ error: '查詢車站參數不正確。' });
+  }
+
+  try {
+    if (company === 'KMB') {
+      const [rsJson, stopMap] = await Promise.all([
+        fetchJsonSafe(`${KMB_BASE}/route-stop/${encodeURIComponent(route)}/${direction}/${encodeURIComponent(serviceType)}`, 8000),
+        getKmbStopMap(),
+      ]);
+      const raw = Array.isArray(rsJson?.data) ? rsJson.data : [];
+      const stops = raw.map((item) => {
+        const id = String(item.stop || '');
+        const info = stopMap.get(id);
+        return {
+          seq: Number(item.seq) || 0,
+          stopId: id,
+          nameTc: info?.nameTc || id,
+          nameEn: info?.nameEn || '',
+        };
+      });
+      return res.json({ company, route, direction, stops });
+    }
+
+    const rsJson = await fetchJsonSafe(`${CTB_BASE}/route-stop/CTB/${encodeURIComponent(route)}/${direction}`, 8000);
+    const raw = Array.isArray(rsJson?.data) ? rsJson.data : [];
+    const stops = [];
+    const chunkSize = 8;
+    for (let i = 0; i < raw.length; i += chunkSize) {
+      const chunk = raw.slice(i, i + chunkSize);
+      const resolved = await Promise.all(
+        chunk.map(async (item) => {
+          const id = String(item.stop || '');
+          const info = await getCtbStopName(id).catch(() => ({ nameTc: id, nameEn: '' }));
+          return {
+            seq: Number(item.seq) || 0,
+            stopId: id,
+            nameTc: info.nameTc,
+            nameEn: info.nameEn,
+          };
+        })
+      );
+      stops.push(...resolved);
+    }
+    return res.json({ company, route, direction, stops });
+  } catch (err) {
+    console.error('Bus stops lookup error:', err?.message || err);
+    return res.status(502).json({ error: '讀取巴士站列表失敗，請稍後再試。' });
+  }
+});
+
+app.get('/api/bus/eta', requireFirebaseAuth, async (req, res) => {
+  try {
+    const data = await fetchLiveBusEta({
+      company: req.query.company,
+      route: req.query.route,
+      direction: req.query.direction,
+      stopId: req.query.stopId,
+      serviceType: req.query.serviceType || '1',
+      stopSeq: req.query.stopSeq !== undefined && req.query.stopSeq !== '' ? Number(req.query.stopSeq) : null,
+    });
+    return res.json(data);
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : '查詢實時到站失敗。' });
+  }
+});
+
+app.post('/api/bus/test-push', requireFirebaseAuth, async (req, res) => {
+  const alert = req.body && typeof req.body === 'object' ? req.body : {};
+  try {
+    const etaRes = await fetchLiveBusEta({
+      company: alert.company,
+      route: alert.route,
+      direction: alert.direction,
+      stopId: alert.stopId,
+      serviceType: alert.serviceType || '1',
+      stopSeq: alert.stopSeq ?? null,
+    });
+    const msg = buildBusPushMessage(alert, etaRes);
+    const pushResult = await dispatchWebPush({
+      title: msg.title,
+      body: msg.body,
+      url: msg.url,
+    });
+    if (pushResult.total === 0) {
+      return res.status(400).json({
+        error: '呢部裝置仲未開啟通知訂閱，請先去「行事曆」撳「開啟通知中心提醒」。',
+        preview: msg,
+        eta: etaRes,
+      });
+    }
+    return res.json({ ok: true, preview: msg, eta: etaRes, push: pushResult });
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : '測試巴士推送失敗。' });
+  }
+});
+
+app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawEvents = Array.isArray(body.calendar) ? body.calendar : null;
+  const rawDuties = Array.isArray(body.duties) ? body.duties : null;
+  const rawCommute = Array.isArray(body.commuteAlerts) ? body.commuteAlerts : null;
+
+  const existing = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+
+  const events = rawEvents
+    ? rawEvents
+        .filter((e) => e && typeof e.title === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(String(e.date || '')))
+        .slice(0, 300)
+        .map((e) => ({
+          id: String(e.id || `${e.date}-${e.time || '09:00'}`).slice(0, 64),
+          title: e.title.trim().slice(0, 120),
+          date: String(e.date).slice(0, 10),
+          time: /^\d{2}:\d{2}$/.test(String(e.time || '')) ? String(e.time) : '09:00',
+          location: String(e.location || '').trim().slice(0, 120),
+          remindBefore: Number.isFinite(Number(e.remindBefore)) ? Math.max(-1, Math.min(1440, Number(e.remindBefore))) : 15,
+        }))
+    : (Array.isArray(existing.events) ? existing.events : []);
+
+  const duties = rawDuties
+    ? rawDuties
+        .filter((d) => d && typeof d.id === 'string')
+        .slice(0, 20)
+        .map((d) => ({
+          id: d.id.slice(0, 30),
+          on: Boolean(d.on),
+          schedule: String(d.schedule || '').slice(0, 60),
+        }))
+    : (Array.isArray(existing.duties) ? existing.duties : []);
+
+  const commuteAlerts = rawCommute
+    ? rawCommute
+        .filter((a) => a && sanitizeBusRoute(a.route) && sanitizeStopId(a.stopId) && sanitizeBusDir(a.direction))
+        .slice(0, 20)
+        .map((a) => ({
+          id: String(a.id || `${a.company}-${a.route}-${a.stopId}`).slice(0, 64),
+          enabled: a.enabled !== false,
+          label: String(a.label || '收工巴士').trim().slice(0, 50),
+          company: String(a.company || 'KMB').toUpperCase() === 'CTB' ? 'CTB' : 'KMB',
+          route: sanitizeBusRoute(a.route),
+          direction: sanitizeBusDir(a.direction),
+          serviceType: /^[0-9]{1,3}$/.test(String(a.serviceType || '1')) ? String(a.serviceType || '1') : '1',
+          destName: String(a.destName || '').trim().slice(0, 80),
+          stopId: sanitizeStopId(a.stopId),
+          stopSeq: Number.isFinite(Number(a.stopSeq)) ? Number(a.stopSeq) : null,
+          stopName: String(a.stopName || '').trim().slice(0, 80),
+          offWorkTime: /^\d{2}:\d{2}$/.test(String(a.offWorkTime || '')) ? String(a.offWorkTime) : '17:30',
+          windowBeforeMin: Number.isFinite(Number(a.windowBeforeMin)) ? Math.max(10, Math.min(90, Number(a.windowBeforeMin))) : 30,
+          walkMinutes: Number.isFinite(Number(a.walkMinutes)) ? Math.max(0, Math.min(45, Number(a.walkMinutes))) : 6,
+          notifyGapMin: Number.isFinite(Number(a.notifyGapMin)) ? Math.max(5, Math.min(30, Number(a.notifyGapMin))) : 10,
+          days: Array.isArray(a.days)
+            ? a.days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+            : [1, 2, 3, 4, 5],
+        }))
+    : (Array.isArray(existing.commuteAlerts) ? existing.commuteAlerts : []);
+
+  writeRuntimeJson('reminders.json', {
+    events,
+    duties,
+    commuteAlerts,
+    sent: existing.sent && typeof existing.sent === 'object' ? existing.sent : {},
+    updatedAt: new Date().toISOString(),
+  });
+  return res.json({ ok: true, eventsCount: events.length, commuteAlertsCount: commuteAlerts.length });
+});
+
+async function handleCronWake(req, res) {
+  const nowUtcMs = Date.now();
+  const hkMs = nowUtcMs + 8 * 3600 * 1000;
+  const hkDateObj = new Date(hkMs);
+  const hkDate = hkDateObj.toISOString().slice(0, 10);
+  const hkDayOfWeek = hkDateObj.getUTCDay();
+  const hkMinOfDay = hkDateObj.getUTCHours() * 60 + hkDateObj.getUTCMinutes();
+  const hkTimeStr = `${hkDate} ${String(hkDateObj.getUTCHours()).padStart(2, '0')}:${String(hkDateObj.getUTCMinutes()).padStart(2, '0')} HKT`;
+
+  const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+  const events = Array.isArray(state.events) ? state.events : [];
+  const duties = Array.isArray(state.duties) ? state.duties : [];
+  const commuteAlerts = Array.isArray(state.commuteAlerts) ? state.commuteAlerts : [];
+  const sentMap = state.sent && typeof state.sent === 'object' ? { ...state.sent } : {};
+
+  // Prune sent log older than 7 days
+  for (const [k, ts] of Object.entries(sentMap)) {
+    if (nowUtcMs - Number(ts) > 7 * 86400000) delete sentMap[k];
+  }
+
+  let checked = 0;
+  let sentCount = 0;
+  let busChecked = 0;
+
+  // 1) Check calendar event reminders (in HKT)
+  for (const ev of events) {
+    checked++;
+    if (ev.remindBefore < 0) continue;
+    const evUtcMs = Date.parse(`${ev.date}T${ev.time}:00+08:00`);
+    if (!Number.isFinite(evUtcMs)) continue;
+    const triggerMs = evUtcMs - ev.remindBefore * 60 * 1000;
+    const diffMs = nowUtcMs - triggerMs;
+    const dedupeKey = `cal:${ev.id}:${ev.date}:${ev.time}:${ev.remindBefore}`;
+    if (diffMs >= -2 * 60 * 1000 && diffMs <= 12 * 60 * 1000 && !sentMap[dedupeKey]) {
+      const leadText = ev.remindBefore === 0 ? '而家開始' : `${ev.remindBefore} 分鐘後`;
+      const r = await dispatchWebPush({
+        title: `行程提醒（${leadText}）：${ev.title}`,
+        body: `${ev.date} ${ev.time}${ev.location ? `｜地點：${ev.location}` : ''}`,
+        url: '/?view=tools&tool=calendar',
+      });
+      if (r.sent > 0) sentCount += r.sent;
+      sentMap[dedupeKey] = nowUtcMs;
+    }
+  }
+
+  // 2) Check daily duties reminders (Claire 08:30, Ryan 20:00, Marcus 21:00)
+  const dutyCopy = {
+    claire: { title: 'Claire 每日簡報（08:30）', body: '早晨 Lam！今日行程同待批准項目已準備好。', url: '/?view=tasks' },
+    ryan: { title: 'Coach Ryan 習慣 Check（20:00）', body: '今日運動同 Apple Health 步數點呀？記得打卡！', url: '/?view=tools&tool=fitness' },
+    marcus: { title: 'Marcus 每晚對數（21:00）', body: '今晚記得睇下今日記帳草稿，確認完先入帳。', url: '/?view=tools&tool=money' },
+  };
+  for (const d of duties) {
+    if (!d.on || !dutyCopy[d.id]) continue;
+    const m = String(d.schedule || '').match(/(\d{2}):(\d{2})/);
+    if (!m) continue;
+    const targetMin = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+    const diffMin = hkMinOfDay - targetMin;
+    const dedupeKey = `duty:${d.id}:${hkDate}`;
+    if (diffMin >= 0 && diffMin <= 10 && !sentMap[dedupeKey]) {
+      const r = await dispatchWebPush(dutyCopy[d.id]);
+      if (r.sent > 0) sentCount += r.sent;
+      sentMap[dedupeKey] = nowUtcMs;
+    }
+  }
+
+  // 3) Check Nathan daily commute real-time HK bus ETA alerts (within configured window before offWorkTime)
+  for (const alert of commuteAlerts) {
+    if (!alert || !alert.enabled) continue;
+    const days = Array.isArray(alert.days) && alert.days.length ? alert.days : [1, 2, 3, 4, 5];
+    if (!days.includes(hkDayOfWeek)) continue;
+    const tm = String(alert.offWorkTime || '17:30').match(/^(\d{2}):(\d{2})$/);
+    if (!tm) continue;
+    const offMin = parseInt(tm[1], 10) * 60 + parseInt(tm[2], 10);
+    const winBefore = Math.max(10, Math.min(90, Number(alert.windowBeforeMin) || 30));
+    const startMin = offMin - winBefore;
+    const endMin = offMin + 10;
+    if (hkMinOfDay < startMin || hkMinOfDay > endMin) continue;
+
+    busChecked++;
+    const gapMs = Math.max(5, Math.min(30, Number(alert.notifyGapMin) || 10)) * 60 * 1000;
+    const dedupeKey = `bus:${alert.id}:${hkDate}`;
+    const lastSentAt = Number(sentMap[dedupeKey] || 0);
+    if (lastSentAt && nowUtcMs - lastSentAt < gapMs) continue;
+
+    try {
+      const etaRes = await fetchLiveBusEta({
+        company: alert.company,
+        route: alert.route,
+        direction: alert.direction,
+        stopId: alert.stopId,
+        serviceType: alert.serviceType || '1',
+        stopSeq: alert.stopSeq ?? null,
+      });
+      const msg = buildBusPushMessage(alert, etaRes);
+      if (msg.hasBusWithin30) {
+        const r = await dispatchWebPush({
+          title: msg.title,
+          body: msg.body,
+          url: msg.url,
+        });
+        if (r.sent > 0) sentCount += r.sent;
+        sentMap[dedupeKey] = nowUtcMs;
+      }
+    } catch (err) {
+      console.error('Cron bus ETA error:', alert.route, err?.message || err);
+    }
+  }
+
+  writeRuntimeJson('reminders.json', { ...state, sent: sentMap });
+  return res.json({ ok: true, hkTime: hkTimeStr, checked, busChecked, sent: sentCount });
+}
+
+app.get('/api/cron/run', requireCronToken, handleCronWake);
+app.post('/api/cron/run', requireCronToken, handleCronWake);
+
+/* ---- 6. Existing Finnhub Endpoints ---- */
 app.get('/api/finnhub', requireFirebaseAuth, async (req, res) => {
   const rawSymbol = String(req.query.symbol || '').trim().toUpperCase();
   if (!/^[A-Z0-9.\-]{1,16}$/.test(rawSymbol)) {
@@ -247,20 +1726,6 @@ app.get('/api/finnhub', requireFirebaseAuth, async (req, res) => {
     return res.status(502).json({ error: '連線 Finnhub 失敗，請稍後再試。' });
   }
 });
-
-function safeHttpUrl(raw) {
-  try {
-    const u = new URL(String(raw || ''));
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : '';
-  } catch {
-    return '';
-  }
-}
-
-function isoDateOffset(daysOffset) {
-  const d = new Date(Date.now() + daysOffset * 86400000);
-  return d.toISOString().slice(0, 10);
-}
 
 app.get('/api/finnhub/intel', requireFirebaseAuth, async (req, res) => {
   const rawSymbol = String(req.query.symbol || '').trim().toUpperCase();
@@ -370,9 +1835,69 @@ app.get('/api/finnhub/intel', requireFirebaseAuth, async (req, res) => {
   });
 });
 
+function loadPublicFirebaseConfig() {
+  try {
+    const cfgPath = path.join(ROOT, 'firebase-applet-config.json');
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || !parsed.projectId || !parsed.apiKey) {
+      return null;
+    }
+    return {
+      projectId: String(parsed.projectId || ''),
+      appId: String(parsed.appId || ''),
+      apiKey: String(parsed.apiKey || ''),
+      authDomain: String(parsed.authDomain || ''),
+      firestoreDatabaseId: String(parsed.firestoreDatabaseId || ''),
+      storageBucket: String(parsed.storageBucket || ''),
+      messagingSenderId: String(parsed.messagingSenderId || ''),
+      measurementId: String(parsed.measurementId || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+app.get('/healthz', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({ ok: true });
+});
+
+app.get(['/firebase-applet-config.json', '/api/firebase-config'], (req, res) => {
+  const cfg = loadPublicFirebaseConfig();
+  if (!cfg) {
+    return res.status(503).json({ error: 'Firebase 設定檔尚未就緒。' });
+  }
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return res.json(cfg);
+});
+
+app.get(['/', '/index.html'], (req, res) => {
+  try {
+    let html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const cfg = loadPublicFirebaseConfig();
+    if (cfg) {
+      const safeJson = JSON.stringify(cfg).replace(/</g, '\\u003c');
+      const inject = `<script>window.__ONECORP_FIREBASE_CONFIG__=${safeJson};</script>\n`;
+      if (html.includes('<script type="module" src="firebase-client.js"></script>')) {
+        html = html.replace(
+          '<script type="module" src="firebase-client.js"></script>',
+          `${inject}<script type="module" src="firebase-client.js"></script>`
+        );
+      } else {
+        html = html.replace('</body>', `${inject}</body>`);
+      }
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return res.send(html);
+  } catch {
+    return res.sendFile(path.join(ROOT, 'index.html'));
+  }
+});
+
 app.use(
   express.static(ROOT, {
-    index: 'index.html',
+    index: false,
     dotfiles: 'ignore',
     etag: false,
     setHeaders(res) {
@@ -380,10 +1905,6 @@ app.use(
     },
   })
 );
-
-app.get('/', (req, res) => {
-  res.sendFile(path.join(ROOT, 'index.html'));
-});
 
 app.listen(PORT, HOST, () => {
   console.log(`OneCorp server running at http://${HOST}:${PORT}`);

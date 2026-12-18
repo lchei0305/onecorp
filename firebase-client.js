@@ -42,6 +42,10 @@ const ALLOWED_KEYS = new Set([
   'showPlates',
   'dutyRan',
   'holdings',
+  'calendar',
+  'commuteAlerts',
+  'healthLogs',
+  'pushPrefs',
 ]);
 
 const LIST_LIMITS = {
@@ -52,11 +56,15 @@ const LIST_LIMITS = {
   duties: 30,
   episodes: 100,
   holdings: 100,
+  calendar: 300,
+  commuteAlerts: 20,
 };
 
 const MAP_LIMITS = {
   fitness: 400,
   dutyRan: 500,
+  healthLogs: 400,
+  pushPrefs: 20,
 };
 
 const OperationType = {
@@ -326,12 +334,66 @@ async function hydrateUserData(user) {
   }
 }
 
-async function bootFirebase() {
-  const res = await fetch('/firebase-applet-config.json', { cache: 'no-store' });
-  if (!res.ok) {
-    throw new Error('無法載入 Firebase 設定（firebase-applet-config.json）');
+const FIREBASE_CFG_CACHE_KEY = 'onecorp:fbcfg:v1';
+
+async function loadFirebaseConfig() {
+  const inline = window.__ONECORP_FIREBASE_CONFIG__;
+  if (inline && typeof inline === 'object' && inline.projectId && inline.apiKey) {
+    try {
+      localStorage.setItem(FIREBASE_CFG_CACHE_KEY, JSON.stringify(inline));
+    } catch {
+      // Ignore storage quota errors
+    }
+    return inline;
   }
-  const cfg = await res.json();
+
+  const endpoints = ['/firebase-applet-config.json', '/api/firebase-config'];
+  const delays = [0, 400, 1000];
+  let lastStatus = '';
+
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    if (delays[attempt] > 0) {
+      await new Promise((r) => setTimeout(r, delays[attempt]));
+    }
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (!res.ok) {
+          lastStatus = `${url} (${res.status})`;
+          continue;
+        }
+        const cfg = await res.json();
+        if (cfg && typeof cfg === 'object' && cfg.projectId && cfg.apiKey) {
+          try {
+            localStorage.setItem(FIREBASE_CFG_CACHE_KEY, JSON.stringify(cfg));
+          } catch {
+            // Ignore storage quota errors
+          }
+          return cfg;
+        }
+      } catch (err) {
+        lastStatus = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+
+  try {
+    const cached = JSON.parse(localStorage.getItem(FIREBASE_CFG_CACHE_KEY) || 'null');
+    if (cached && typeof cached === 'object' && cached.projectId && cached.apiKey) {
+      return cached;
+    }
+  } catch {
+    // Ignore malformed cache
+  }
+
+  throw new Error(`無法載入 Firebase 設定${lastStatus ? `（${lastStatus}）` : ''}`);
+}
+
+async function bootFirebase() {
+  const cfg = await loadFirebaseConfig();
   if (!cfg?.projectId || !cfg?.apiKey) {
     throw new Error('Firebase 設定未完成');
   }
@@ -440,6 +502,7 @@ async function bootFirebase() {
       await hydrateUserData(user);
       if (activeUid === user.uid) {
         updateAuthUI(user, `已登入：${user.email || user.uid}，資料已同步 Firestore。`);
+        window.dispatchEvent(new CustomEvent('onecorp-auth-ready', { detail: { uid: user.uid, email: user.email } }));
       }
     } catch (err) {
       if (activeUid === user.uid) {

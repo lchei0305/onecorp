@@ -452,3 +452,91 @@ html,body{font-family:"Plus Jakarta Sans",-apple-system,"PingFang HK","Noto Sans
 .cin-boss-detail .sp-chip{background:#1c1c1c;color:#ddd;border:1px solid #333;border-radius:999px;padding:4px 11px;font-size:12px}
 .cin-boss-detail .sp-actions{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
 
+/* ===== Maturity Upgrade Suite (Maps, Calendar, Lucas Storyboard, Quota Banner) ===== */
+.gmp-quota-banner{position:sticky;top:0;z-index:40;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin:-18px -14px 12px;padding:12px 14px;background:rgba(46,32,6,.96);border-bottom:1px solid var(--gold);color:#fff6dc;font-size:13px;line-height:1.5;backdrop-filter:blur(8px)}
+.gmp-qb-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.gmp-qb-copy b{color:var(--gold-soft);font-size:13.5px}
+.gmp-qb-copy a{color:#7ff0d4;font-weight:700;text-decoration:underline}
+.gmp-qb-close{flex:0 0 auto;width:30px;height:30px;min-height:30px;padding:0;border-radius:50%;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);color:#fff;font-size:13px}
+.gmp-sec-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.gmp-sec-head h3{margin:0}
+.gmp-toggle-lbl{display:flex;align-items:center;gap:6px;font-size:13.5px;color:#e5e5ea;cursor:pointer;white-space:nowrap}
+.gmp-toggle-lbl input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--teal)}
+.gmp-map-canvas{width:100%;height:240px;border-radius:14px;overflow:hidden;border:1px solid var(--border);background:#111113;margin:10px 0}
+.gmp-pin-badge{background:var(--teal);color:#04211d;font-weight:900;font-size:12px;min-width:24px;height:24px;padding:0 6px;border-radius:999px;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.6)}
+.gmp-pin-badge.start{background:#2dd4bf}
+.gmp-pin-badge.end{background:#e3b45c;color:#241a05}
+.gmp-place-card{padding:13px;margin:10px 0;background:var(--input)}
+.gmp-place-badges{display:flex;flex-wrap:wrap;gap:6px;margin:5px 0 4px}
+.gmp-badge{font-size:11.5px;font-weight:700;padding:2px 7px;border-radius:6px;background:var(--card2);color:#e5e5ea;border:1px solid var(--border)}
+.gmp-badge.rating{color:var(--gold-soft);border-color:rgba(227,180,92,.45);background:rgba(227,180,92,.1)}
+.gmp-badge.open{color:#7ff0d4;border-color:rgba(45,212,191,.45);background:rgba(45,212,191,.1)}
+.gmp-badge.closed{color:#ff9d8f;border-color:rgba(255,138,122,.4);background:rgba(255,138,122,.1)}
+.gmp-addr{display:block;color:var(--muted);font-size:12.5px;line-height:1.45;margin-top:2px}
+.gmp-place-actions{margin-top:9px}
+.gmp-route-res{margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+.gmp-route-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+.gmp-route-summary>div{background:var(--input);border:1px solid var(--border);border-radius:12px;padding:9px;text-align:center}
+.gmp-route-summary small{display:block;font-size:11.5px;color:var(--muted)}
+.gmp-route-summary b{display:block;font-size:15px;color:var(--teal);margin-top:2px}
+.gmp-steps{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.gmp-step{display:flex;align-items:flex-start;gap:9px;padding:8px 10px;background:var(--input);border:1px solid rgba(255,255,255,.07);border-radius:11px;font-size:13.5px}
+.gmp-step-dot{width:9px;height:9px;border-radius:50%;background:var(--teal);margin-top:6px;flex:0 0 auto}
+.gmp-line-pill{flex:0 0 auto;color:#081212;font-weight:800;font-size:11.5px;padding:3px 8px;border-radius:7px;white-space:nowrap}
+.gmp-step-body{min-width:0;flex:1}
+.gmp-step-body b,.gmp-step-body span{display:block;line-height:1.4}
+.gmp-step-body small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+
+/* In-App Calendar */
+.cal-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 8px}
+.cal-nav b{font-size:16px;font-weight:800;flex:1;text-align:center}
+.cal-nav button{min-height:36px;padding:5px 12px;font-size:14px}
+.cal-dow{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:12px;color:var(--muted);margin-bottom:4px}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal-cell{min-height:40px;padding:4px 0;border-radius:10px;background:var(--input);border:1px solid transparent;color:#e5e5ea;font-size:13.5px;font-weight:700;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.cal-cell.empty{background:transparent;pointer-events:none}
+.cal-cell.today{border-color:var(--gold);color:var(--gold-soft)}
+.cal-cell.sel{background:var(--teal);color:#04211d;border-color:var(--teal)}
+.cal-dot{width:5px;height:5px;border-radius:50%;background:var(--teal)}
+.cal-cell.sel .cal-dot{background:#04211d}
+.cal-ev-card{background:var(--input);border:1px solid var(--border);border-radius:13px;padding:12px;margin:8px 0}
+.cal-ev-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.cal-ev-rem{font-size:11.5px;color:#7ff0d4;background:rgba(45,212,191,.12);border:1px solid rgba(45,212,191,.35);border-radius:6px;padding:2px 7px;white-space:nowrap}
+
+/* Lucas Storyboard & Google Flow */
+.lucas-shot{background:var(--input);border:1px solid var(--border);border-radius:13px;padding:12px;margin:10px 0}
+.lucas-shot-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.lucas-shot-head b{color:#7ff0d4;font-size:14px}
+.lucas-shot-head span{font-size:12px;color:var(--gold-soft);font-weight:700}
+.lucas-zh{font-size:13.5px;margin:4px 0;line-height:1.5}
+.lucas-prompt-box{margin-top:7px;padding:9px 10px;border-radius:10px;background:#0a0b0d;border:1px dashed rgba(45,212,191,.4);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.5;color:#d7f5ef;word-break:break-word}
+.gmp-flow-btn{background:linear-gradient(135deg,rgba(45,212,191,.2),rgba(227,180,92,.18))!important;border-color:rgba(45,212,191,.55)!important;color:#fff!important}
+
+/* Nathan HK Commute Bus ETA */
+.bus-card{border-color:rgba(45,212,191,.35)}
+.bus-alert-card{background:var(--input);border:1px solid var(--border);border-radius:13px;padding:12px;margin:10px 0}
+.bus-alert-card.off{opacity:.62}
+.bus-alert-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.bus-alert-title{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.bus-co-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:7px;font-size:12px;font-weight:800;letter-spacing:.02em;white-space:nowrap}
+.bus-co-badge.kmb{background:rgba(239,68,68,.2);color:#fca5a5;border:1px solid rgba(239,68,68,.45)}
+.bus-co-badge.ctb{background:rgba(234,179,8,.2);color:#fde047;border:1px solid rgba(234,179,8,.45)}
+.bus-switch{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;white-space:nowrap}
+.bus-switch input{width:auto;margin:0}
+.bus-alert-meta{font-size:13px;line-height:1.5}
+.bus-alert-meta small{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.bus-eta-strip{margin-top:9px;padding:9px 10px;border-radius:10px;background:#0a0c0e;border:1px solid rgba(45,212,191,.28)}
+.bus-eta-pills{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:5px}
+.bus-eta-pill{display:inline-flex;align-items:baseline;gap:5px;padding:4px 9px;border-radius:8px;font-size:13px;font-weight:800}
+.bus-eta-pill.ok{background:rgba(45,212,191,.18);color:#7ff0d4;border:1px solid rgba(45,212,191,.45)}
+.bus-eta-pill.tight{background:rgba(245,158,11,.18);color:#fcd34d;border:1px solid rgba(245,158,11,.45)}
+.bus-eta-pill small{font-weight:600;opacity:.85;font-size:11.5px}
+.bus-advice{display:block;color:var(--gold-soft);font-size:12.5px;font-weight:700;margin:3px 0}
+.bus-wizard{margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+.bus-step-lbl{font-size:12.5px;font-weight:800;color:#7ff0d4;margin:10px 0 6px}
+.bus-dir-list{display:flex;flex-direction:column;gap:7px;margin-bottom:10px}
+.bus-dir-btn{display:flex;align-items:center;gap:8px;text-align:left;width:100%;padding:9px 10px;border-radius:10px;background:var(--input);border:1px solid var(--border);color:#f3f4f6;font-size:13px;flex-wrap:wrap}
+.bus-dir-btn.on{border-color:var(--teal);background:rgba(45,212,191,.14)}
+.bus-days-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.bus-day-btn{min-width:34px;min-height:34px;padding:4px 8px;border-radius:8px;background:var(--input);border:1px solid var(--border);color:var(--muted);font-size:12.5px;font-weight:700}
+.bus-day-btn.on{background:var(--teal);color:#04211d;border-color:var(--teal)}

@@ -1,0 +1,2094 @@
+"use strict";
+/* OneCorp Maturity Suite:
+ * 1. Google Maps Platform (Places API New, Routes API, Dynamic Maps JS + Case A Quota Banner)
+ * 2. In-App Calendar (行事曆) + Claire/Nathan integration
+ * 3. Phone Notification Center (Web Push + Free Cron Wake setup)
+ * 4. Lucas Script & Storyboard Studio + Google Flow Copy
+ * 5. iOS Shortcuts Background Intake (Marcus Octopus/Bank SMS/Mail + Coach Ryan Apple Health)
+ */
+(function () {
+  const GMP_QUOTA_URL =
+    "https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors";
+  const GOOGLE_FLOW_URL = "https://labs.google/fx/tools/flow";
+
+  /* ---- Shared Auth & Helper Utilities ---- */
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (m) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m])
+    );
+  }
+
+  async function authHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    if (typeof window.__onecorpIdToken === "function") {
+      try {
+        const tok = await window.__onecorpIdToken();
+        if (tok) h.Authorization = "Bearer " + tok;
+      } catch {
+        // Ignore token retrieval error; backend returns clean 401
+      }
+    }
+    return h;
+  }
+
+  async function apiJson(url, opts) {
+    const o = Object.assign({ method: "GET" }, opts || {});
+    const headers = await authHeaders(
+      Object.assign(o.body ? { "Content-Type": "application/json" } : {}, o.headers || {})
+    );
+    const res = await fetch(url, {
+      method: o.method,
+      headers,
+      body: o.body ? JSON.stringify(o.body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 429 && data.quotaExceeded) {
+      reportMapsQuotaExceeded();
+    }
+    if (!res.ok) {
+      const err = new Error(data.error || "請求失敗（" + res.status + "）");
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  async function copyText(text, btn, doneLabel) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+      } catch {
+        // Ignore fallback failure
+      }
+      ta.remove();
+    }
+    if (btn) {
+      const orig = btn.dataset.origLabel || btn.textContent;
+      btn.dataset.origLabel = orig;
+      btn.textContent = doneLabel || "已複製 ✓";
+      setTimeout(() => {
+        if (btn.isConnected) btn.textContent = orig;
+      }, 1800);
+    }
+  }
+
+  /* ---- 1. Google Maps Platform Case A Quota Detection & Sticky Banner ---- */
+  let quotaBannerShown = false;
+  function reportMapsQuotaExceeded() {
+    window.dispatchEvent(new CustomEvent("gmp-quota-exceeded"));
+  }
+
+  function showQuotaBanner() {
+    if (quotaBannerShown && document.getElementById("gmpQuotaBanner")) return;
+    quotaBannerShown = true;
+    const existing = document.getElementById("gmpQuotaBanner");
+    if (existing) existing.remove();
+    const banner = document.createElement("div");
+    banner.id = "gmpQuotaBanner";
+    banner.className = "gmp-quota-banner";
+    banner.setAttribute("role", "alert");
+    banner.innerHTML = `
+      <div class="gmp-qb-copy">
+        <b>Google Maps API 暫時達到配額上限</b>
+        <span>目前示範金鑰已觸及限額；請稍後再試，或參考官方指南切換至你自己的 Google Cloud API Key：</span>
+        <a href="${GMP_QUOTA_URL}" target="_blank" rel="noopener noreferrer">查看配額解決指南 ↗</a>
+      </div>
+      <button type="button" class="gmp-qb-close" aria-label="關閉配額提示">✕</button>
+    `;
+    banner.querySelector(".gmp-qb-close").onclick = () => banner.remove();
+    document.body.prepend(banner);
+  }
+
+  window.addEventListener("gmp-quota-exceeded", showQuotaBanner);
+  const prevGmAuthFailure = window.gm_authFailure;
+  window.gm_authFailure = function () {
+    reportMapsQuotaExceeded();
+    if (typeof prevGmAuthFailure === "function") prevGmAuthFailure();
+  };
+  const origConsoleError = console.error.bind(console);
+  console.error = function (...args) {
+    try {
+      const joined = args.map((a) => String(a || "")).join(" ");
+      if (/OverQuotaMapError|QuotaExceededError|RESOURCE_EXHAUSTED|OVER_QUERY_LIMIT/i.test(joined)) {
+        reportMapsQuotaExceeded();
+      }
+    } catch {
+      // Ignore inspector error
+    }
+    return origConsoleError(...args);
+  };
+
+  /* ---- Dynamic Google Maps JS Loader (Deferred, Single-Load) ---- */
+  let mapsLoaderPromise = null;
+  async function ensureGoogleMapsLoaded() {
+    if (window.google?.maps?.importLibrary) return true;
+    if (mapsLoaderPromise) return mapsLoaderPromise;
+
+    mapsLoaderPromise = (async () => {
+      const cfg = await apiJson("/api/maps/config");
+      if (!cfg?.configured || !cfg?.apiKey) {
+        throw new Error("未設定 Google Maps API Key，暫時未能顯示互動地圖。");
+      }
+      if (!window.google?.maps?.importLibrary) {
+        // Official Google Maps JS dynamic library import bootstrap
+        ((g) => {
+          let h, a, k;
+          const p = "The Google Maps JavaScript API";
+          const c = "google";
+          const l = "importLibrary";
+          const q = "__ib__";
+          const m = document;
+          let b = window;
+          b = b[c] || (b[c] = {});
+          const d = b.maps || (b.maps = {});
+          const r = new Set();
+          const e = new URLSearchParams();
+          const u = () =>
+            h ||
+            (h = new Promise((f, n) => {
+              a = m.createElement("script");
+              e.set("libraries", [...r] + "");
+              for (k in g) {
+                e.set(
+                  k.replace(/[A-Z]/g, (t) => "_" + t[0].toLowerCase()),
+                  g[k]
+                );
+              }
+              e.set("callback", c + ".maps." + q);
+              a.src = `https://maps.${c}apis.com/maps/api/js?` + e;
+              d[q] = f;
+              a.onerror = () => (h = n(Error(p + " could not load.")));
+              a.nonce = m.querySelector("script[nonce]")?.nonce || "";
+              m.head.append(a);
+            }));
+          if (!d[l]) {
+            d[l] = (f, ...n) => r.add(f) && u().then(() => d[l](f, ...n));
+          }
+        })({
+          key: cfg.apiKey,
+          v: "weekly",
+          language: "zh-HK",
+          region: "HK",
+        });
+      }
+      await window.google.maps.importLibrary("maps");
+      return true;
+    })().catch((err) => {
+      mapsLoaderPromise = null;
+      throw err;
+    });
+
+    return mapsLoaderPromise;
+  }
+
+  /* ---- 2. Google Maps: Claire Restaurant Search (Places API New) ---- */
+  const placesState = {
+    query: "",
+    district: "",
+    openNow: false,
+    priceLevel: "",
+    loading: false,
+    error: "",
+    results: [],
+    fetchedAt: "",
+    showMap: false,
+    lastFailedKey: "",
+  };
+
+  function priceLabel(pl) {
+    return (
+      {
+        PRICE_LEVEL_INEXPENSIVE: "$ 經濟",
+        PRICE_LEVEL_MODERATE: "$$ 中價",
+        PRICE_LEVEL_EXPENSIVE: "$$$ 偏貴",
+        PRICE_LEVEL_VERY_EXPENSIVE: "$$$$ 高檔",
+      }[pl] || ""
+    );
+  }
+
+  function clairePlacesHtml() {
+    const districts = ["尖沙咀", "中環", "銅鑼灣", "西營盤", "灣仔", "觀塘", "旺角"];
+    const resultsHtml = placesState.results.length
+      ? placesState.results
+          .map(
+            (p, idx) => `
+          <div class="card gmp-place-card">
+            <div class="gmp-place-head">
+              <div>
+                <b>${idx + 1}. ${esc(p.name)}</b>
+                <div class="gmp-place-badges">
+                  ${p.rating !== null ? `<span class="gmp-badge rating">★ ${p.rating.toFixed(1)} (${p.ratingCount})</span>` : ""}
+                  ${priceLabel(p.priceLevel) ? `<span class="gmp-badge">${esc(priceLabel(p.priceLevel))}</span>` : ""}
+                  ${p.openNow === true ? `<span class="gmp-badge open">營業中</span>` : p.openNow === false ? `<span class="gmp-badge closed">已休息</span>` : ""}
+                </div>
+              </div>
+            </div>
+            <small class="gmp-addr">${esc(p.address || "香港")}</small>
+            <div class="row gmp-place-actions">
+              <button type="button" class="primary" data-place-route="${idx}">Nathan 查路線</button>
+              <button type="button" data-place-cal="${idx}">加落行事曆</button>
+              ${p.mapsUri ? `<a class="btn" href="${esc(p.mapsUri)}" target="_blank" rel="noopener noreferrer">地圖 ↗</a>` : ""}
+            </div>
+          </div>`
+          )
+          .join("")
+      : "";
+
+    return `
+      <div class="card gmp-box">
+        <div class="gmp-sec-head">
+          <h3>Google Maps 即時餐廳搜尋</h3>
+          <span class="be-role-tag claire">Claire・實時核實</span>
+        </div>
+        <p class="hint">直連 Google Places API（真實地址、評分同營業狀態），唔會虛構餐廳；忌口提醒：${esc(window.__onecorpGetMemory?.()?.avoid || "生蠔、海鮮")}。</p>
+        <input id="gmpPlaceQ" placeholder="想食咩？例：意大利菜、壽喜燒、拉麵、咖啡店" value="${esc(placesState.query)}">
+        <div class="chip-row">
+          ${districts
+            .map(
+              (d) =>
+                `<button type="button" class="chip ${placesState.district === d ? "on" : ""}" data-gmp-dist="${d}">${d}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="row" style="align-items:center;margin-bottom:8px">
+          <label class="gmp-toggle-lbl"><input type="checkbox" id="gmpOpenNow" ${placesState.openNow ? "checked" : ""}> 只睇營業中</label>
+          <select id="gmpPriceSel" aria-label="價位篩選">
+            <option value="">全部價位</option>
+            <option value="PRICE_LEVEL_INEXPENSIVE" ${placesState.priceLevel === "PRICE_LEVEL_INEXPENSIVE" ? "selected" : ""}>經濟 ($)</option>
+            <option value="PRICE_LEVEL_MODERATE" ${placesState.priceLevel === "PRICE_LEVEL_MODERATE" ? "selected" : ""}>中價 ($$)</option>
+            <option value="PRICE_LEVEL_EXPENSIVE" ${placesState.priceLevel === "PRICE_LEVEL_EXPENSIVE" ? "selected" : ""}>偏貴 ($$$)</option>
+          </select>
+        </div>
+        <div class="row">
+          <button type="button" class="primary" id="gmpPlaceSearchBtn" ${placesState.loading ? "disabled" : ""}>${placesState.loading ? "搜尋緊真實餐廳…" : "即時搜尋餐廳"}</button>
+          ${placesState.results.length ? `<button type="button" id="gmpPlaceMapToggle">${placesState.showMap ? "收起地圖" : "顯示地圖"}</button>` : ""}
+        </div>
+        ${placesState.error ? `<p class="bad" style="margin-top:8px">${esc(placesState.error)}</p>` : ""}
+        ${placesState.fetchedAt ? `<p class="hint" style="margin-top:6px">來源：Google Maps Places API｜更新：${esc(placesState.fetchedAt)}</p>` : ""}
+        ${placesState.showMap && placesState.results.length ? `<div id="clairePlacesMap" class="gmp-map-canvas"></div>` : ""}
+        <div id="clairePlacesList">${resultsHtml}</div>
+      </div>
+    `;
+  }
+
+  async function renderPlacesMap(container, places) {
+    if (!container || !places.length) return;
+    try {
+      await ensureGoogleMapsLoaded();
+      const { Map } = await window.google.maps.importLibrary("maps");
+      const { AdvancedMarkerElement } = await window.google.maps.importLibrary("marker");
+      const valid = places.filter((p) => p.location);
+      const center = valid[0]?.location || { lat: 22.2855, lng: 114.1577 };
+      const map = new Map(container, {
+        center,
+        zoom: 14,
+        mapId: "DEMO_MAP_ID",
+        gestureHandling: "cooperative",
+        mapTypeControl: false,
+        streetViewControl: false,
+        internalUsageAttributionIds: ["gmp_mcp_codeassist_v1_aistudio"],
+      });
+      const bounds = new window.google.maps.LatLngBounds();
+      valid.forEach((p, idx) => {
+        const pin = document.createElement("div");
+        pin.className = "gmp-pin-badge";
+        pin.textContent = String(idx + 1);
+        new AdvancedMarkerElement({
+          map,
+          position: p.location,
+          title: p.name,
+          content: pin,
+        });
+        bounds.extend(p.location);
+      });
+      if (valid.length > 1) map.fitBounds(bounds, 40);
+    } catch (err) {
+      container.innerHTML = `<p class="hint" style="padding:14px">${esc(err.message)}</p>`;
+    }
+  }
+
+  function bindClairePlaces(refresh) {
+    const qEl = document.getElementById("gmpPlaceQ");
+    const openEl = document.getElementById("gmpOpenNow");
+    const priceEl = document.getElementById("gmpPriceSel");
+    const btn = document.getElementById("gmpPlaceSearchBtn");
+    const mapBtn = document.getElementById("gmpPlaceMapToggle");
+
+    if (qEl) qEl.oninput = () => (placesState.query = qEl.value);
+    if (openEl) openEl.onchange = () => (placesState.openNow = openEl.checked);
+    if (priceEl) priceEl.onchange = () => (placesState.priceLevel = priceEl.value);
+
+    document.querySelectorAll("[data-gmp-dist]").forEach((b) => {
+      b.onclick = () => {
+        const d = b.dataset.gmpDist;
+        placesState.district = placesState.district === d ? "" : d;
+        refresh();
+      };
+    });
+
+    if (btn) {
+      btn.onclick = async () => {
+        const query = (qEl?.value || placesState.query || "").trim();
+        const reqKey = JSON.stringify({
+          query,
+          district: placesState.district,
+          openNow: placesState.openNow,
+          priceLevel: placesState.priceLevel,
+        });
+        if (!query && !placesState.district) {
+          placesState.error = "請輸入想食嘅菜式、餐廳名，或者揀一個香港地區。";
+          refresh();
+          return;
+        }
+        if (placesState.loading) return;
+        placesState.loading = true;
+        placesState.error = "";
+        refresh();
+        try {
+          const data = await apiJson("/api/maps/places", {
+            method: "POST",
+            body: {
+              query,
+              district: placesState.district,
+              openNow: placesState.openNow,
+              priceLevel: placesState.priceLevel,
+              restaurantOnly: true,
+            },
+          });
+          placesState.results = Array.isArray(data.places) ? data.places : [];
+          placesState.fetchedAt = data.fetchedAt || "";
+          placesState.lastFailedKey = "";
+          if (!placesState.results.length) {
+            placesState.error = "暫時搵唔到符合條件嘅餐廳，試下放寬價位或地區再搵。";
+          }
+        } catch (err) {
+          placesState.lastFailedKey = reqKey;
+          placesState.error = err.message || "搜尋餐廳失敗";
+        } finally {
+          placesState.loading = false;
+          refresh();
+        }
+      };
+    }
+
+    if (mapBtn) {
+      mapBtn.onclick = () => {
+        placesState.showMap = !placesState.showMap;
+        refresh();
+      };
+    }
+
+    document.querySelectorAll("[data-place-route]").forEach((b) => {
+      b.onclick = () => {
+        const p = placesState.results[Number(b.dataset.placeRoute)];
+        if (!p) return;
+        routeState.destination = p.name + (p.address ? " " + p.address : "");
+        routeState.destLatLng = p.location || null;
+        if (typeof window.__onecorpOpenToolTab === "function") {
+          window.__onecorpOpenToolTab("trip");
+        }
+      };
+    });
+
+    document.querySelectorAll("[data-place-cal]").forEach((b) => {
+      b.onclick = () => {
+        const p = placesState.results[Number(b.dataset.placeCal)];
+        if (!p) return;
+        openCalendarEventSheet({
+          title: "食飯：" + p.name,
+          location: p.address || p.name,
+          date: hkTodayIso(),
+          time: "19:30",
+          remindBefore: 30,
+          notes: p.rating ? `Google 評分 ${p.rating.toFixed(1)}｜未訂位` : "未訂位",
+        });
+      };
+    });
+
+    const mapEl = document.getElementById("clairePlacesMap");
+    if (mapEl && placesState.showMap && placesState.results.length) {
+      renderPlacesMap(mapEl, placesState.results);
+    }
+  }
+
+  /* ---- 3. Google Maps: Nathan Real-Time Routes (Routes API v2 + Interactive Map) ---- */
+  const routeState = {
+    origin: "",
+    originLatLng: null,
+    destination: "",
+    destLatLng: null,
+    mode: "TRANSIT",
+    loading: false,
+    error: "",
+    result: null,
+    gpsStatus: "",
+  };
+
+  const busUi = {
+    formOpen: false,
+    routeInput: "",
+    companyFilter: "ALL",
+    searchingRoute: false,
+    directions: [],
+    selectedDir: null,
+    loadingStops: false,
+    stops: [],
+    stopFilter: "",
+    selectedStopId: "",
+    label: "收工返屋企",
+    offWorkTime: "17:30",
+    windowBeforeMin: 30,
+    walkMinutes: 6,
+    notifyGapMin: 10,
+    days: [1, 2, 3, 4, 5],
+    error: "",
+    status: "",
+    liveEtaById: {},
+    loadingEtaId: "",
+    pushingId: "",
+  };
+
+  function getCommuteAlerts() {
+    return typeof window.__onecorpGetCommuteAlerts === "function" ? window.__onecorpGetCommuteAlerts() : [];
+  }
+
+  function saveCommuteAlerts(nextList) {
+    if (typeof window.__onecorpSetCommuteAlerts === "function") {
+      window.__onecorpSetCommuteAlerts(nextList);
+    }
+    syncRemindersToServer().catch(() => {});
+  }
+
+  function formatBusDays(days) {
+    const arr = Array.isArray(days) ? [...new Set(days.map(Number))].sort() : [1, 2, 3, 4, 5];
+    const key = arr.join(",");
+    if (key === "1,2,3,4,5") return "逢星期一至五";
+    if (key === "0,1,2,3,4,5,6") return "每日";
+    if (key === "0,6") return "逢星期六、日";
+    const names = ["日", "一", "二", "三", "四", "五", "六"];
+    return "逢星期" + arr.map((d) => names[d] || "").join("、");
+  }
+
+  function subtractMinsFromHHMM(hhmm, mins) {
+    const m = String(hhmm || "17:30").match(/^(\d{2}):(\d{2})$/);
+    if (!m) return "17:00";
+    const total = (parseInt(m[1], 10) * 60 + parseInt(m[2], 10) - mins + 1440) % 1440;
+    return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  }
+
+  function nathanCommuteBusHtml() {
+    const alerts = getCommuteAlerts();
+    const dayLabels = [
+      [1, "一"],
+      [2, "二"],
+      [3, "三"],
+      [4, "四"],
+      [5, "五"],
+      [6, "六"],
+      [0, "日"],
+    ];
+
+    const filteredStops = busUi.stops.filter((s) => {
+      const q = busUi.stopFilter.trim().toLowerCase();
+      if (!q) return true;
+      return (s.nameTc || "").toLowerCase().includes(q) || (s.nameEn || "").toLowerCase().includes(q);
+    });
+
+    const savedHtml = alerts.length
+      ? alerts
+          .map((a) => {
+            const etaData = busUi.liveEtaById[a.id];
+            const startWindow = subtractMinsFromHHMM(a.offWorkTime, a.windowBeforeMin || 30);
+            const coLabel = a.company === "CTB" ? "城巴" : "九巴";
+            let etaStripHtml = "";
+            if (etaData) {
+              if (etaData.error) {
+                etaStripHtml = `<div class="bus-eta-strip"><small class="bad">${esc(etaData.error)}</small></div>`;
+              } else {
+                const list30 = Array.isArray(etaData.within30) ? etaData.within30 : [];
+                const pills = list30.length
+                  ? list30
+                      .map((x) => {
+                        const catchable = x.mins >= (Number(a.walkMinutes) || 0);
+                        return `<span class="bus-eta-pill ${catchable ? "ok" : "tight"}">${x.mins <= 0 ? "即將到站" : `${x.mins} 分鐘`} <small>${esc(x.hkTime)}</small></span>`;
+                      })
+                      .join("")
+                  : `<span class="hint">${etaData.arrivals?.[0] ? `未來 30 分鐘冇車；下一班約 ${etaData.arrivals[0].mins} 分鐘（${esc(etaData.arrivals[0].hkTime)}）` : esc(etaData.remark || "未來 30 分鐘暫未有實時班次")}</span>`;
+
+                const walkMin = Number(a.walkMinutes) || 0;
+                const best = list30.find((x) => x.mins >= walkMin);
+                let advice = "";
+                if (best) {
+                  const leaveIn = best.mins - walkMin;
+                  advice =
+                    leaveIn <= 2
+                      ? `行過去 ${walkMin} 分鐘，建議而家出發剛剛好！`
+                      : `行過去 ${walkMin} 分鐘，約 ${leaveIn} 分鐘後出發趕 ${best.hkTime} 班車`;
+                } else if (list30.length) {
+                  advice = `最近班次少於 ${walkMin} 分鐘，可能趕唔切。`;
+                }
+                etaStripHtml = `
+                  <div class="bus-eta-strip">
+                    <div class="bus-eta-pills">${pills}</div>
+                    ${advice ? `<small class="bus-advice">${esc(advice)}</small>` : ""}
+                    <small class="hint">官方實時更新：${esc(etaData.checkedAt || "")}</small>
+                  </div>`;
+              }
+            }
+
+            return `
+              <div class="bus-alert-card ${a.enabled === false ? "off" : ""}">
+                <div class="bus-alert-head">
+                  <div class="bus-alert-title">
+                    <span class="bus-co-badge ${a.company === "CTB" ? "ctb" : "kmb"}">${coLabel} ${esc(a.route)}</span>
+                    <b>${esc(a.label || "收工巴士")}</b>
+                  </div>
+                  <label class="bus-switch">
+                    <input type="checkbox" data-bus-toggle="${esc(a.id)}" ${a.enabled !== false ? "checked" : ""}>
+                    <span>${a.enabled !== false ? "開啟中" : "已暫停"}</span>
+                  </label>
+                </div>
+                <div class="bus-alert-meta">
+                  <div>往 <b>${esc(a.destName || "目的地")}</b>｜上車站：<b>${esc(a.stopName)}</b></div>
+                  <small>${esc(formatBusDays(a.days))}・${esc(a.offWorkTime)} 下班（${startWindow} 起查未來 ${a.windowBeforeMin || 30} 分鐘班次｜步行 ${a.walkMinutes ?? 6} 分鐘｜每 ${a.notifyGapMin || 10} 分鐘推一次）</small>
+                </div>
+                ${etaStripHtml}
+                <div class="row" style="margin-top:8px">
+                  <button type="button" class="primary" data-bus-eta="${esc(a.id)}" ${busUi.loadingEtaId === a.id ? "disabled" : ""}>${busUi.loadingEtaId === a.id ? "查詢緊…" : "即時睇到站"}</button>
+                  <button type="button" data-bus-push="${esc(a.id)}" ${busUi.pushingId === a.id ? "disabled" : ""}>${busUi.pushingId === a.id ? "推送緊…" : "測試推播去手機"}</button>
+                  <button type="button" data-bus-del="${esc(a.id)}">刪除</button>
+                </div>
+              </div>`;
+          })
+          .join("")
+      : `<p class="hint">未設定收工巴士提醒。撳下面「＋ 新增收工巴士提醒」，揀好你常搭嘅路線、巴士站同下班時間，每日就會喺通知中心自動報 30 分鐘內實時到站！</p>`;
+
+    const formHtml = busUi.formOpen
+      ? `
+        <div class="bus-wizard">
+          <div class="bus-step-lbl">步驟 1：搜尋香港巴士路線（九巴／龍運／城巴免費官方實時資料）</div>
+          <div class="row" style="align-items:flex-end">
+            <label style="flex:1.4"><small>巴士路線號碼</small><input id="busRouteIn" placeholder="例：968、268X、101、A21" value="${esc(busUi.routeInput)}"></label>
+            <select id="busCoSel" aria-label="巴士公司" style="flex:1;margin-bottom:10px">
+              <option value="ALL" ${busUi.companyFilter === "ALL" ? "selected" : ""}>自動偵測</option>
+              <option value="KMB" ${busUi.companyFilter === "KMB" ? "selected" : ""}>九巴／龍運</option>
+              <option value="CTB" ${busUi.companyFilter === "CTB" ? "selected" : ""}>城巴</option>
+            </select>
+            <button type="button" class="primary" id="busSearchBtn" style="flex:0 0 auto;margin-bottom:10px" ${busUi.searchingRoute ? "disabled" : ""}>${busUi.searchingRoute ? "搵緊…" : "搵方向"}</button>
+          </div>
+
+          ${
+            busUi.directions.length
+              ? `
+            <div class="bus-step-lbl">步驟 2：揀行車方向</div>
+            <div class="bus-dir-list">
+              ${busUi.directions
+                .map((d, idx) => {
+                  const sel =
+                    busUi.selectedDir &&
+                    busUi.selectedDir.company === d.company &&
+                    busUi.selectedDir.direction === d.direction &&
+                    busUi.selectedDir.route === d.route;
+                  return `
+                    <button type="button" class="bus-dir-btn ${sel ? "on" : ""}" data-bus-dir="${idx}">
+                      <span class="bus-co-badge ${d.company === "CTB" ? "ctb" : "kmb"}">${esc(d.companyLabel)} ${esc(d.route)}</span>
+                      <span>${esc(d.origName)} → <b>${esc(d.destName)}</b></span>
+                    </button>`;
+                })
+                .join("")}
+            </div>`
+              : ""
+          }
+
+          ${busUi.loadingStops ? `<p class="hint">讀取緊沿線巴士站…</p>` : ""}
+
+          ${
+            busUi.selectedDir && busUi.stops.length
+              ? `
+            <div class="bus-step-lbl">步驟 3：揀你上車嗰個巴士站（共 ${busUi.stops.length} 個站）</div>
+            <input id="busStopFilter" placeholder="輸入站名關鍵字快搵（例：中環、怡和、觀塘、海港城）" value="${esc(busUi.stopFilter)}">
+            <select id="busStopSel" aria-label="選擇上車巴士站" style="width:100%;margin-bottom:10px">
+              <option value="">— 請揀上車巴士站 —</option>
+              ${filteredStops
+                .map(
+                  (s) =>
+                    `<option value="${esc(s.stopId)}" ${busUi.selectedStopId === s.stopId ? "selected" : ""}>${s.seq}. ${esc(s.nameTc)}</option>`
+                )
+                .join("")}
+            </select>
+
+            <div class="bus-step-lbl">步驟 4：設定下班時間同通知節奏</div>
+            <div class="row">
+              <label><small>提醒名稱</small><input id="busLabelIn" value="${esc(busUi.label)}" placeholder="例：收工返屋企"></label>
+              <label><small>每日下班時間</small><input id="busOffTimeIn" type="time" value="${esc(busUi.offWorkTime)}"></label>
+            </div>
+            <div class="row">
+              <label><small>提早幾耐查車（分鐘）</small><input id="busWinIn" type="number" min="10" max="90" value="${esc(busUi.windowBeforeMin)}"></label>
+              <label><small>步行去車站（分鐘）</small><input id="busWalkIn" type="number" min="0" max="45" value="${esc(busUi.walkMinutes)}"></label>
+            </div>
+            <div class="row" style="align-items:center">
+              <label style="flex:1"><small>視窗內推送頻率</small>
+                <select id="busGapSel">
+                  <option value="5" ${Number(busUi.notifyGapMin) === 5 ? "selected" : ""}>每 5 分鐘更新一次</option>
+                  <option value="10" ${Number(busUi.notifyGapMin) === 10 ? "selected" : ""}>每 10 分鐘更新一次（建議）</option>
+                  <option value="15" ${Number(busUi.notifyGapMin) === 15 ? "selected" : ""}>每 15 分鐘更新一次</option>
+                  <option value="30" ${Number(busUi.notifyGapMin) === 30 ? "selected" : ""}>該日只推 1 次</option>
+                </select>
+              </label>
+            </div>
+            <div class="bus-days-row">
+              <small style="color:var(--muted);width:100%">適用日子：</small>
+              <button type="button" class="chip ${busUi.days.join(",") === "1,2,3,4,5" ? "on" : ""}" id="busPresetWeekday">星期一至五</button>
+              <button type="button" class="chip ${busUi.days.length === 7 ? "on" : ""}" id="busPresetDaily">每日</button>
+              ${dayLabels
+                .map(
+                  ([dNum, dLbl]) =>
+                    `<button type="button" class="bus-day-btn ${busUi.days.includes(dNum) ? "on" : ""}" data-bus-day="${dNum}">${dLbl}</button>`
+                )
+                .join("")}
+            </div>
+            <div class="row" style="margin-top:10px">
+              <button type="button" class="primary" id="busSaveBtn">儲存收工巴士提醒</button>
+              <button type="button" id="busCancelBtn">取消</button>
+            </div>`
+              : ""
+          }
+        </div>`
+      : "";
+
+    return `
+      <div class="card bus-card">
+        <div class="gmp-sec-head">
+          <h3>Nathan 收工巴士實時 ETA 通知</h3>
+          <span class="be-role-tag claire">免費官方實時</span>
+        </div>
+        <p class="hint">根據你下班時間（例如 17:30），由提早 30 分鐘起透過每 5 分鐘免費喚醒自動查九巴／城巴實時到站分鐘數，連同步行時間建議直接推去 iPhone 通知中心。</p>
+        ${savedHtml}
+        <div class="row" style="margin-top:10px">
+          <button type="button" class="primary" id="busToggleWizardBtn">${busUi.formOpen ? "收起新增表單" : "＋ 新增收工巴士提醒"}</button>
+          ${!pushUi.subscribed ? `<button type="button" id="busGoPushBtn">去開手機通知中心</button>` : ""}
+        </div>
+        ${busUi.error ? `<p class="bad" style="margin-top:8px">${esc(busUi.error)}</p>` : ""}
+        ${busUi.status ? `<p class="ok" style="margin-top:8px">${esc(busUi.status)}</p>` : ""}
+        ${formHtml}
+      </div>`;
+  }
+
+  function bindNathanCommuteBus(refresh) {
+    const toggleBtn = document.getElementById("busToggleWizardBtn");
+    if (toggleBtn) {
+      toggleBtn.onclick = () => {
+        busUi.formOpen = !busUi.formOpen;
+        busUi.error = "";
+        busUi.status = "";
+        refresh();
+      };
+    }
+
+    const goPushBtn = document.getElementById("busGoPushBtn");
+    if (goPushBtn) {
+      goPushBtn.onclick = () => {
+        if (typeof window.__onecorpOpenToolTab === "function") {
+          window.__onecorpOpenToolTab("calendar");
+        }
+      };
+    }
+
+    const routeIn = document.getElementById("busRouteIn");
+    const coSel = document.getElementById("busCoSel");
+    const searchBtn = document.getElementById("busSearchBtn");
+    if (routeIn) routeIn.oninput = () => (busUi.routeInput = routeIn.value.toUpperCase());
+    if (coSel) coSel.onchange = () => (busUi.companyFilter = coSel.value);
+
+    const doRouteSearch = async () => {
+      const route = (routeIn?.value || busUi.routeInput || "").trim().toUpperCase();
+      if (!route) {
+        busUi.error = "請先輸入香港巴士路線號碼（例：968、268X、101）。";
+        refresh();
+        return;
+      }
+      busUi.routeInput = route;
+      busUi.searchingRoute = true;
+      busUi.error = "";
+      busUi.status = "";
+      busUi.directions = [];
+      busUi.selectedDir = null;
+      busUi.stops = [];
+      busUi.selectedStopId = "";
+      refresh();
+      try {
+        const data = await apiJson(
+          `/api/bus/route-search?route=${encodeURIComponent(route)}&company=${encodeURIComponent(busUi.companyFilter)}`
+        );
+        busUi.directions = Array.isArray(data.directions) ? data.directions : [];
+      } catch (err) {
+        busUi.error = err.message || "搜尋巴士路線失敗";
+      } finally {
+        busUi.searchingRoute = false;
+        refresh();
+      }
+    };
+
+    if (searchBtn) searchBtn.onclick = doRouteSearch;
+    if (routeIn) {
+      routeIn.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          doRouteSearch();
+        }
+      };
+    }
+
+    document.querySelectorAll("[data-bus-dir]").forEach((btn) => {
+      btn.onclick = async () => {
+        const d = busUi.directions[Number(btn.dataset.busDir)];
+        if (!d) return;
+        busUi.selectedDir = d;
+        busUi.loadingStops = true;
+        busUi.stops = [];
+        busUi.stopFilter = "";
+        busUi.selectedStopId = "";
+        busUi.error = "";
+        refresh();
+        try {
+          const data = await apiJson(
+            `/api/bus/stops?company=${encodeURIComponent(d.company)}&route=${encodeURIComponent(d.route)}&direction=${encodeURIComponent(d.direction)}&serviceType=${encodeURIComponent(d.serviceType || "1")}`
+          );
+          busUi.stops = Array.isArray(data.stops) ? data.stops : [];
+        } catch (err) {
+          busUi.error = err.message || "讀取巴士站失敗";
+        } finally {
+          busUi.loadingStops = false;
+          refresh();
+        }
+      };
+    });
+
+    const stopFilterEl = document.getElementById("busStopFilter");
+    if (stopFilterEl) {
+      stopFilterEl.oninput = () => {
+        busUi.stopFilter = stopFilterEl.value;
+        const pos = stopFilterEl.selectionStart;
+        refresh();
+        const nextEl = document.getElementById("busStopFilter");
+        if (nextEl) {
+          nextEl.focus();
+          if (typeof pos === "number") nextEl.setSelectionRange(pos, pos);
+        }
+      };
+    }
+
+    const stopSelEl = document.getElementById("busStopSel");
+    if (stopSelEl) stopSelEl.onchange = () => (busUi.selectedStopId = stopSelEl.value);
+
+    const lblEl = document.getElementById("busLabelIn");
+    const offEl = document.getElementById("busOffTimeIn");
+    const winEl = document.getElementById("busWinIn");
+    const walkEl = document.getElementById("busWalkIn");
+    const gapEl = document.getElementById("busGapSel");
+    if (lblEl) lblEl.oninput = () => (busUi.label = lblEl.value);
+    if (offEl) offEl.onchange = () => (busUi.offWorkTime = offEl.value || "17:30");
+    if (winEl) winEl.oninput = () => (busUi.windowBeforeMin = Number(winEl.value) || 30);
+    if (walkEl) walkEl.oninput = () => (busUi.walkMinutes = Number(walkEl.value) || 0);
+    if (gapEl) gapEl.onchange = () => (busUi.notifyGapMin = Number(gapEl.value) || 10);
+
+    const preW = document.getElementById("busPresetWeekday");
+    const preD = document.getElementById("busPresetDaily");
+    if (preW) {
+      preW.onclick = () => {
+        busUi.days = [1, 2, 3, 4, 5];
+        refresh();
+      };
+    }
+    if (preD) {
+      preD.onclick = () => {
+        busUi.days = [0, 1, 2, 3, 4, 5, 6];
+        refresh();
+      };
+    }
+    document.querySelectorAll("[data-bus-day]").forEach((b) => {
+      b.onclick = () => {
+        const n = Number(b.dataset.busDay);
+        const set = new Set(busUi.days);
+        if (set.has(n)) {
+          if (set.size > 1) set.delete(n);
+        } else {
+          set.add(n);
+        }
+        busUi.days = [...set].sort();
+        refresh();
+      };
+    });
+
+    const cancelBtn = document.getElementById("busCancelBtn");
+    if (cancelBtn) {
+      cancelBtn.onclick = () => {
+        busUi.formOpen = false;
+        busUi.error = "";
+        refresh();
+      };
+    }
+
+    const saveBtn = document.getElementById("busSaveBtn");
+    if (saveBtn) {
+      saveBtn.onclick = () => {
+        const dir = busUi.selectedDir;
+        const stopId = stopSelEl?.value || busUi.selectedStopId;
+        const stopObj = busUi.stops.find((s) => s.stopId === stopId);
+        if (!dir || !stopObj) {
+          busUi.error = "請先揀好巴士方向同上車巴士站。";
+          refresh();
+          return;
+        }
+        const newAlert = {
+          id: `bus-${Date.now()}`,
+          enabled: true,
+          label: (lblEl?.value || busUi.label || "收工巴士").trim().slice(0, 50),
+          company: dir.company,
+          route: dir.route,
+          direction: dir.direction,
+          serviceType: dir.serviceType || "1",
+          destName: dir.destName || "",
+          stopId: stopObj.stopId,
+          stopSeq: stopObj.seq || null,
+          stopName: stopObj.nameTc || stopObj.stopId,
+          offWorkTime: offEl?.value || busUi.offWorkTime || "17:30",
+          windowBeforeMin: Math.max(10, Math.min(90, Number(winEl?.value ?? busUi.windowBeforeMin) || 30)),
+          walkMinutes: Math.max(0, Math.min(45, Number(walkEl?.value ?? busUi.walkMinutes) || 6)),
+          notifyGapMin: Math.max(5, Math.min(30, Number(gapEl?.value ?? busUi.notifyGapMin) || 10)),
+          days: busUi.days.length ? [...busUi.days] : [1, 2, 3, 4, 5],
+        };
+        const list = [newAlert, ...getCommuteAlerts()].slice(0, 20);
+        saveCommuteAlerts(list);
+        busUi.formOpen = false;
+        busUi.error = "";
+        busUi.status = `已儲存「${newAlert.label}」(${newAlert.route}｜${newAlert.stopName})，並同步至雲端同自動提醒排程！`;
+        refresh();
+      };
+    }
+
+    document.querySelectorAll("[data-bus-toggle]").forEach((chk) => {
+      chk.onchange = () => {
+        const id = chk.dataset.busToggle;
+        const list = getCommuteAlerts().map((a) => (a.id === id ? { ...a, enabled: chk.checked } : a));
+        saveCommuteAlerts(list);
+        busUi.status = chk.checked ? "已開啟呢條巴士自動提醒。" : "已暫停呢條巴士自動提醒。";
+        refresh();
+      };
+    });
+
+    document.querySelectorAll("[data-bus-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.busDel;
+        const list = getCommuteAlerts().filter((a) => a.id !== id);
+        saveCommuteAlerts(list);
+        delete busUi.liveEtaById[id];
+        busUi.status = "已刪除該巴士提醒。";
+        refresh();
+      };
+    });
+
+    document.querySelectorAll("[data-bus-eta]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.busEta;
+        const alert = getCommuteAlerts().find((a) => a.id === id);
+        if (!alert || busUi.loadingEtaId) return;
+        busUi.loadingEtaId = id;
+        busUi.error = "";
+        busUi.status = "";
+        refresh();
+        try {
+          const q = new URLSearchParams({
+            company: alert.company,
+            route: alert.route,
+            direction: alert.direction,
+            stopId: alert.stopId,
+            serviceType: alert.serviceType || "1",
+            stopSeq: alert.stopSeq !== null && alert.stopSeq !== undefined ? String(alert.stopSeq) : "",
+          });
+          const data = await apiJson(`/api/bus/eta?${q.toString()}`);
+          busUi.liveEtaById[id] = data;
+        } catch (err) {
+          busUi.liveEtaById[id] = { error: err.message || "查詢實時到站失敗" };
+        } finally {
+          busUi.loadingEtaId = "";
+          refresh();
+        }
+      };
+    });
+
+    document.querySelectorAll("[data-bus-push]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.busPush;
+        const alert = getCommuteAlerts().find((a) => a.id === id);
+        if (!alert || busUi.pushingId) return;
+        busUi.pushingId = id;
+        busUi.error = "";
+        busUi.status = "";
+        refresh();
+        try {
+          const data = await apiJson("/api/bus/test-push", {
+            method: "POST",
+            body: alert,
+          });
+          if (data.eta) busUi.liveEtaById[id] = data.eta;
+          busUi.status = `已推送實時巴士提醒去你手機通知中心（${data.preview?.title || alert.route}）！`;
+        } catch (err) {
+          busUi.error = err.message || "測試推播失敗";
+        } finally {
+          busUi.pushingId = "";
+          refresh();
+        }
+      };
+    });
+  }
+
+  function nathanRouteHtml(recentTasks) {
+    const r = routeState.result;
+    let resHtml = "";
+    if (r) {
+      const stepsHtml = (r.steps || [])
+        .map((s) => {
+          if (s.transit) {
+            const bg = s.transit.color || "#2dd4bf";
+            return `
+              <div class="gmp-step transit">
+                <span class="gmp-line-pill" style="background:${esc(bg)}">${esc(s.transit.lineName || s.transit.vehicle || "乘車")}</span>
+                <div class="gmp-step-body">
+                  <b>${esc(s.transit.departureStop)} → ${esc(s.transit.arrivalStop)}</b>
+                  <small>${s.transit.stopCount ? `${s.transit.stopCount} 個站｜` : ""}${esc(s.durationText)}${s.transit.headsign ? `｜往 ${esc(s.transit.headsign)}` : ""}</small>
+                </div>
+              </div>`;
+          }
+          return `
+            <div class="gmp-step">
+              <span class="gmp-step-dot"></span>
+              <div class="gmp-step-body">
+                <span>${esc(s.instruction || (s.mode === "WALK" ? "步行前往下一站" : "繼續前行"))}</span>
+                <small>${[s.distanceText, s.durationText].filter(Boolean).join("・")}</small>
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      resHtml = `
+        <div class="gmp-route-res">
+          <div class="gmp-route-summary">
+            <div><small>預計需時</small><b>${esc(r.durationText)}</b></div>
+            <div><small>總距離</small><b>${esc(r.distanceText || "—")}</b></div>
+            <div><small>交通方式</small><b>${r.travelMode === "TRANSIT" ? "公共交通" : r.travelMode === "DRIVE" ? "駕車" : "步行"}</b></div>
+          </div>
+          ${r.walkBetaNotice ? `<div class="attention-box" style="margin:8px 0"><b>步行路線測試提示（Beta）</b><br><small>步行路線仍屬測試階段，部分行人路、天橋或通道資訊可能未完全覆蓋，請留意現場指示。</small></div>` : ""}
+          <div id="nathanRouteMap" class="gmp-map-canvas"></div>
+          <div class="gmp-steps">${stepsHtml || '<p class="hint">已計算路線，請參閱地圖。</p>'}</div>
+          <div class="row" style="margin-top:10px">
+            <button type="button" class="primary" id="routeToCalBtn">加入行事曆</button>
+            <button type="button" id="routeToTaskBtn">寫 Nathan 行程報告</button>
+          </div>
+          <p class="hint" style="margin-top:6px">來源：Google Maps Routes API｜更新：${esc(r.fetchedAt || "")}</p>
+        </div>`;
+    }
+
+    return `
+      ${nathanCommuteBusHtml()}
+      <div class="card">
+        <div class="gmp-sec-head">
+          <h3>Nathan 實時路線與行程</h3>
+          <span class="be-role-tag evelyn">Google Routes</span>
+        </div>
+        <p class="hint">實時計算香港地鐵、巴士、駕車或步行路線；訂車訂位會先停低等你批准。</p>
+        <div class="row" style="align-items:flex-end">
+          <label style="flex:2"><small>出發地</small><input id="tripFrom" placeholder="例：尖沙咀海港城／銅鑼灣站" value="${esc(routeState.origin)}"></label>
+          <button type="button" id="tripGpsBtn" style="flex:0 0 auto;margin-bottom:10px">目前位置</button>
+        </div>
+        ${routeState.gpsStatus ? `<p class="hint" style="margin-top:-4px">${esc(routeState.gpsStatus)}</p>` : ""}
+        <label><small>目的地</small><input id="tripTo" placeholder="例：西營盤 Pica Pica／中環 IFC" value="${esc(routeState.destination)}"></label>
+        <div class="person-tabs" style="margin:8px 0 12px">
+          ${[
+            ["TRANSIT", "公共交通"],
+            ["DRIVE", "駕車"],
+            ["WALK", "步行"],
+          ]
+            .map(
+              ([m, lbl]) =>
+                `<button type="button" data-route-mode="${m}" class="${routeState.mode === m ? "on" : ""}">${lbl}</button>`
+            )
+            .join("")}
+        </div>
+        <button type="button" class="primary" id="tripComputeBtn" style="width:100%" ${routeState.loading ? "disabled" : ""}>${routeState.loading ? "計算緊實時路線…" : "查實時路線（Google Maps）"}</button>
+        ${routeState.error ? `<p class="bad" style="margin-top:8px">${esc(routeState.error)}</p>` : ""}
+        ${resHtml}
+        <h4 style="margin-top:16px">最近行程工作</h4>
+        ${
+          (recentTasks || [])
+            .map(
+              (t) =>
+                `<p>${esc(t.text)}<br><small>${esc(t.status)}｜${new Date(t.at).toLocaleString("zh-HK")}</small></p>`
+            )
+            .join("") || '<p class="hint">未有行程工作。</p>'
+        }
+      </div>
+    `;
+  }
+
+  async function renderRouteMap(container, route) {
+    if (!container || !route) return;
+    try {
+      await ensureGoogleMapsLoaded();
+      const { Map } = await window.google.maps.importLibrary("maps");
+      const { AdvancedMarkerElement } = await window.google.maps.importLibrary("marker");
+      const { encoding } = await window.google.maps.importLibrary("geometry");
+
+      const center = route.startLocation || route.endLocation || { lat: 22.3027, lng: 114.1772 };
+      const map = new Map(container, {
+        center,
+        zoom: 13,
+        mapId: "DEMO_MAP_ID",
+        gestureHandling: "cooperative",
+        mapTypeControl: false,
+        streetViewControl: false,
+        internalUsageAttributionIds: ["gmp_mcp_codeassist_v1_aistudio"],
+      });
+
+      const bounds = new window.google.maps.LatLngBounds();
+      if (route.encodedPolyline && encoding?.decodePath) {
+        const path = encoding.decodePath(route.encodedPolyline);
+        new window.google.maps.Polyline({
+          path,
+          geodesic: true,
+          strokeColor: "#2dd4bf",
+          strokeOpacity: 0.95,
+          strokeWeight: 5,
+          map,
+        });
+        path.forEach((pt) => bounds.extend(pt));
+      }
+
+      if (route.startLocation) {
+        const sPin = document.createElement("div");
+        sPin.className = "gmp-pin-badge start";
+        sPin.textContent = "起";
+        new AdvancedMarkerElement({ map, position: route.startLocation, title: "出發地", content: sPin });
+        bounds.extend(route.startLocation);
+      }
+      if (route.endLocation) {
+        const ePin = document.createElement("div");
+        ePin.className = "gmp-pin-badge end";
+        ePin.textContent = "終";
+        new AdvancedMarkerElement({ map, position: route.endLocation, title: "目的地", content: ePin });
+        bounds.extend(route.endLocation);
+      }
+      if (!bounds.isEmpty()) map.fitBounds(bounds, 40);
+    } catch (err) {
+      container.innerHTML = `<p class="hint" style="padding:14px">${esc(err.message)}</p>`;
+    }
+  }
+
+  function bindNathanRoute(refresh, createNathanTask) {
+    bindNathanCommuteBus(refresh);
+    const fromEl = document.getElementById("tripFrom");
+    const toEl = document.getElementById("tripTo");
+    const gpsBtn = document.getElementById("tripGpsBtn");
+    const goBtn = document.getElementById("tripComputeBtn");
+
+    if (fromEl) {
+      fromEl.oninput = () => {
+        routeState.origin = fromEl.value;
+        routeState.originLatLng = null;
+      };
+    }
+    if (toEl) {
+      toEl.oninput = () => {
+        routeState.destination = toEl.value;
+        routeState.destLatLng = null;
+      };
+    }
+
+    document.querySelectorAll("[data-route-mode]").forEach((b) => {
+      b.onclick = () => {
+        routeState.mode = b.dataset.routeMode;
+        refresh();
+      };
+    });
+
+    if (gpsBtn) {
+      gpsBtn.onclick = () => {
+        if (!navigator.geolocation) {
+          routeState.gpsStatus = "呢部瀏覽器唔支援定位，請手動輸入出發地。";
+          refresh();
+          return;
+        }
+        routeState.gpsStatus = "讀取緊目前位置…";
+        refresh();
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            routeState.originLatLng = {
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+            };
+            routeState.origin = "目前位置（GPS）";
+            routeState.gpsStatus = `已取得定位（${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)}）`;
+            refresh();
+          },
+          () => {
+            routeState.gpsStatus = "未能取得定位權限，請手動輸入出發地。";
+            refresh();
+          },
+          { enableHighAccuracy: false, timeout: 8000 }
+        );
+      };
+    }
+
+    if (goBtn) {
+      goBtn.onclick = async () => {
+        const origin = (fromEl?.value || routeState.origin || "").trim();
+        const destination = (toEl?.value || routeState.destination || "").trim();
+        if (!origin || !destination) {
+          routeState.error = "請填寫出發地同目的地（或撳「目前位置」）。";
+          refresh();
+          return;
+        }
+        if (routeState.loading) return;
+        routeState.loading = true;
+        routeState.error = "";
+        refresh();
+        try {
+          const data = await apiJson("/api/maps/routes", {
+            method: "POST",
+            body: {
+              origin: routeState.originLatLng ? "" : origin,
+              originLatLng: routeState.originLatLng,
+              destination: routeState.destLatLng ? "" : destination,
+              destLatLng: routeState.destLatLng,
+              mode: routeState.mode,
+            },
+          });
+          routeState.result = data;
+        } catch (err) {
+          routeState.error = err.message || "計算路線失敗";
+        } finally {
+          routeState.loading = false;
+          refresh();
+        }
+      };
+    }
+
+    const toCalBtn = document.getElementById("routeToCalBtn");
+    if (toCalBtn && routeState.result) {
+      toCalBtn.onclick = () => {
+        openCalendarEventSheet({
+          title: "出發去 " + (routeState.destination || "目的地"),
+          location: routeState.destination || "",
+          date: hkTodayIso(),
+          time: "19:00",
+          remindBefore: 30,
+          notes: `由 ${routeState.origin || "出發地"} 出發｜預計 ${routeState.result.durationText}（${routeState.result.distanceText}）`,
+        });
+      };
+    }
+
+    const toTaskBtn = document.getElementById("routeToTaskBtn");
+    if (toTaskBtn && typeof createNathanTask === "function") {
+      toTaskBtn.onclick = () => {
+        const r = routeState.result;
+        const summary = r
+          ? `安排行程：${routeState.origin} → ${routeState.destination}（${r.travelMode}，Google 實時預計 ${r.durationText}／${r.distanceText}）`
+          : `安排行程：${routeState.origin} → ${routeState.destination}`;
+        createNathanTask(summary);
+      };
+    }
+
+    const mapEl = document.getElementById("nathanRouteMap");
+    if (mapEl && routeState.result) {
+      renderRouteMap(mapEl, routeState.result);
+    }
+  }
+
+  /* ---- 4. In-App Calendar (行事曆) + Reminder Push Sync ---- */
+  function hkTodayIso() {
+    const hk = new Date(Date.now() + 8 * 3600 * 1000);
+    return hk.toISOString().slice(0, 10);
+  }
+
+  const calUi = {
+    year: new Date(Date.now() + 8 * 3600 * 1000).getUTCFullYear(),
+    month: new Date(Date.now() + 8 * 3600 * 1000).getUTCMonth(), // 0-11
+    selectedDate: hkTodayIso(),
+  };
+
+  function getCalendarEvents() {
+    return typeof window.__onecorpGetCalendar === "function" ? window.__onecorpGetCalendar() : [];
+  }
+  function saveCalendarEvents(nextList) {
+    if (typeof window.__onecorpSetCalendar === "function") {
+      window.__onecorpSetCalendar(nextList);
+    }
+    syncRemindersToServer().catch(() => {});
+  }
+
+  async function syncRemindersToServer() {
+    if (typeof window.__onecorpIsVerifiedOwner !== "function" || !window.__onecorpIsVerifiedOwner()) return;
+    const calendar = getCalendarEvents();
+    const duties = typeof window.__onecorpGetDuties === "function" ? window.__onecorpGetDuties() : [];
+    const commuteAlerts = getCommuteAlerts();
+    await apiJson("/api/push/sync-reminders", {
+      method: "POST",
+      body: { calendar, duties, commuteAlerts },
+    });
+  }
+
+  function openCalendarEventSheet(initial) {
+    const ev = initial || {
+      id: null,
+      title: "",
+      date: calUi.selectedDate || hkTodayIso(),
+      time: "10:00",
+      location: "",
+      remindBefore: 15,
+      notes: "",
+    };
+    const isEdit = Boolean(ev.id);
+    if (typeof window.__onecorpOpenSheet !== "function") return;
+
+    window.__onecorpOpenSheet(`
+      <h2 class="task-title">${isEdit ? "編輯行程" : "新增行程"}</h2>
+      <p class="hint">行程會同步雲端 Firestore；如已開啟手機通知中心同免費背景喚醒，到鐘前會直接彈提醒。</p>
+      <label><small>行程標題 *</small><input id="calTitle" placeholder="例：牙醫覆診／同朋友食飯" value="${esc(ev.title || "")}"></label>
+      <div class="row">
+        <label><small>日期 *</small><input id="calDate" type="date" value="${esc(ev.date || hkTodayIso())}"></label>
+        <label><small>時間 *</small><input id="calTime" type="time" value="${esc(ev.time || "10:00")}"></label>
+      </div>
+      <label><small>地點（選填・可交 Nathan 查路線）</small><input id="calLoc" placeholder="例：中環 IFC／尖沙咀" value="${esc(ev.location || "")}"></label>
+      <label><small>手機通知提醒</small>
+        <select id="calRemind">
+          ${[
+            [0, "準時提醒"],
+            [15, "提前 15 分鐘"],
+            [30, "提前 30 分鐘"],
+            [60, "提前 1 小時"],
+            [-1, "唔需要提醒"],
+          ]
+            .map(
+              ([v, lbl]) =>
+                `<option value="${v}" ${Number(ev.remindBefore ?? 15) === v ? "selected" : ""}>${lbl}</option>`
+            )
+            .join("")}
+        </select>
+      </label>
+      <label><small>備註</small><textarea id="calNotes" rows="2" placeholder="選填">${esc(ev.notes || "")}</textarea></label>
+      <p id="calErr" class="bad"></p>
+      <button type="button" class="primary" id="calSaveBtn" style="width:100%">${isEdit ? "儲存更改" : "加入行事曆"}</button>
+      ${isEdit ? `<button type="button" class="danger" id="calDelBtn" style="width:100%;margin-top:8px">刪除行程</button>` : ""}
+    `);
+
+    const saveBtn = document.getElementById("calSaveBtn");
+    if (saveBtn) {
+      saveBtn.onclick = () => {
+        const title = document.getElementById("calTitle").value.trim();
+        const date = document.getElementById("calDate").value.trim();
+        const time = document.getElementById("calTime").value.trim() || "09:00";
+        const location = document.getElementById("calLoc").value.trim();
+        const remindBefore = Number(document.getElementById("calRemind").value);
+        const notes = document.getElementById("calNotes").value.trim();
+        const err = document.getElementById("calErr");
+        if (!title) {
+          err.textContent = "請填寫行程標題。";
+          return;
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          err.textContent = "請選擇有效日期。";
+          return;
+        }
+        const list = [...getCalendarEvents()];
+        if (isEdit) {
+          const idx = list.findIndex((x) => String(x.id) === String(ev.id));
+          if (idx >= 0) {
+            list[idx] = { ...list[idx], title, date, time, location, remindBefore, notes };
+          }
+        } else {
+          list.push({
+            id: "ev_" + Date.now(),
+            title,
+            date,
+            time,
+            location,
+            remindBefore,
+            notes,
+          });
+        }
+        list.sort((a, b) => (a.date + " " + a.time).localeCompare(b.date + " " + b.time));
+        calUi.selectedDate = date;
+        calUi.year = Number(date.slice(0, 4));
+        calUi.month = Number(date.slice(5, 7)) - 1;
+        saveCalendarEvents(list);
+        document.getElementById("sheet")?.classList.add("hidden");
+        if (typeof window.__onecorpRenderAll === "function") window.__onecorpRenderAll();
+      };
+    }
+
+    const delBtn = document.getElementById("calDelBtn");
+    if (delBtn && isEdit) {
+      delBtn.onclick = () => {
+        const next = getCalendarEvents().filter((x) => String(x.id) !== String(ev.id));
+        saveCalendarEvents(next);
+        document.getElementById("sheet")?.classList.add("hidden");
+        if (typeof window.__onecorpRenderAll === "function") window.__onecorpRenderAll();
+      };
+    }
+  }
+
+  function calendarHtml() {
+    const events = getCalendarEvents();
+    const today = hkTodayIso();
+    const y = calUi.year;
+    const m = calUi.month;
+    const firstDow = new Date(Date.UTC(y, m, 1)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const eventDates = new Set(events.map((e) => e.date));
+
+    let cells = "";
+    for (let i = 0; i < firstDow; i++) cells += `<div class="cal-cell empty"></div>`;
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      const isSel = iso === calUi.selectedDate;
+      const isToday = iso === today;
+      const hasEv = eventDates.has(iso);
+      cells += `<button type="button" class="cal-cell ${isSel ? "sel" : ""} ${isToday ? "today" : ""}" data-cal-day="${iso}">
+        <span>${d}</span>${hasEv ? '<i class="cal-dot"></i>' : ""}
+      </button>`;
+    }
+
+    const dayEvents = events.filter((e) => e.date === calUi.selectedDate);
+    const upcoming = events.filter((e) => e.date >= today).slice(0, 5);
+
+    const renderEvCard = (e) => `
+      <div class="cal-ev-card">
+        <div class="cal-ev-top">
+          <b>${esc(e.time)}・${esc(e.title)}</b>
+          <span class="cal-ev-rem">${e.remindBefore < 0 ? "無提醒" : e.remindBefore === 0 ? "準時提醒" : `早 ${e.remindBefore} 分鐘`}</span>
+        </div>
+        ${e.location ? `<small class="gmp-addr">地點：${esc(e.location)}</small>` : ""}
+        ${e.notes ? `<small style="display:block;margin-top:2px">${esc(e.notes)}</small>` : ""}
+        <div class="row" style="margin-top:8px">
+          ${e.location ? `<button type="button" class="primary" data-cal-route="${esc(e.id)}">Nathan 查路線</button>` : ""}
+          <button type="button" data-cal-edit="${esc(e.id)}">編輯</button>
+        </div>
+      </div>`;
+
+    return `
+      <div class="card">
+        <div class="gmp-sec-head">
+          <h3>OneCorp 行事曆</h3>
+          <button type="button" class="primary" id="calAddBtn" style="min-height:36px;padding:6px 12px">＋ 新增行程</button>
+        </div>
+        <div class="cal-nav">
+          <button type="button" id="calPrevM">‹</button>
+          <b>${y} 年 ${m + 1} 月</b>
+          <button type="button" id="calTodayBtn">今日</button>
+          <button type="button" id="calNextM">›</button>
+        </div>
+        <div class="cal-dow"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+        <div class="cal-grid">${cells}</div>
+
+        <h4 style="margin-top:14px">${esc(calUi.selectedDate)} 行程（${dayEvents.length}）</h4>
+        ${dayEvents.length ? dayEvents.map(renderEvCard).join("") : `<p class="hint">呢日暫時未有行程，撳右上「＋ 新增行程」記錄。</p>`}
+
+        <h4 style="margin-top:14px">即將到來（全部 ${upcoming.length} 項）</h4>
+        ${
+          upcoming.length
+            ? upcoming
+                .map(
+                  (e) =>
+                    `<div class="kv"><span>${esc(e.date)} ${esc(e.time)}</span><b>${esc(e.title)}</b></div>`
+                )
+                .join("")
+            : `<p class="hint">未來未有已排行程。</p>`
+        }
+      </div>
+      ${pushAndCronCardHtml()}
+    `;
+  }
+
+  function bindCalendar(refresh) {
+    document.getElementById("calAddBtn")?.addEventListener("click", () => openCalendarEventSheet(null));
+    document.getElementById("calPrevM")?.addEventListener("click", () => {
+      calUi.month--;
+      if (calUi.month < 0) {
+        calUi.month = 11;
+        calUi.year--;
+      }
+      refresh();
+    });
+    document.getElementById("calNextM")?.addEventListener("click", () => {
+      calUi.month++;
+      if (calUi.month > 11) {
+        calUi.month = 0;
+        calUi.year++;
+      }
+      refresh();
+    });
+    document.getElementById("calTodayBtn")?.addEventListener("click", () => {
+      const t = hkTodayIso();
+      calUi.selectedDate = t;
+      calUi.year = Number(t.slice(0, 4));
+      calUi.month = Number(t.slice(5, 7)) - 1;
+      refresh();
+    });
+    document.querySelectorAll("[data-cal-day]").forEach((b) => {
+      b.onclick = () => {
+        calUi.selectedDate = b.dataset.calDay;
+        refresh();
+      };
+    });
+    document.querySelectorAll("[data-cal-edit]").forEach((b) => {
+      b.onclick = () => {
+        const ev = getCalendarEvents().find((x) => String(x.id) === b.dataset.calEdit);
+        if (ev) openCalendarEventSheet(ev);
+      };
+    });
+    document.querySelectorAll("[data-cal-route]").forEach((b) => {
+      b.onclick = () => {
+        const ev = getCalendarEvents().find((x) => String(x.id) === b.dataset.calRoute);
+        if (!ev) return;
+        routeState.destination = ev.location;
+        routeState.destLatLng = null;
+        if (typeof window.__onecorpOpenToolTab === "function") window.__onecorpOpenToolTab("trip");
+      };
+    });
+    bindPushAndCronCard(refresh);
+  }
+
+  /* ---- 5. Phone Notification Center (Web Push) + Free Cron Wake ---- */
+  const pushUi = {
+    status: "",
+    subscribed: false,
+    tokens: null,
+    loadingTokens: false,
+  };
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const rawData = window.atob(base64);
+    const out = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) out[i] = rawData.charCodeAt(i);
+    return out;
+  }
+
+  function pushAndCronCardHtml() {
+    const isStandalone =
+      window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    const perm = typeof Notification !== "undefined" ? Notification.permission : "unsupported";
+    const cronUrl = pushUi.tokens?.cronToken
+      ? `${location.origin}/api/cron/run?token=${pushUi.tokens.cronToken}`
+      : "";
+
+    return `
+      <div class="card">
+        <div class="gmp-sec-head">
+          <h3>手機通知中心推送</h3>
+          <span class="be-role-tag ${perm === "granted" && pushUi.subscribed ? "evelyn" : "marcus"}">${perm === "granted" && pushUi.subscribed ? "已開啟" : "未開啟"}</span>
+        </div>
+        <p class="hint">行事曆提醒、Marcus 捷徑草稿、08:30／20:00／21:00 每日工作提醒，直接彈喺 iPhone 通知中心。</p>
+        ${
+          isIOS && !isStandalone
+            ? `<div class="attention-box" style="margin:6px 0 10px"><b>iPhone 必做一步</b><br><small>Apple 規定必須先喺 Safari 撳底部「分享」→「加入主畫面」，再用主畫面 OneCorp 圖示打開，先可以開啟通知中心推送。</small></div>`
+            : ""
+        }
+        ${!supported ? `<p class="warn">目前瀏覽器環境未支援 Web Push（iPhone 請用主畫面 PWA 模式打開）。</p>` : ""}
+        <div class="row">
+          <button type="button" class="primary" id="pushEnableBtn">開啟通知中心提醒</button>
+          <button type="button" id="pushTestBtn">測試彈出通知</button>
+        </div>
+        ${pushUi.status ? `<p class="hint" id="pushStatusMsg" style="margin-top:8px">${esc(pushUi.status)}</p>` : `<p class="hint" id="pushStatusMsg" style="margin-top:6px"></p>`}
+
+        <details class="conv" style="margin-top:10px">
+          <summary>免費背景定時喚醒設定（cron-job.org・免 Firebase Blaze）</summary>
+          <p class="hint">免費網站（如 cron-job.org）每 5 分鐘自動 ping 下面連結，喚醒伺服器檢查你嘅行事曆並彈手機通知，完全免費！</p>
+          ${
+            cronUrl
+              ? `<p><code id="cronWakeUrl" style="word-break:break-all;color:#5eead4;font-size:12px">${esc(cronUrl)}</code></p>
+                 <div class="row">
+                   <button type="button" class="primary" id="copyCronBtn">複製喚醒 URL</button>
+                   <button type="button" id="rotateTokenBtn">重設 Token</button>
+                 </div>`
+              : `<button type="button" id="loadCronTokenBtn" style="width:100%">載入個人專屬喚醒連結（需登入）</button>`
+          }
+          <ol class="hint" style="padding-left:20px;margin-top:8px">
+            <li>免費註冊 <b>cron-job.org</b>（或 UptimeRobot）</li>
+            <li>建立新 Cronjob → URL 貼上面條專屬喚醒連結</li>
+            <li>排程揀「每 5 分鐘」→ 儲存即完成，全年免費自動推提醒！</li>
+          </ol>
+        </details>
+      </div>
+    `;
+  }
+
+  async function loadOwnerTokens(refresh) {
+    if (pushUi.loadingTokens) return;
+    pushUi.loadingTokens = true;
+    try {
+      pushUi.tokens = await apiJson("/api/shortcut/token");
+    } catch (err) {
+      pushUi.status = err.message;
+    } finally {
+      pushUi.loadingTokens = false;
+      if (refresh) refresh();
+    }
+  }
+
+  function bindPushAndCronCard(refresh) {
+    const enableBtn = document.getElementById("pushEnableBtn");
+    const testBtn = document.getElementById("pushTestBtn");
+    const loadBtn = document.getElementById("loadCronTokenBtn");
+    const copyCronBtn = document.getElementById("copyCronBtn");
+    const rotBtn = document.getElementById("rotateTokenBtn");
+
+    if (enableBtn) {
+      enableBtn.onclick = async () => {
+        if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+          pushUi.status = "請先將 OneCorp 加入主畫面，再喺主畫面圖示打開以啟用推送。";
+          refresh();
+          return;
+        }
+        try {
+          pushUi.status = "設定緊手機通知中心…";
+          refresh();
+          const perm = await Notification.requestPermission();
+          if (perm !== "granted") {
+            pushUi.status = "未獲通知權限，請喺手機「設定 → 通知 → OneCorp」開啟允許通知。";
+            refresh();
+            return;
+          }
+          const reg = await navigator.serviceWorker.ready;
+          const { publicKey } = await apiJson("/api/push/vapid-public-key");
+          let sub = await reg.pushManager.getSubscription();
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(publicKey),
+            });
+          }
+          await apiJson("/api/push/subscribe", {
+            method: "POST",
+            body: { subscription: sub.toJSON() },
+          });
+          await syncRemindersToServer();
+          pushUi.subscribed = true;
+          pushUi.status = "已成功連接手機通知中心！你可以撳「測試彈出通知」試下。";
+          if (typeof window.__onecorpSavePushPrefs === "function") {
+            window.__onecorpSavePushPrefs({ enabled: true, updatedAt: new Date().toISOString() });
+          }
+        } catch (err) {
+          pushUi.status = "開啟通知失敗：" + err.message;
+        }
+        refresh();
+      };
+    }
+
+    if (testBtn) {
+      testBtn.onclick = async () => {
+        try {
+          pushUi.status = "發送緊測試通知…";
+          refresh();
+          await apiJson("/api/push/test", { method: "POST" });
+          pushUi.status = "測試通知已發出！請望下手機通知中心。";
+        } catch (err) {
+          pushUi.status = err.message;
+        }
+        refresh();
+      };
+    }
+
+    if (loadBtn) loadBtn.onclick = () => loadOwnerTokens(refresh);
+    if (copyCronBtn) {
+      copyCronBtn.onclick = () => {
+        const url = document.getElementById("cronWakeUrl")?.textContent || "";
+        if (url) copyText(url, copyCronBtn);
+      };
+    }
+    if (rotBtn) {
+      rotBtn.onclick = async () => {
+        try {
+          pushUi.tokens = await apiJson("/api/shortcut/token/rotate", { method: "POST" });
+          pushUi.status = "已重新產生個人專屬 Token（記得更新捷徑同 Cron 連結）。";
+        } catch (err) {
+          pushUi.status = err.message;
+        }
+        refresh();
+      };
+    }
+  }
+
+  /* ---- 6. Lucas Script & Storyboard Studio + Google Flow Copy ---- */
+  const lucasUi = {
+    idea: "",
+    style: "電影感港產寫實",
+    shots: 4,
+    loading: false,
+    error: "",
+  };
+
+  function lucasStudioHtml(episodes) {
+    const styles = ["電影感港產寫實", "日系暖調治癒", "霓虹賽博夜戲", "極速商業短片", "幽默生活日常"];
+    const epsHtml = (episodes || [])
+      .map((ep, ei) => {
+        if (!Array.isArray(ep.sceneList)) {
+          return `<div class="card"><p><b>${esc(ep.title)}</b><br><small>${esc(ep.scenes || "")}</small></p></div>`;
+        }
+        const scenesHtml = ep.sceneList
+          .map(
+            (s, si) => `
+          <div class="lucas-shot">
+            <div class="lucas-shot-head">
+              <b>鏡 ${s.shot}｜${esc(s.camera)}</b>
+              <span>${esc(s.duration)}</span>
+            </div>
+            <p class="lucas-zh"><b>畫面：</b>${esc(s.visualZh)}</p>
+            <p class="lucas-zh"><b>對白／旁白：</b>${esc(s.dialogueZh)}</p>
+            <div class="lucas-prompt-box">${esc(s.flowPrompt)}</div>
+            <div class="row" style="margin-top:8px">
+              <button type="button" data-copy-shot="${ei}:${si}">複製此鏡 Prompt</button>
+              <a class="btn gmp-flow-btn" data-flow-shot="${ei}:${si}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">複製並去 Google Flow ↗</a>
+            </div>
+          </div>`
+          )
+          .join("");
+        return `
+          <div class="card lucas-ep-card">
+            <div class="gmp-sec-head">
+              <h3>${esc(ep.title)}</h3>
+              <span class="be-role-tag claire">${esc(ep.totalDuration || "")}</span>
+            </div>
+            <p class="hint" style="margin-top:0">${esc(ep.logline || "")}（風格：${esc(ep.style || "")}）</p>
+            ${scenesHtml}
+            <div class="row" style="margin-top:10px">
+              <button type="button" class="primary" data-copy-ep="${ei}">複製全套分鏡</button>
+              <a class="btn gmp-flow-btn" data-flow-ep="${ei}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">全套複製 → Google Flow ↗</a>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    return `
+      <div class="card">
+        <div class="gmp-sec-head">
+          <h3>Lucas 劇本與分鏡工作室</h3>
+          <span class="be-role-tag marcus">Google Flow 專用</span>
+        </div>
+        <p class="hint">Lucas 專責幫你寫劇本同拆好每個分鏡 Prompt，唔會喺度燒額度生成影片；撳下面掣即可一鍵複製並直接去 Google Flow 生成！</p>
+        <textarea id="dramaIdea" rows="3" placeholder="俾個短劇意念 Lucas（例：深夜香港茶餐廳，兩位舊朋友重遇嘅 30 秒反轉短劇）">${esc(lucasUi.idea)}</textarea>
+        <div class="row">
+          <label><small>視覺風格</small>
+            <select id="dramaStyle">${styles.map((s) => `<option ${s === lucasUi.style ? "selected" : ""}>${s}</option>`).join("")}</select>
+          </label>
+          <label><small>分鏡數目</small>
+            <select id="dramaShots">${[4, 6].map((n) => `<option value="${n}" ${n === lucasUi.shots ? "selected" : ""}>${n} 個分鏡</option>`).join("")}</select>
+          </label>
+        </div>
+        <button type="button" class="primary" id="dramaBtn" style="width:100%" ${lucasUi.loading ? "disabled" : ""}>${lucasUi.loading ? "Lucas 寫緊劇本＋分鏡…" : "生成劇本＋Google Flow 分鏡"}</button>
+        ${lucasUi.error ? `<p class="bad" style="margin-top:8px">${esc(lucasUi.error)}</p>` : ""}
+      </div>
+      <div id="episodeList">${epsHtml || '<p class="hint">暫未有分鏡，輸入意念交俾 Lucas 開工！</p>'}</div>
+    `;
+  }
+
+  function bindLucasStudio(episodes, saveEpisodes, refresh) {
+    const ideaEl = document.getElementById("dramaIdea");
+    const styleEl = document.getElementById("dramaStyle");
+    const shotsEl = document.getElementById("dramaShots");
+    const btn = document.getElementById("dramaBtn");
+
+    if (ideaEl) ideaEl.oninput = () => (lucasUi.idea = ideaEl.value);
+    if (styleEl) styleEl.onchange = () => (lucasUi.style = styleEl.value);
+    if (shotsEl) shotsEl.onchange = () => (lucasUi.shots = Number(shotsEl.value) || 4);
+
+    if (btn) {
+      btn.onclick = async () => {
+        const idea = (ideaEl?.value || lucasUi.idea || "").trim();
+        if (!idea) {
+          lucasUi.error = "請先寫低短劇意念俾 Lucas。";
+          refresh();
+          return;
+        }
+        if (lucasUi.loading) return;
+        lucasUi.loading = true;
+        lucasUi.error = "";
+        refresh();
+        try {
+          const data = await apiJson("/api/lucas/storyboard", {
+            method: "POST",
+            body: { idea, style: lucasUi.style, shots: lucasUi.shots },
+          });
+          episodes.unshift({
+            id: Date.now(),
+            title: data.title,
+            logline: data.logline,
+            style: data.style,
+            totalDuration: data.totalDuration,
+            scenes: data.scenes.map((s) => `鏡${s.shot}：${s.visualZh}`).join(" → "),
+            sceneList: data.scenes,
+          });
+          lucasUi.idea = "";
+          saveEpisodes(episodes);
+        } catch (err) {
+          lucasUi.error = err.message || "生成失敗";
+        } finally {
+          lucasUi.loading = false;
+          refresh();
+        }
+      };
+    }
+
+    const buildEpPrompt = (ep) =>
+      (ep.sceneList || [])
+        .map((s) => `[Shot ${s.shot} | ${s.duration} | ${s.camera}]\n${s.flowPrompt}`)
+        .join("\n\n");
+
+    document.querySelectorAll("[data-copy-shot]").forEach((b) => {
+      b.onclick = () => {
+        const [ei, si] = b.dataset.copyShot.split(":").map(Number);
+        const s = episodes[ei]?.sceneList?.[si];
+        if (s) copyText(s.flowPrompt, b, "已複製 Prompt ✓");
+      };
+    });
+    document.querySelectorAll("[data-flow-shot]").forEach((a) => {
+      a.onclick = () => {
+        const [ei, si] = a.dataset.flowShot.split(":").map(Number);
+        const s = episodes[ei]?.sceneList?.[si];
+        if (s) copyText(s.flowPrompt, a, "已複製・開啟 Flow ↗");
+      };
+    });
+    document.querySelectorAll("[data-copy-ep]").forEach((b) => {
+      b.onclick = () => {
+        const ep = episodes[Number(b.dataset.copyEp)];
+        if (ep) copyText(buildEpPrompt(ep), b, "已複製全套 ✓");
+      };
+    });
+    document.querySelectorAll("[data-flow-ep]").forEach((a) => {
+      a.onclick = () => {
+        const ep = episodes[Number(a.dataset.flowEp)];
+        if (ep) copyText(buildEpPrompt(ep), a, "已複製・開啟 Flow ↗");
+      };
+    });
+  }
+
+  /* ---- 7. Marcus iOS Shortcuts Guide & Background Sync + Ryan Apple Health ---- */
+  let scGuideTab = "octopus";
+
+  function marcusShortcutsGuideHtml() {
+    const token = pushUi.tokens?.shortcutToken || "";
+    const endpoint = `${location.origin}/api/shortcut/intake`;
+
+    let stepsHtml = "";
+    if (scGuideTab === "octopus") {
+      stepsHtml = `
+        <ol>
+          <li>開 iPhone「捷徑」App → 底部「自動化」→ 右上「＋」</li>
+          <li>觸發條件揀<b>「交易（Transaction）」</b>→ 揀你張<b>八達通</b>（或 Apple Pay 信用卡）→ 揀<b>「立即執行」</b></li>
+          <li>加入動作<b>「取得 URL 內容（Get Contents of URL）」</b></li>
+          <li>URL 貼上面 <code>POST</code> 連結 → 方法揀 <b>POST</b></li>
+          <li>標頭加一欄：Key 填 <code>X-OneCorp-Token</code>，Value 貼上面個人 Token</li>
+          <li>請求內文揀 <b>JSON</b>，加 3 個欄位：<code>amount</code>（揀變數「金額」）、<code>merchant</code>（揀變數「商戶」）、<code>source</code>（填 <code>八達通 Apple Pay</code>）</li>
+          <li>完成！以後一嘟八達通／Apple Pay，背景 1 秒自動送去 Marcus 起草稿，完全唔使彈開網頁！</li>
+        </ol>`;
+    } else if (scGuideTab === "sms") {
+      stepsHtml = `
+        <ol>
+          <li>開 iPhone「捷徑」App →「自動化」→「＋」→ 觸發揀<b>「訊息（Message）」</b></li>
+          <li>「訊息包含」填 <code>HKD</code>（或再開一條填 <code>八達通</code> / <code>ALIPAYHK</code>）→ 揀<b>「立即執行」</b></li>
+          <li>加入動作<b>「取得 URL 內容」</b>→ URL 貼上面 <code>POST</code> 連結 → 方法揀 <b>POST</b></li>
+          <li>標頭加 <code>X-OneCorp-Token</code> 並貼入個人 Token</li>
+          <li>請求內文揀 <b>JSON</b> → Key 填 <code>text</code>，Value 揀變數<b>「捷徑輸入」</b></li>
+          <li>支援滙豐、恒生、中銀、渣打、Mox、ZA、AlipayHK、八達通等香港銀行短訊，全部只起草稿等你確認！</li>
+        </ol>`;
+    } else {
+      stepsHtml = `
+        <ol>
+          <li>iPhone 原生「郵件（Mail）」App 登入你個 Gmail（收銀行／PayMe 電郵）</li>
+          <li>開「捷徑」→「自動化」→「＋」→ 觸發揀<b>「電子郵件（Email）」</b></li>
+          <li>「主旨包含」填 <code>你已付款給</code>（或銀行通知關鍵字如 <code>交易通知</code>）→ 揀<b>「立即執行」</b></li>
+          <li>加入動作<b>「取得 URL 內容」</b>→ 方法 <b>POST</b> → 標頭填 <code>X-OneCorp-Token</code></li>
+          <li>JSON 內文填 Key <code>text</code>，Value 揀變數<b>「捷徑輸入」</b>（全背景送去 Marcus 起草稿，完全免接 Gmail API！）</li>
+        </ol>`;
+    }
+
+    return `
+      <div class="guide">
+        <div class="gmp-sec-head">
+          <h3>背景自動記帳捷徑（八達通／SMS／郵件）</h3>
+          <button type="button" id="pullPendingBtn" style="min-height:34px;padding:4px 10px;font-size:13px">同步背景草稿</button>
+        </div>
+        <p class="hint">真正背景靜默運作，唔會彈出瀏覽器！每筆消費都只會先入 Marcus 草稿，由你親自確認先入帳。</p>
+        <p><small>POST 連結：</small><br><code id="scIntakeUrl">${esc(endpoint)}</code></p>
+        ${
+          token
+            ? `<p><small>個人專屬 Token（放喺 Header <code>X-OneCorp-Token</code>）：</small><br><code id="scTokenVal">${esc(token)}</code></p>
+               <div class="row" style="margin-bottom:10px">
+                 <button type="button" class="primary" id="copyScUrlBtn">複製 POST 連結</button>
+                 <button type="button" id="copyScTokBtn">複製 Token</button>
+               </div>`
+            : `<button type="button" class="primary" id="loadScTokBtn" style="width:100%;margin-bottom:10px">顯示個人專屬 Token（需登入）</button>`
+        }
+        <div class="chip-row">
+          <button type="button" class="chip ${scGuideTab === "octopus" ? "on" : ""}" data-sc-tab="octopus">八達通／Apple Pay</button>
+          <button type="button" class="chip ${scGuideTab === "sms" ? "on" : ""}" data-sc-tab="sms">銀行 SMS／AlipayHK</button>
+          <button type="button" class="chip ${scGuideTab === "mail" ? "on" : ""}" data-sc-tab="mail">Apple 郵件（免接 Gmail）</button>
+        </div>
+        ${stepsHtml}
+      </div>
+    `;
+  }
+
+  function bindMarcusShortcuts(refresh) {
+    document.getElementById("loadScTokBtn")?.addEventListener("click", () => loadOwnerTokens(refresh));
+    document.getElementById("copyScUrlBtn")?.addEventListener("click", (e) => {
+      copyText(`${location.origin}/api/shortcut/intake`, e.currentTarget);
+    });
+    document.getElementById("copyScTokBtn")?.addEventListener("click", (e) => {
+      if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);
+    });
+    document.getElementById("pullPendingBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.textContent = "同步緊…";
+      const count = await pullServerPending(true);
+      btn.textContent = count > 0 ? `已拉取 ${count} 筆 ✓` : "暫無新草稿";
+      setTimeout(() => {
+        if (btn.isConnected) btn.textContent = "同步背景草稿";
+      }, 2000);
+    });
+    document.querySelectorAll("[data-sc-tab]").forEach((b) => {
+      b.onclick = () => {
+        scGuideTab = b.dataset.scTab;
+        refresh();
+      };
+    });
+  }
+
+  async function ocrReceiptFile(file) {
+    const b64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("讀取圖片失敗"));
+      reader.readAsDataURL(file);
+    });
+    if (!pushUi.tokens?.shortcutToken) {
+      pushUi.tokens = await apiJson("/api/shortcut/token");
+    }
+    const res = await fetch("/api/shortcut/intake", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-OneCorp-Token": pushUi.tokens.shortcutToken,
+      },
+      body: JSON.stringify({
+        imageBase64: b64,
+        mimeType: file.type || "image/jpeg",
+        source: "截圖 AI 識別",
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "截圖識別失敗");
+    await pullServerPending(true);
+    return data;
+  }
+
+  /* ---- Ryan Apple Health UI ---- */
+  function ryanHealthHtml(healthLogs, fitnessMap, today) {
+    const h = (healthLogs && healthLogs[today]) || {};
+    const done = Boolean(fitnessMap && fitnessMap[today]);
+    const token = pushUi.tokens?.shortcutToken || "";
+    const endpoint = `${location.origin}/api/health/sync`;
+    const recentDates = Object.keys(healthLogs || {})
+      .sort()
+      .reverse()
+      .slice(0, 7);
+
+    return `
+      <div class="card">
+        <div class="gmp-sec-head">
+          <h3>Coach Ryan 健身與 Apple Health</h3>
+          <span class="be-role-tag evelyn">iOS 健康同步</span>
+        </div>
+        <div class="stat-row" style="margin:8px 0 12px">
+          <div class="stat"><b>${h.steps !== null && h.steps !== undefined ? Number(h.steps).toLocaleString() : "—"}</b><span>今日步數</span></div>
+          <div class="stat"><b>${h.activeKcal !== null && h.activeKcal !== undefined ? h.activeKcal : "—"}</b><span>活動千卡</span></div>
+          <div class="stat"><b>${h.weightKg !== null && h.weightKg !== undefined ? h.weightKg + " kg" : "—"}</b><span>體重</span></div>
+        </div>
+        ${h.sleepHours || h.workoutMinutes ? `<div class="kv"><span>睡眠／運動</span><b>${h.sleepHours ? h.sleepHours + " 小時睡眠" : "—"}｜${h.workoutMinutes ? h.workoutMinutes + " 分鐘運動" : "—"}</b></div>` : ""}
+        <p style="margin-top:10px">今日建議：快走 20 分鐘＋深蹲 3 組。夜晚 20:00 習慣 check。</p>
+        <button type="button" class="${done ? "approve" : "primary"}" id="fitBtn2" style="width:100%">${done ? "今日已打卡 ✓" : "完成打卡"}</button>
+        <p class="hint">累計打卡：${Object.keys(fitnessMap || {}).filter((k) => fitnessMap[k]).length} 日${h.syncedAt ? `｜最近健康同步：${esc(h.syncedAt)}` : ""}。</p>
+
+        <details class="conv" style="margin-top:8px">
+          <summary>手動補記今日健康數據</summary>
+          <div class="be-sim-grid" style="margin-top:8px">
+            <label><small>步數</small><input id="hlSteps" type="number" placeholder="例：8500" value="${esc(h.steps ?? "")}"></label>
+            <label><small>活動卡路里 (kcal)</small><input id="hlKcal" type="number" placeholder="例：420" value="${esc(h.activeKcal ?? "")}"></label>
+            <label><small>體重 (kg)</small><input id="hlWeight" type="number" step="0.1" placeholder="例：70.5" value="${esc(h.weightKg ?? "")}"></label>
+            <label><small>睡眠 (小時)</small><input id="hlSleep" type="number" step="0.1" placeholder="例：7.5" value="${esc(h.sleepHours ?? "")}"></label>
+          </div>
+          <button type="button" class="primary" id="hlSaveBtn" style="width:100%">儲存今日健康數據</button>
+        </details>
+
+        ${
+          recentDates.length
+            ? `<h4 style="margin-top:14px">最近 7 日健康記錄</h4>` +
+              recentDates
+                .map((d) => {
+                  const x = healthLogs[d] || {};
+                  return `<div class="kv"><span>${esc(d)}</span><b>${x.steps ? Number(x.steps).toLocaleString() + " 步" : "—"}${x.activeKcal ? `・${x.activeKcal} kcal` : ""}${x.weightKg ? `・${x.weightKg}kg` : ""}</b></div>`;
+                })
+                .join("")
+            : ""
+        }
+
+        <div class="guide">
+          <h4>點連 iOS「健康（Apple Health）」App？</h4>
+          <p class="hint">網頁 App 唔可以直接讀 Apple Health，用 iPhone 內置「捷徑」每日定時自動讀取並靜默上傳俾 Ryan，最穩陣免費！</p>
+          <p><small>健康同步 POST 連結：</small><br><code>${esc(endpoint)}</code></p>
+          ${
+            token
+              ? `<p><small>Header <code>X-OneCorp-Token</code>：</small><br><code>${esc(token)}</code></p>
+                 <div class="row" style="margin-bottom:8px">
+                   <button type="button" class="primary" id="copyHlUrlBtn">複製連結</button>
+                   <button type="button" id="copyHlTokBtn">複製 Token</button>
+                 </div>`
+              : `<button type="button" id="loadHlTokBtn" style="width:100%;margin-bottom:8px">顯示個人專屬 Token（需登入）</button>`
+          }
+          <ol>
+            <li>開「捷徑」→「自動化」→「＋」→ 揀<b>「特定時間」</b>（例如每晚 20:00）→<b>「立即執行」</b></li>
+            <li>加入動作<b>「尋找健康樣本（Find Health Samples）」</b>，分別搵今日「步數」、「活動能量」、「體重」（計算總和／最新值）</li>
+            <li>加入<b>「取得 URL 內容」</b>→ 貼上面連結 → 方法 <b>POST</b> → 標頭加 <code>X-OneCorp-Token</code></li>
+            <li>JSON 內文填 <code>steps</code>、<code>activeKcal</code>、<code>weightKg</code>、<code>sleepHours</code> → 每日自動匯報俾 Coach Ryan！</li>
+          </ol>
+        </div>
+      </div>
+    `;
+  }
+
+  function bindRyanHealth(healthLogs, saveHealthLogs, toggleTodayFitness, today, refresh) {
+    document.getElementById("fitBtn2")?.addEventListener("click", () => {
+      toggleTodayFitness();
+      refresh();
+    });
+    document.getElementById("hlSaveBtn")?.addEventListener("click", () => {
+      const readNum = (id) => {
+        const v = document.getElementById(id)?.value;
+        if (v === "" || v === undefined || v === null) return null;
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      };
+      healthLogs[today] = {
+        date: today,
+        steps: readNum("hlSteps"),
+        activeKcal: readNum("hlKcal"),
+        weightKg: readNum("hlWeight"),
+        sleepHours: readNum("hlSleep"),
+        syncedAt: new Date().toLocaleString("zh-HK"),
+      };
+      saveHealthLogs(healthLogs);
+      refresh();
+    });
+    document.getElementById("loadHlTokBtn")?.addEventListener("click", () => loadOwnerTokens(refresh));
+    document.getElementById("copyHlUrlBtn")?.addEventListener("click", (e) => {
+      copyText(`${location.origin}/api/health/sync`, e.currentTarget);
+    });
+    document.getElementById("copyHlTokBtn")?.addEventListener("click", (e) => {
+      if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);
+    });
+  }
+
+  /* ---- Background Pending Queue Pull (runs on owner login / manual tap) ---- */
+  async function pullServerPending(forceRefresh) {
+    if (typeof window.__onecorpIsVerifiedOwner !== "function" || !window.__onecorpIsVerifiedOwner()) return 0;
+    try {
+      const data = await apiJson("/api/shortcut/pending");
+      const newDrafts = Array.isArray(data.drafts) ? data.drafts : [];
+      const newHealth = data.health && typeof data.health === "object" ? data.health : {};
+      const healthDates = Object.keys(newHealth);
+      let mergedCount = 0;
+
+      if (newDrafts.length && typeof window.__onecorpMergePendingDrafts === "function") {
+        mergedCount += window.__onecorpMergePendingDrafts(newDrafts);
+      }
+      if (healthDates.length && typeof window.__onecorpMergePendingHealth === "function") {
+        window.__onecorpMergePendingHealth(newHealth);
+        mergedCount += healthDates.length;
+      }
+
+      if (newDrafts.length || healthDates.length) {
+        await apiJson("/api/shortcut/ack", {
+          method: "POST",
+          body: {
+            draftIds: newDrafts.map((d) => d.id),
+            healthDates,
+          },
+        });
+      }
+
+      if (forceRefresh && typeof window.__onecorpRenderAll === "function") {
+        window.__onecorpRenderAll();
+      }
+      return mergedCount;
+    } catch {
+      return 0;
+    }
+  }
+
+  window.addEventListener("onecorp-auth-ready", async () => {
+    try {
+      const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.ready : null;
+      if (reg && reg.pushManager) {
+        const sub = await reg.pushManager.getSubscription();
+        pushUi.subscribed = Boolean(sub);
+        if (sub) {
+          apiJson("/api/push/subscribe", {
+            method: "POST",
+            body: { subscription: sub.toJSON() },
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore SW check error
+    }
+    loadOwnerTokens(null).catch(() => {});
+    await pullServerPending(true);
+    syncRemindersToServer().catch(() => {});
+  });
+
+  /* ---- Public Export ---- */
+  window.OneCorpFeatures = {
+    clairePlacesHtml,
+    bindClairePlaces,
+    nathanRouteHtml,
+    bindNathanRoute,
+    calendarHtml,
+    bindCalendar,
+    openCalendarEventSheet,
+    pushAndCronCardHtml,
+    bindPushAndCronCard,
+    lucasStudioHtml,
+    bindLucasStudio,
+    marcusShortcutsGuideHtml,
+    bindMarcusShortcuts,
+    ocrReceiptFile,
+    ryanHealthHtml,
+    bindRyanHealth,
+    syncRemindersToServer,
+    pullServerPending,
+    reportMapsQuotaExceeded,
+    hkTodayIso,
+  };
+})();

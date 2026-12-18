@@ -39,7 +39,11 @@ service cloud.firestore {
         'memory',
         'showPlates',
         'dutyRan',
-        'holdings'
+        'holdings',
+        'calendar',
+        'commuteAlerts',
+        'healthLogs',
+        'pushPrefs'
       ];
     }
 
@@ -77,7 +81,11 @@ service cloud.firestore {
         || (key == 'dutyRan' && val is map && val.keys().size() <= 500)
         || (key == 'memory' && isValidMemoryValue(val))
         || (key == 'showPlates' && val is bool)
-        || (key == 'holdings' && isValidListOfMaps(val, 100));
+        || (key == 'holdings' && isValidListOfMaps(val, 100))
+        || (key == 'calendar' && isValidListOfMaps(val, 300))
+        || (key == 'commuteAlerts' && isValidListOfMaps(val, 20))
+        || (key == 'healthLogs' && val is map && val.keys().size() <= 400)
+        || (key == 'pushPrefs' && val is map && val.keys().size() <= 20);
     }
 
     function isValidUserDataEntry(data, uid, key) {

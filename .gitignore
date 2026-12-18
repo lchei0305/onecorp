@@ -5,3 +5,5 @@ node_modules/
 firebase-debug.log
 firestore-debug.log
 .DS_Store
+.onecorp-runtime/
+.gmp_cache/

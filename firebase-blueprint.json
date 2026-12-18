@@ -25,7 +25,11 @@
             "memory",
             "showPlates",
             "dutyRan",
-            "holdings"
+            "holdings",
+            "calendar",
+            "commuteAlerts",
+            "healthLogs",
+            "pushPrefs"
           ],
           "description": "State key name matching the {key} document ID."
         },
