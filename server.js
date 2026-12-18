@@ -311,6 +311,7 @@ function parseHkPaymentText(rawText, explicitSource) {
         amount: Number(m[1].replace(/,/g, '')),
         merchant: '退款（唔當開支）',
         source: srcHint || '退款通知',
+        kind: 'refund',
         raw: t.slice(0, 600),
         refund: true,
       };
@@ -318,21 +319,56 @@ function parseHkPaymentText(rawText, explicitSource) {
   }
 
   if (/八達通|Octopus/i.test(t) && /沒有收費|no\s*charge/i.test(t)) {
-    return { amount: 0, merchant: '八達通（沒有收費）', source: '八達通', raw: t.slice(0, 600), ignore: true };
+    return { amount: 0, merchant: '八達通（沒有收費）', source: '八達通', raw: t.slice(0, 600), ignore: true, ignoreReason: '沒有收費，已略過。' };
   }
 
-  // Octopus top-up or deduction
-  let m = t.match(/增值[：:\s]*\+?(?:HKD|HK\$|\$)?\s*([\d,]+\.?\d*)/i);
-  if (m && /八達通|Octopus/i.test(t)) {
-    return {
-      amount: Number(m[1].replace(/,/g, '')),
-      merchant: '八達通增值',
-      source: srcHint || '八達通',
-      raw: t.slice(0, 600),
-    };
+  // Internal wallet top-ups (左手交右手 — ignore to prevent double-counting when spending)
+  if (/PayMe/i.test(t) && /增值|top[\s-]*up|已從.*戶口轉入|從.*銀行轉入|自動增值/i.test(t)) {
+    return { amount: 0, merchant: 'PayMe 增值（內部轉帳）', source: 'PayMe 增值', raw: t.slice(0, 600), ignore: true, ignoreReason: 'PayMe 增值屬內部轉帳，唔當開支。' };
   }
+  if (/AlipayHK|支付寶香港/i.test(t) && /增值|top[\s-]*up|充值/i.test(t)) {
+    return { amount: 0, merchant: 'AlipayHK 增值（內部轉帳）', source: 'AlipayHK 增值', raw: t.slice(0, 600), ignore: true, ignoreReason: 'AlipayHK 增值屬內部轉帳，唔當開支。' };
+  }
+  if (/八達通|Octopus/i.test(t) && /自動增值|auto[\s-]*add|top[\s-]*up|增值/i.test(t)) {
+    return { amount: 0, merchant: '八達通增值（內部轉帳）', source: '八達通增值', raw: t.slice(0, 600), ignore: true, ignoreReason: '八達通增值屬內部轉帳，待拍卡消費時再計。' };
+  }
+
+  // Incoming money / reimbursements / salary -> record as kind: 'income'
+  const isIncoming = /你已收到|收到.*(?:款項|轉賬|轉帳|轉數快|過數)|已存入|已收款|已向你過數|向你過數|已過數給你|paid you|sent you|credited to your|incoming\s*fps|轉數快收款|出糧|薪金|月薪|salary|payroll/i.test(t)
+    && !/你已付款|你已向.{1,40}過數|付款給|已支付|已轉賬|已轉帳|直接付款授權|you paid|you have paid|debited/i.test(t);
+  if (isIncoming) {
+    const amtM = t.match(/(?:港幣|HKD|HK\$|\$)\s*([\d,]+\.?\d*)/i);
+    if (amtM) {
+      const isSalary = /出糧|薪金|月薪|salary|payroll/i.test(t);
+      const isPayMe = /PayMe|過數/i.test(t);
+      const isFps = /轉數快|\bFPS\b|Faster Payment/i.test(t);
+      let sender = '';
+      if (isSalary) {
+        sender = '出糧／薪金';
+      } else {
+        sender =
+          (t.match(/(?:^|\n|交易\s+)([^\n。\-:：]{1,40}?)\s*(?:已向你過數|向你過數|已過數給你)/)
+            || t.match(/收到\s*([^\n,，。()]{1,40}?)\s*(?:過數|轉賬|轉帳|轉數快|付款)/)
+            || t.match(/([A-Za-z0-9\u4e00-\u9fff &.'\-]{2,40}?)\s+(?:paid|sent)\s+you/i)
+            || t.match(/(?:付款人|匯款人|from)[：:\s]+([^\n,，。()]{1,40})/i)
+            || [])[1] || '';
+        sender = sender.replace(/^(?:PayMe\s*by\s*HSBC|交易|通知)\s*/i, '').trim();
+      }
+      const label = sender || (isPayMe ? 'PayMe 收款' : isFps ? '轉數快收款' : '銀行入帳');
+      return {
+        amount: Number(amtM[1].replace(/,/g, '')),
+        merchant: isSalary ? label : `${label}${isPayMe && !/PayMe/i.test(label) ? '（PayMe 回水／收款）' : ''}`.slice(0, 60),
+        source: srcHint || (isSalary ? '出糧入帳' : isPayMe ? 'PayMe 收款' : isFps ? '轉數快收款' : '銀行入帳'),
+        kind: 'income',
+        raw: t.slice(0, 600),
+      };
+    }
+    return { amount: 0, merchant: '收款通知', source: srcHint || '收款通知', raw: t.slice(0, 600), ignore: true, ignoreReason: '認唔到收款金額，已略過。' };
+  }
+
+  // Octopus spending
   if (/八達通|Octopus/i.test(t)) {
-    m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+    const m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
     if (m) {
       const merch =
         (t.match(/(?:於|在|商戶[：:\s]*|at\s+)([^\n,，。()]{2,40})/i) || [])[1] ||
@@ -341,20 +377,15 @@ function parseHkPaymentText(rawText, explicitSource) {
         amount: Number(m[1].replace(/,/g, '')),
         merchant: merch.trim().slice(0, 60),
         source: srcHint || '八達通',
+        kind: 'expense',
         raw: t.slice(0, 600),
       };
     }
   }
 
-  // Skip incoming received transfers (not expenses)
-  if (/你已收到|收到.*(?:款項|轉賬|轉數快)|已存入|已收款|已向你過數|向你過數|已過數給你|paid you|sent you|credited to your|incoming\s*fps|轉數快收款/i.test(t)
-    && !/你已付款|你已向.{1,40}過數|付款給|已支付|已轉賬|you paid|you have paid|debited/i.test(t)) {
-    return { amount: 0, merchant: '收款通知（非開支）', source: srcHint || '收款通知', raw: t.slice(0, 600), ignore: true };
-  }
-
   // AlipayHK (SMS & Gmail, Chinese & English)
   if (/AlipayHK|支付寶香港/i.test(t)) {
-    m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+    const m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
     if (m) {
       const merch =
         (t.match(/通過\s*([^\n,，。()]{2,40}?)\s*授權/)
@@ -367,6 +398,7 @@ function parseHkPaymentText(rawText, explicitSource) {
         amount: Number(m[1].replace(/,/g, '')),
         merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
         source: srcHint || 'AlipayHK',
+        kind: 'expense',
         raw: t.slice(0, 600),
       };
     }
@@ -388,6 +420,7 @@ function parseHkPaymentText(rawText, explicitSource) {
         amount: Number(amtM[1].replace(/,/g, '')),
         merchant: merch.trim().replace(/\s*via\s*PayMe$/i, '').replace(/[。.,;\-]+$/, '').trim().slice(0, 60),
         source: srcHint || 'PayMe',
+        kind: 'expense',
         raw: t.slice(0, 600),
       };
     }
@@ -395,7 +428,7 @@ function parseHkPaymentText(rawText, explicitSource) {
 
   // FPS / 轉數快 (SMS & Gmail, Chinese & English)
   if (/轉數快|\bFPS\b|Faster Payment/i.test(t)) {
-    m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+    const m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
     if (m) {
       const merch =
         (t.match(/(?:受款人|收款人)[名稱戶口]*[：:\s]+([^\n。()]{1,45})/)
@@ -406,6 +439,7 @@ function parseHkPaymentText(rawText, explicitSource) {
         amount: Number(m[1].replace(/,/g, '')),
         merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
         source: srcHint || '轉數快 (FPS)',
+        kind: 'expense',
         raw: t.slice(0, 600),
       };
     }
@@ -413,7 +447,7 @@ function parseHkPaymentText(rawText, explicitSource) {
 
   // HK Banks (HSBC / Hang Seng / BOC / SCB / Mox / ZA / Citi / DBS / BEA / AE)
   const bankMatch = t.match(/(HSBC|滙豐|恒生|Hang Seng|中銀|BOCHK|渣打|SCB|Standard Chartered|Mox|ZA Bank|Citibank|花旗|DBS|星展|東亞|BEA|AE|Amex)/i);
-  m = t.match(/(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i) || t.match(/\$\s*([\d,]+\.\d{2})/);
+  const m = t.match(/(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i) || t.match(/\$\s*([\d,]+\.\d{2})/);
   if (m) {
     const isTransfer = /直接付款授權|轉賬|轉帳|transfer|direct debit/i.test(t);
     const merch =
@@ -426,6 +460,7 @@ function parseHkPaymentText(rawText, explicitSource) {
       amount: Number(m[1].replace(/,/g, '')),
       merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
       source: srcHint || (bankMatch ? `${bankMatch[1]} ${isTransfer ? '轉賬通知' : '通知'}` : '捷徑背景通知'),
+      kind: 'expense',
       raw: t.slice(0, 600),
     };
   }
@@ -488,12 +523,48 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     });
   }
 
+  const viaSophie = Boolean(body.viaSophie);
+  const todayIso = typeof body.todayIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.todayIso.trim())
+    ? body.todayIso.trim()
+    : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+
+  const colleagueDirectory =
+    '公司 11 位同事名單（id：專長）：\n' +
+    '- claire（幕僚長）：每日簡報、餐廳搜尋、行程總結、一般行政安排\n' +
+    '- marcus（財務長）：一切記帳、收支、過數、回水、出糧、開支預算、財務風險\n' +
+    '- evelyn（投資長）：股票盯盤、解套追蹤、持股分析、投資策略\n' +
+    '- nathan（營運長）：香港巴士／地鐵路線、交通、下班巴士、出行規劃\n' +
+    '- ryan（健身教練）：運動訓練、跑步、健身打卡、步數／體重／睡眠健康\n' +
+    '- lucas（編劇導演）：短劇劇本、分鏡、Google Flow Prompt\n' +
+    '- alan（私人導師）：學習解釋、教材、知識講解\n' +
+    '- vance（風水師）：風水、擇日、運程\n' +
+    '- victoria（Career Coach）：工作事業、轉工、面試、履歷\n' +
+    '- harrison（心理醫生）：情緒壓力、心情傾訴、心理支援\n' +
+    '- sophie（秘書）：純粹問公司點用或未指定專項嘅雜務';
+
   const systemInstruction =
-    `你係 OneCorp 嘅${role}${colleague ? `（${colleague}）` : ''}，用自然香港繁體中文（廣東話書面／口語適中）回覆老闆 Lam。` +
-    '格式：第一行一定係「結論先行：…」，其後精簡分點、卡片式匯報，唔好長篇大論。' +
-    '長期記憶能力：你一定要主動參考下面提供嘅「老闆已記住習慣」同「老闆實時近況」（例如下班時間、常搭巴士、行程、持股），唔好當自己唔記得。' +
-    '自動學習規則：如果老闆今次講嘅內容包含值得長期記住嘅個人習慣、作息、下班時間、通勤路線、飲食喜好、預算目標、重要日程、人際或個人事項（而且上面記憶未有記低），喺回覆最尾另起新行，逐條輸出隱藏標記：[[MEMORY_ADD: 類別 | 一句精簡要記住嘅內容]]（類別限選：習慣、通勤、喜好、日程、財務、健康、重要事項；每次最多 2 條；若冇新嘅長期習慣或事項就完全唔好輸出此標記）。' +
-    '紅線：唔好虛構即時股價、空位或新聞；涉及郁錢、股票買賣、餐廳訂位，只能建議並標明「等你批准先執行」。';
+    (viaSophie
+      ? `你係 OneCorp 秘書 Sophie，同時會即時分派並由最合適嘅專責同事直接落手處理老闆 Lam 嘅吩咐（今日香港日期：${todayIso}）。\n${colleagueDirectory}\n` +
+        '分派規則：請根據老闆真正語意（包括香港廣東話口語，例如「收到朋友過數38蚊」「頭先食飯洗咗65蚊」必屬 marcus；「聽晚7點食飯提我」屬 claire；「跑咗5K」屬 ryan），喺回覆最尾輸出隱藏標記：[[ASSIGN: 同事id]]，並直接以該專責同事嘅專業角度簡潔匯報處理結果（第一句可寫「結論先行：Sophie 已轉交 Marcus 幫你記好…」）。\n'
+      : `你係 OneCorp 嘅${role}${colleague ? `（${colleague}）` : ''}，用自然香港繁體中文（廣東話口語／書面適中）回覆老闆 Lam（今日香港日期：${todayIso}）。\n`) +
+    '格式：第一行一定係「結論先行：…」，其後精簡分點、卡片式匯報，唔好長篇大論。\n' +
+    '長期記憶能力：一定要主動參考「老闆已記住習慣」同「老闆實時近況」（下班時間、常搭巴士、行程、持股、收支），唔好當自己唔記得。\n' +
+    '實際執行動作（重要！只要老闆講到以下事項，必須喺回覆最尾另起新行輸出對應隱藏標記，App 會自動寫入系統，唔會只講唔做）：\n' +
+    '1. 記帳動作（開支／收入／朋友過數／回水／出糧／買嘢食飯）：\n' +
+    '   [[LEDGER: expense或income | 純數字金額 | 簡短商戶或項目名稱 | YYYY-MM-DD]]\n' +
+    '   例子：老闆講「啱啱收到朋友過數38蚊」→ 輸出 [[LEDGER: income | 38 | 朋友過數 | ' + todayIso + ']]；\n' +
+    '   例子：老闆講「頭先茶餐廳食咗62.5蚊」→ 輸出 [[LEDGER: expense | 62.5 | 茶餐廳 | ' + todayIso + ']]。\n' +
+    '   （注意：PayMe／AlipayHK／八達通增值屬內部轉帳，唔好輸出 LEDGER。）\n' +
+    '2. 行事曆動作（約咗人、提醒幾點做咩、日程）：\n' +
+    '   [[CALENDAR: YYYY-MM-DD | HH:MM | 行程標題 | 地點(無就留空)]]\n' +
+    '3. 運動健康打卡動作（做完運動、跑步、打卡、報體重步數）：\n' +
+    '   [[HEALTH: done或none | 步數(無就留空) | 體重kg(無就留空)]]\n' +
+    '4. 長期記憶動作（值得長期記住嘅習慣、喜好、作息、重要事項，每次最多 2 條，冇就唔好輸出）：\n' +
+    '   [[MEMORY_ADD: 類別 | 一句精簡內容]]（類別限選：習慣、通勤、喜好、日程、財務、健康、重要事項）\n' +
+    '5. 需唔需要老闆「批准」（非常重要！）：\n' +
+    '   只有真正涉及「紅線決策」（例如：買賣股票／加注建議、幫手訂餐廳／訂車、大額財務調動、要老闆拍板先可以繼續嘅方案）先輸出 [[NEEDS_APPROVAL: yes]]；\n' +
+    '   一般日常記帳、加行事曆、運動打卡、查資料、問答、建議整理，全部直接完成，輸出 [[NEEDS_APPROVAL: no]]，唔好無謂要求老闆批准！\n' +
+    '紅線：唔好虛構即時股價、空位或新聞；涉及股票買賣、餐廳訂位或大額郁錢，只能建議並標明等你批准。';
 
   const memoryLines = [];
   if (memory.avoid) memoryLines.push(`忌口／避開：${memory.avoid}`);
@@ -521,22 +592,97 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       return res.status(502).json({ error: 'Gemini 未有回傳文字內容，請稍後再試。' });
     }
     const allowedCats = new Set(['習慣', '通勤', '喜好', '日程', '財務', '健康', '重要事項']);
+    const allowedColleagues = new Set([
+      'claire', 'marcus', 'evelyn', 'alan', 'vance', 'nathan',
+      'lucas', 'victoria', 'harrison', 'sophie', 'ryan',
+    ]);
     const learnedMemories = [];
+    const actions = [];
+    let routedColleague = null;
+    let needsApproval = null;
     const cleanedLines = [];
+
     for (const line of rawText.split('\n')) {
-      const m = line.trim().match(/^\[\[MEMORY_ADD:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*\]\]$/);
-      if (m) {
-        const cat = allowedCats.has(m[1].trim()) ? m[1].trim() : '習慣';
-        const txt = m[2].trim().slice(0, 120);
+      const trimmed = line.trim();
+      let matched = false;
+
+      const memM = trimmed.match(/^\[\[MEMORY_ADD:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*\]\]$/i);
+      if (memM) {
+        matched = true;
+        const cat = allowedCats.has(memM[1].trim()) ? memM[1].trim() : '習慣';
+        const txt = memM[2].trim().slice(0, 120);
         if (txt && learnedMemories.length < 3) {
           learnedMemories.push({ category: cat, text: txt });
         }
-      } else {
-        cleanedLines.push(line);
       }
+
+      const assignM = !matched && trimmed.match(/^\[\[ASSIGN:\s*([a-z]+)\s*\]\]$/i);
+      if (assignM) {
+        matched = true;
+        const cid = assignM[1].toLowerCase();
+        if (allowedColleagues.has(cid)) routedColleague = cid;
+      }
+
+      const appM = !matched && trimmed.match(/^\[\[NEEDS_APPROVAL:\s*(yes|no|true|false)\s*\]\]$/i);
+      if (appM) {
+        matched = true;
+        needsApproval = /^yes|true$/i.test(appM[1]);
+      }
+
+      const ledgerM = !matched && trimmed.match(/^\[\[LEDGER:\s*(expense|income)\s*\|\s*([\d,.]+)\s*\|\s*([^|\]]+?)(?:\s*\|\s*([^\]]*))?\s*\]\]$/i);
+      if (ledgerM) {
+        matched = true;
+        const amt = Number(String(ledgerM[2]).replace(/,/g, ''));
+        const merch = ledgerM[3].trim().slice(0, 60);
+        const dt = (ledgerM[4] || '').trim();
+        if (Number.isFinite(amt) && amt > 0 && merch) {
+          actions.push({
+            type: 'ledger',
+            kind: ledgerM[1].toLowerCase() === 'income' ? 'income' : 'expense',
+            amount: Math.round(amt * 100) / 100,
+            merchant: merch,
+            date: /^\d{4}-\d{2}-\d{2}$/.test(dt) ? dt : todayIso,
+          });
+        }
+      }
+
+      const calM = !matched && trimmed.match(/^\[\[CALENDAR:\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(\d{1,2}:\d{2})\s*\|\s*([^|\]]+?)(?:\s*\|\s*([^\]]*))?\s*\]\]$/i);
+      if (calM) {
+        matched = true;
+        const [hh, mm] = calM[2].split(':');
+        actions.push({
+          type: 'calendar',
+          date: calM[1],
+          time: `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`,
+          title: calM[3].trim().slice(0, 60),
+          location: (calM[4] || '').trim().slice(0, 80),
+        });
+      }
+
+      const hlM = !matched && trimmed.match(/^\[\[HEALTH:\s*(done|none)\s*\|\s*([^|\]]*)\s*\|\s*([^\]]*)\s*\]\]$/i);
+      if (hlM) {
+        matched = true;
+        const stepsN = Number(String(hlM[2] || '').replace(/[^\d.]/g, ''));
+        const wtN = Number(String(hlM[3] || '').replace(/[^\d.]/g, ''));
+        actions.push({
+          type: 'health',
+          done: hlM[1].toLowerCase() === 'done',
+          steps: Number.isFinite(stepsN) && stepsN > 0 ? Math.round(stepsN) : null,
+          weightKg: Number.isFinite(wtN) && wtN > 0 && wtN < 300 ? Math.round(wtN * 10) / 10 : null,
+        });
+      }
+
+      if (!matched) cleanedLines.push(line);
     }
+
     const text = cleanedLines.join('\n').trim();
-    return res.json({ text: text || rawText, learnedMemories });
+    return res.json({
+      text: text || rawText,
+      learnedMemories,
+      routedColleague,
+      needsApproval,
+      actions,
+    });
   } catch (err) {
     const status = Number(err?.status || err?.statusCode) || 502;
     const msg = String(err?.message || '');
@@ -1038,7 +1184,7 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
     return res.status(400).json({ error: '認唔到金額，請檢查捷徑傳入嘅金額或通知文字。' });
   }
   if (parsed.ignore) {
-    return res.json({ ok: true, ignored: true, message: '沒有收費，已略過。' });
+    return res.json({ ok: true, ignored: true, message: parsed.ignoreReason || '內部轉帳或沒有收費，已略過。' });
   }
 
   const pending = readRuntimeJson('pending.json', { drafts: [], health: {}, recentFingerprints: [] });
@@ -1054,16 +1200,18 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
     return 'other';
   };
   const isGenericMerchant = (m) =>
-    !m || /^(PayMe 消費|AlipayHK 消費|轉數快付款|八達通消費|Apple Pay \/ 八達通消費|未識別商戶|.+簽帳)$/.test(String(m).trim());
+    !m || /^(PayMe 消費|PayMe 收款|AlipayHK 消費|轉數快付款|轉數快收款|八達通消費|Apple Pay \/ 八達通消費|未識別商戶|.+簽帳|.+轉賬)$/.test(String(m).trim());
 
   const now = Date.now();
   const DEDUP_WINDOW_MS = 20 * 60 * 1000;
   const incomingProvider = detectProvider(parsed.source, parsed.raw);
   const incomingRefund = Boolean(parsed.refund);
+  const incomingKind = parsed.kind || (incomingRefund ? 'refund' : 'expense');
 
   const isSameTxn = (x) => {
     if (!x || x.amount !== parsed.amount) return false;
     if (Boolean(x.refund) !== incomingRefund) return false;
+    if ((x.kind || (x.refund ? 'refund' : 'expense')) !== incomingKind) return false;
     if (Math.abs(now - (x.at || 0)) >= DEDUP_WINDOW_MS) return false;
     const prevProvider = x.provider || detectProvider(x.source, x.raw);
     if (incomingProvider !== 'other' && prevProvider === incomingProvider) return true;
@@ -1104,10 +1252,11 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
     amount: parsed.amount,
     merchant: parsed.merchant,
     source: parsed.source,
+    kind: incomingKind,
     raw: parsed.raw,
     refund: incomingRefund,
     at: now,
-    status: incomingRefund ? '退款待確認' : '待確認',
+    status: incomingRefund ? '退款待確認' : incomingKind === 'income' ? '收入待確認' : '待確認',
   };
 
   pending.drafts.unshift(draft);
@@ -1116,6 +1265,7 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
     amount: parsed.amount,
     provider: incomingProvider,
     merchant: parsed.merchant,
+    kind: incomingKind,
     refund: incomingRefund,
     at: now,
   });
@@ -1124,8 +1274,8 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
 
   // Best-effort notification to iPhone Notification Center
   dispatchWebPush({
-    title: 'Marcus 新記帳草稿（等你確認）',
-    body: `HK$${draft.amount.toFixed(2)}｜${draft.merchant}（${draft.source}）`,
+    title: incomingKind === 'income' ? 'Marcus 新收入／回水草稿（等你確認）' : 'Marcus 新記帳草稿（等你確認）',
+    body: `${incomingKind === 'income' ? '+' : '-'}HK$${draft.amount.toFixed(2)}｜${draft.merchant}（${draft.source}）`,
     url: '/?view=tools&tool=money',
   }).catch(() => {});
 

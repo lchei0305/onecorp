@@ -1353,9 +1353,9 @@
           ${r.walkBetaNotice ? `<div class="attention-box" style="margin:8px 0"><b>步行路線測試提示（Beta）</b><br><small>步行路線仍屬測試階段，部分行人路、天橋或通道資訊可能未完全覆蓋，請留意現場指示。</small></div>` : ""}
           <div id="nathanRouteMap" class="gmp-map-canvas"></div>
           <div class="gmp-steps">${stepsHtml || '<p class="hint">已計算路線，請參閱地圖。</p>'}</div>
-          <div class="row" style="margin-top:10px">
+          <div class="btn-grid-2" style="margin-top:10px">
             <button type="button" class="primary" id="routeToCalBtn">加入行事曆</button>
-            <button type="button" id="routeToTaskBtn">寫 Nathan 行程報告</button>
+            <button type="button" id="routeToTaskBtn">寫行程報告</button>
           </div>
           <p class="hint" style="margin-top:6px">來源：Google Maps Routes API｜更新：${esc(r.fetchedAt || "")}</p>
         </div>`;
@@ -1777,7 +1777,6 @@
             : `<p class="hint">未來未有已排行程。</p>`
         }
       </div>
-      ${pushAndCronCardHtml()}
     `;
   }
 
@@ -1827,7 +1826,6 @@
         if (typeof window.__onecorpOpenToolTab === "function") window.__onecorpOpenToolTab("trip");
       };
     });
-    bindPushAndCronCard(refresh);
   }
 
   /* ---- 5. Phone Notification Center (Web Push) + Free Cron Wake ---- */
@@ -2023,9 +2021,9 @@
             <p class="lucas-zh"><b>畫面：</b>${esc(s.visualZh)}</p>
             <p class="lucas-zh"><b>對白／旁白：</b>${esc(s.dialogueZh)}</p>
             <div class="lucas-prompt-box">${esc(s.flowPrompt)}</div>
-            <div class="row" style="margin-top:8px">
-              <button type="button" data-copy-shot="${ei}:${si}">複製此鏡 Prompt</button>
-              <a class="btn gmp-flow-btn" data-flow-shot="${ei}:${si}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">複製並去 Google Flow ↗</a>
+            <div class="btn-grid-2" style="margin-top:8px">
+              <button type="button" data-copy-shot="${ei}:${si}">複製 Prompt</button>
+              <a class="btn gmp-flow-btn" data-flow-shot="${ei}:${si}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">去 Google Flow ↗</a>
             </div>
           </div>`
           )
@@ -2038,9 +2036,9 @@
             </div>
             <p class="hint" style="margin-top:0">${esc(ep.logline || "")}（風格：${esc(ep.style || "")}）</p>
             ${scenesHtml}
-            <div class="row" style="margin-top:10px">
+            <div class="btn-grid-2" style="margin-top:10px">
               <button type="button" class="primary" data-copy-ep="${ei}">複製全套分鏡</button>
-              <a class="btn gmp-flow-btn" data-flow-ep="${ei}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">全套複製 → Google Flow ↗</a>
+              <a class="btn gmp-flow-btn" data-flow-ep="${ei}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">去 Google Flow ↗</a>
             </div>
           </div>`;
       })
@@ -2188,30 +2186,43 @@
     }
 
     return `
-      <div class="guide">
-        <div class="gmp-sec-head">
-          <h3>背景自動記帳捷徑（八達通／SMS／郵件）</h3>
-          <button type="button" id="pullPendingBtn" style="min-height:34px;padding:4px 10px;font-size:13px">同步背景草稿</button>
-        </div>
-        <p class="hint">真正背景靜默運作，唔會彈出瀏覽器！每筆消費都只會先入 Marcus 草稿，由你親自確認先入帳。</p>
+      <div class="guide settings-guide-block">
+        <p class="hint" style="margin-top:0">真正背景靜默運作，唔會彈出瀏覽器；每筆消費都會先入 Marcus 草稿，等你確認先入帳。</p>
         ${
           token
-            ? `<p><small>完整捷徑 URL（已自動駁好 Token，一鍵複製直接貼入捷徑）：</small><br><code id="scIntakeUrl" style="word-break:break-all">${esc(fullEndpoint)}</code></p>
-               <div class="row" style="margin-bottom:10px">
-                 <button type="button" class="primary" id="copyScUrlBtn">一鍵複製完整 URL</button>
+            ? `<p><small>完整捷徑 URL（已含 Token，直接貼入捷徑即可）：</small><br><code id="scIntakeUrl">${esc(fullEndpoint)}</code></p>
+               <div class="btn-grid-2" style="margin-bottom:10px">
+                 <button type="button" class="primary" id="copyScUrlBtn">複製完整 URL</button>
                  <button type="button" id="copyScTokBtn">淨複製 Token</button>
                </div>`
             : `<p><small>POST 連結：</small><br><code id="scIntakeUrl">${esc(endpoint)}</code></p>
-               <button type="button" class="primary" id="loadScTokBtn" style="width:100%;margin-bottom:10px">顯示並一鍵複製完整 URL（需登入）</button>`
+               <button type="button" class="primary" id="loadScTokBtn" style="width:100%;margin-bottom:10px">顯示並複製完整 URL（需登入）</button>`
         }
         <div class="chip-row">
           <button type="button" class="chip ${scGuideTab === "octopus" ? "on" : ""}" data-sc-tab="octopus">八達通／Apple Pay</button>
           <button type="button" class="chip ${scGuideTab === "sms" ? "on" : ""}" data-sc-tab="sms">銀行 SMS／AlipayHK</button>
-          <button type="button" class="chip ${scGuideTab === "mail" ? "on" : ""}" data-sc-tab="mail">郵件通知</button>
+          <button type="button" class="chip ${scGuideTab === "mail" ? "on" : ""}" data-sc-tab="mail">PayMe／銀行郵件</button>
         </div>
         ${stepsHtml}
       </div>
     `;
+  }
+
+  function bindPullPendingButton(btnId) {
+    const btn = document.getElementById(btnId || "pullPendingBtn");
+    if (!btn) return;
+    btn.onclick = async () => {
+      const orig = btn.dataset.origLabel || btn.textContent;
+      btn.dataset.origLabel = orig;
+      btn.textContent = "同步緊…";
+      btn.disabled = true;
+      const count = await pullServerPending(true);
+      btn.disabled = false;
+      btn.textContent = count > 0 ? `已同步 ${count} 筆 ✓` : "暫無新草稿";
+      setTimeout(() => {
+        if (btn.isConnected) btn.textContent = orig;
+      }, 2000);
+    };
   }
 
   function bindMarcusShortcuts(refresh) {
@@ -2221,20 +2232,12 @@
       const fullUrl = tok
         ? `${location.origin}/api/shortcut/intake?token=${encodeURIComponent(tok)}`
         : `${location.origin}/api/shortcut/intake`;
-      copyText(fullUrl, e.currentTarget, "已複製完整 URL ✓");
+      copyText(fullUrl, e.currentTarget, "已複製 URL ✓");
     });
     document.getElementById("copyScTokBtn")?.addEventListener("click", (e) => {
       if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);
     });
-    document.getElementById("pullPendingBtn")?.addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      btn.textContent = "同步緊…";
-      const count = await pullServerPending(true);
-      btn.textContent = count > 0 ? `已拉取 ${count} 筆 ✓` : "暫無新草稿";
-      setTimeout(() => {
-        if (btn.isConnected) btn.textContent = "同步背景草稿";
-      }, 2000);
-    });
+    bindPullPendingButton("pullPendingBtn");
     document.querySelectorAll("[data-sc-tab]").forEach((b) => {
       b.onclick = () => {
         scGuideTab = b.dataset.scTab;
@@ -2271,12 +2274,10 @@
     return data;
   }
 
-  /* ---- Ryan Apple Health UI ---- */
+  /* ---- Ryan Apple Health UI (daily view — setup guide lives in Settings) ---- */
   function ryanHealthHtml(healthLogs, fitnessMap, today) {
     const h = (healthLogs && healthLogs[today]) || {};
     const done = Boolean(fitnessMap && fitnessMap[today]);
-    const token = pushUi.tokens?.shortcutToken || "";
-    const endpoint = `${location.origin}/api/health/sync`;
     const recentDates = Object.keys(healthLogs || {})
       .sort()
       .reverse()
@@ -2285,18 +2286,18 @@
     return `
       <div class="card">
         <div class="gmp-sec-head">
-          <h3>Coach Ryan 健身與 Apple Health</h3>
-          <span class="be-role-tag evelyn">iOS 健康同步</span>
+          <h3>Coach Ryan 健身健康</h3>
+          <button type="button" id="pullHealthBtn" class="compact-btn">同步健康</button>
         </div>
         <div class="stat-row" style="margin:8px 0 12px">
           <div class="stat"><b>${h.steps !== null && h.steps !== undefined ? Number(h.steps).toLocaleString() : "—"}</b><span>今日步數</span></div>
           <div class="stat"><b>${h.activeKcal !== null && h.activeKcal !== undefined ? h.activeKcal : "—"}</b><span>活動千卡</span></div>
           <div class="stat"><b>${h.weightKg !== null && h.weightKg !== undefined ? h.weightKg + " kg" : "—"}</b><span>體重</span></div>
         </div>
-        ${h.sleepHours || h.workoutMinutes ? `<div class="kv"><span>睡眠／運動</span><b>${h.sleepHours ? h.sleepHours + " 小時睡眠" : "—"}｜${h.workoutMinutes ? h.workoutMinutes + " 分鐘運動" : "—"}</b></div>` : ""}
+        ${h.sleepHours || h.workoutMinutes ? `<div class="kv"><span>睡眠／運動</span><b>${h.sleepHours ? h.sleepHours + " 小時" : "—"}｜${h.workoutMinutes ? h.workoutMinutes + " 分鐘" : "—"}</b></div>` : ""}
         <p style="margin-top:10px">今日建議：快走 20 分鐘＋深蹲 3 組。夜晚 20:00 習慣 check。</p>
         <button type="button" class="${done ? "approve" : "primary"}" id="fitBtn2" style="width:100%">${done ? "今日已打卡 ✓" : "完成打卡"}</button>
-        <p class="hint">累計打卡：${Object.keys(fitnessMap || {}).filter((k) => fitnessMap[k]).length} 日${h.syncedAt ? `｜最近健康同步：${esc(h.syncedAt)}` : ""}。</p>
+        <p class="hint">累計打卡：${Object.keys(fitnessMap || {}).filter((k) => fitnessMap[k]).length} 日${h.syncedAt ? `｜最近同步：${esc(h.syncedAt)}` : ""}。</p>
 
         <details class="conv" style="margin-top:8px">
           <summary>手動補記今日健康數據</summary>
@@ -2320,32 +2321,52 @@
                 .join("")
             : ""
         }
-
-        <div class="guide">
-          <h4>點連 iOS「健康（Apple Health）」App？</h4>
-          <p class="hint">網頁 App 唔可以直接讀 Apple Health，用 iPhone 內置「捷徑」每日定時自動讀取並靜默上傳俾 Ryan，最穩陣免費！</p>
-          ${
-            token
-              ? `<p><small>完整健康同步 URL（已含 Token，一鍵複製貼入捷徑即可）：</small><br><code style="word-break:break-all">${esc(`${endpoint}?token=${encodeURIComponent(token)}`)}</code></p>
-                 <div class="row" style="margin-bottom:8px">
-                   <button type="button" class="primary" id="copyHlUrlBtn">一鍵複製完整 URL</button>
-                   <button type="button" id="copyHlTokBtn">淨複製 Token</button>
-                 </div>`
-              : `<p><small>健康同步 POST 連結：</small><br><code>${esc(endpoint)}</code></p>
-                 <button type="button" id="loadHlTokBtn" style="width:100%;margin-bottom:8px">顯示並一鍵複製完整 URL（需登入）</button>`
-          }
-          <ol>
-            <li>開「捷徑」→「自動化」→「＋」→ 揀<b>「特定時間」</b>（例如每晚 20:00）→ 開啟「自動化」</li>
-            <li>加入動作<b>「尋找健康樣本（Find Health Samples）」</b>，分別搵今日「步數」、「活動能量」、「體重」（計算總和／最新值）</li>
-            <li>加入<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b> → 方式 <b>POST</b></li>
-            <li>JSON 內文填 <code>steps</code>、<code>activeKcal</code>、<code>weightKg</code>、<code>sleepHours</code> → 每日自動匯報俾 Coach Ryan！</li>
-          </ol>
-        </div>
       </div>
     `;
   }
 
+  function ryanHealthGuideHtml() {
+    const token = pushUi.tokens?.shortcutToken || "";
+    const endpoint = `${location.origin}/api/health/sync`;
+    return `
+      <div class="guide settings-guide-block">
+        <p class="hint" style="margin-top:0">透過 iPhone 內置「捷徑」每日定時讀取 Apple Health 並靜默上傳俾 Coach Ryan，完全免費。</p>
+        ${
+          token
+            ? `<p><small>完整健康同步 URL（已含 Token，一鍵複製貼入捷徑）：</small><br><code>${esc(`${endpoint}?token=${encodeURIComponent(token)}`)}</code></p>
+               <div class="btn-grid-2" style="margin-bottom:8px">
+                 <button type="button" class="primary" id="copyHlUrlBtn">複製完整 URL</button>
+                 <button type="button" id="copyHlTokBtn">淨複製 Token</button>
+               </div>`
+            : `<p><small>健康同步 POST 連結：</small><br><code>${esc(endpoint)}</code></p>
+               <button type="button" id="loadHlTokBtn" style="width:100%;margin-bottom:8px">顯示並複製完整 URL（需登入）</button>`
+        }
+        <ol>
+          <li>開「捷徑」→「自動化」→「＋」→ 揀<b>「特定時間」</b>（例如每晚 20:00）→ 開啟「自動化」</li>
+          <li>加入動作<b>「尋找健康樣本（Find Health Samples）」</b>，分別搵今日「步數」、「活動能量」、「體重」</li>
+          <li>加入<b>「取得 URL 內容」</b>→ 貼上上面<b>完整 URL（已含 Token）</b> → 方式 <b>POST</b></li>
+          <li>JSON 內文填 <code>steps</code>、<code>activeKcal</code>、<code>weightKg</code>、<code>sleepHours</code> → 每日自動同步俾 Ryan！</li>
+        </ol>
+      </div>
+    `;
+  }
+
+  function bindRyanHealthGuide(refresh) {
+    document.getElementById("loadHlTokBtn")?.addEventListener("click", () => loadOwnerTokens(refresh));
+    document.getElementById("copyHlUrlBtn")?.addEventListener("click", (e) => {
+      const tok = pushUi.tokens?.shortcutToken || "";
+      const fullUrl = tok
+        ? `${location.origin}/api/health/sync?token=${encodeURIComponent(tok)}`
+        : `${location.origin}/api/health/sync`;
+      copyText(fullUrl, e.currentTarget, "已複製 URL ✓");
+    });
+    document.getElementById("copyHlTokBtn")?.addEventListener("click", (e) => {
+      if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);
+    });
+  }
+
   function bindRyanHealth(healthLogs, saveHealthLogs, toggleTodayFitness, today, refresh) {
+    bindPullPendingButton("pullHealthBtn");
     document.getElementById("fitBtn2")?.addEventListener("click", () => {
       toggleTodayFitness();
       refresh();
@@ -2367,17 +2388,6 @@
       };
       saveHealthLogs(healthLogs);
       refresh();
-    });
-    document.getElementById("loadHlTokBtn")?.addEventListener("click", () => loadOwnerTokens(refresh));
-    document.getElementById("copyHlUrlBtn")?.addEventListener("click", (e) => {
-      const tok = pushUi.tokens?.shortcutToken || "";
-      const fullUrl = tok
-        ? `${location.origin}/api/health/sync?token=${encodeURIComponent(tok)}`
-        : `${location.origin}/api/health/sync`;
-      copyText(fullUrl, e.currentTarget, "已複製完整 URL ✓");
-    });
-    document.getElementById("copyHlTokBtn")?.addEventListener("click", (e) => {
-      if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);
     });
   }
 
@@ -2454,8 +2464,11 @@
     bindLucasStudio,
     marcusShortcutsGuideHtml,
     bindMarcusShortcuts,
+    bindPullPendingButton,
     ocrReceiptFile,
     ryanHealthHtml,
+    ryanHealthGuideHtml,
+    bindRyanHealthGuide,
     bindRyanHealth,
     syncRemindersToServer,
     pullServerPending,

@@ -1008,9 +1008,15 @@ function present(el,c){
  back.position.set(0,0,-2.7);back.scale.setScalar(.92);scene.add(back);
  const p=buildPerson(c.id);p.scale.setScalar(1.28);p.position.set(0,0,-.62);scene.add(p);
  eveningLights(scene,true);
- function resize(){const w=el.clientWidth||340,h=el.clientHeight||330;
-   renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()}
- new ResizeObserver(resize).observe(el);resize();
+ function resize(){
+   const r=el.getBoundingClientRect();
+   const w=Math.max(Math.round(el.clientWidth||r.width||320),160);
+   const h=Math.max(Math.round(el.clientHeight||r.height||280),160);
+   renderer.setSize(w,h,false);
+   renderer.domElement.style.width="100%";
+   renderer.domElement.style.height="100%";
+   camera.aspect=w/h;camera.updateProjectionMatrix()}
+ new ResizeObserver(resize).observe(el);resize();requestAnimationFrame(resize);
  let alive=true;const clock=new THREE.Clock();
  (function loop(){if(!alive)return;requestAnimationFrame(loop);
    const t=clock.getElapsedTime();setPose(p,0,0);
