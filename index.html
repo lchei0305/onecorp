@@ -2,9 +2,9 @@
 <html lang="zh-Hant-HK"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
-<meta name="description" content="OneCorp — Lam 的個人 AI 公司與 3D 辦公室">
+<meta name="description" content="OneCorp — Alex 的個人 AI 公司">
 <meta property="og:title" content="OneCorp">
-<meta property="og:description" content="OneCorp — Lam 的個人 AI 公司與 3D 辦公室">
+<meta property="og:description" content="OneCorp — Alex 的個人 AI 公司">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -19,37 +19,159 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap">
 <link rel="stylesheet" href="styles.css"></head>
 <body>
-<div id="splash" aria-label="OneCorp 開場，撳一下跳過"><div class="splash-box">
+<div id="splash" aria-label="OneCorp"><div class="splash-box">
   <div class="lamp l1"></div><div class="lamp l2"></div><div class="lamp l3"></div><div class="lamp l4"></div>
   <div class="door"><i></i></div><div class="splash-name">OneCorp</div>
 </div></div>
 <header id="appHeader" class="app-header">
-  <div class="header-brand">
-    <button id="brandMarkBtn" class="app-mark" type="button" aria-label="OneCorp 回到辦公室全景" title="OneCorp">
-      <img src="/pwa-192x192.png?v=13" alt="OneCorp" width="44" height="44" referrerpolicy="no-referrer">
-    </button>
-    <div class="header-copy">
-      <div class="header-eyebrow"><span class="brand-word">OneCorp</span><span class="eyebrow-sep" aria-hidden="true">·</span><small id="dateLine"></small></div>
-      <h1 id="greet">晚安，Lam</h1>
-    </div>
+  <div class="header-thin-left">
+    <h1 id="greet">晚安，Alex</h1>
+    <span class="header-thin-dot" aria-hidden="true">·</span>
+    <small id="dateLine"></small>
   </div>
   <div class="header-actions">
     <button id="approvePill" class="approve-pill" type="button" style="display:none"><span class="ap-num">0</span><span>件待批准</span><span class="ap-arrow" aria-hidden="true">›</span></button>
-    <button id="settingsBtn" class="icon-btn" type="button" data-open-settings aria-label="設定" title="設定"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></button>
+    <button id="settingsBtn" class="icon-btn" type="button" data-open-settings aria-label="設定" title="設定"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></button>
     <span id="modeBadge" hidden>本機模式</span>
   </div>
 </header>
 <main>
 <section id="view-office" class="view active">
-  <div class="office-wrap"><div class="office" id="office3d" aria-label="OneCorp 木色辦公室，撳同事名牌吩咐佢"></div>
-    <div class="office-seg" role="tablist">
-      <button data-seg="全景" class="on">全景</button><button data-seg="團隊">團隊</button><button data-seg="休息區">休息區</button>
+  <div class="hq-stage">
+    <canvas id="hqSkyCanvas" class="hq-sky-canvas" aria-hidden="true"></canvas>
+
+    <!-- Minimal floating view controls in upper sky (no hints or captions) -->
+    <div class="hq-top-controls">
+      <button id="plateToggle" class="plate-toggle hq-plate-btn" aria-pressed="true" aria-label="名牌顯示"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+      <div class="office-seg hq-seg" role="tablist">
+        <button data-seg="全景" class="on">全景</button><button data-seg="團隊">團隊</button><button data-seg="休息區">休息區</button>
+      </div>
     </div>
-    <div id="nameplates"></div>
-    <button id="plateToggle" class="plate-toggle" aria-pressed="true" aria-label="顯示或隱藏同事名牌" title="顯示或隱藏名牌"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+
+    <!-- Frameless projected 3D office hovering in the starry night sky -->
+    <div class="office-wrap hq-projected">
+      <div class="office hq-office-canvas" id="office3d" aria-label="OneCorp"></div>
+      <div id="nameplates"></div>
+    </div>
+
+    <!-- Towering OneCorp skyscraper rooted dead-center in the dense miniature houses, projecting upward from the O of CORP -->
+    <div class="hq-city-stage">
+      <!-- Volumetric holographic beam locked 1:1 to the exact O window of CORP (x=233, y=183) -->
+      <svg class="hq-beam-svg" viewBox="0 0 420 270" aria-hidden="true">
+        <defs>
+          <linearGradient id="hqBeamFill" x1="55%" y1="70%" x2="50%" y2="0%">
+            <stop offset="0%" stop-color="#34e0c8" stop-opacity=".50"/>
+            <stop offset="36%" stop-color="#2dd4bf" stop-opacity=".20"/>
+            <stop offset="78%" stop-color="#e3b45c" stop-opacity=".09"/>
+            <stop offset="100%" stop-color="#e3b45c" stop-opacity="0"/>
+          </linearGradient>
+          <linearGradient id="hqBeamCore" x1="56%" y1="68%" x2="50%" y2="2%">
+            <stop offset="0%" stop-color="#b4fff4" stop-opacity=".58"/>
+            <stop offset="42%" stop-color="#34e0c8" stop-opacity=".16"/>
+            <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0"/>
+          </linearGradient>
+          <linearGradient id="hqRayEdgeR" x1="55%" y1="68%" x2="96%" y2="2%">
+            <stop offset="0%" stop-color="#a8fff2" stop-opacity=".95"/>
+            <stop offset="48%" stop-color="#34e0c8" stop-opacity=".44"/>
+            <stop offset="100%" stop-color="#e3b45c" stop-opacity=".04"/>
+          </linearGradient>
+          <linearGradient id="hqRayEdgeL" x1="55%" y1="68%" x2="6%" y2="2%">
+            <stop offset="0%" stop-color="#a8fff2" stop-opacity=".88"/>
+            <stop offset="48%" stop-color="#34e0c8" stop-opacity=".36"/>
+            <stop offset="100%" stop-color="#e3b45c" stop-opacity=".04"/>
+          </linearGradient>
+          <radialGradient id="hqEmitterGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#dcfff9" stop-opacity=".96"/>
+            <stop offset="42%" stop-color="#34e0c8" stop-opacity=".50"/>
+            <stop offset="100%" stop-color="#34e0c8" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <!-- Wide holographic projection fan shooting right & sweeping upward into the floating 3D office -->
+        <polygon class="hq-beam-cone" points="233,186 408,4 14,4 231,179" fill="url(#hqBeamFill)"/>
+        <polygon class="hq-beam-inner" points="233,185 352,4 94,4 232,180" fill="url(#hqBeamCore)"/>
+        <!-- Crisp twin optical boundary rays shooting from the O aperture of CORP -->
+        <path class="hq-ray-line" d="M 233,184 Q 332,144 406,4" fill="none" stroke="url(#hqRayEdgeR)" stroke-width="1.6"/>
+        <path class="hq-ray-line hq-ray-mid" d="M 233,182 Q 258,104 226,4" fill="none" stroke="url(#hqRayEdgeR)" stroke-width="1" stroke-dasharray="4 7"/>
+        <path class="hq-ray-line" d="M 232,180 Q 178,104 16,4" fill="none" stroke="url(#hqRayEdgeL)" stroke-width="1.45"/>
+        <!-- Subtle holographic scan arcs rising in the beam -->
+        <path class="hq-scan-arc" d="M 168,118 Q 228,100 302,118" fill="none" stroke="rgba(127,245,227,.26)" stroke-width="1"/>
+        <path class="hq-scan-arc hq-scan-arc-2" d="M 110,64 Q 214,42 350,64" fill="none" stroke="rgba(227,180,92,.20)" stroke-width="1"/>
+        <!-- Optical aperture flare right inside the O window of CORP -->
+        <circle class="hq-emitter-dot" cx="233" cy="183" r="15" fill="url(#hqEmitterGlow)"/>
+        <circle cx="233" cy="183" r="2.8" fill="#e4fffb"/>
+      </svg>
+
+      <!-- Monumental OneCorp Tower rising from the heart of the miniature houses -->
+      <button id="brandMarkBtn" class="hq-tower-btn" type="button" aria-label="OneCorp">
+        <svg class="onecorp-tower-svg" viewBox="0 0 144 264" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="towerLeftFace" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#f8fbff"/>
+              <stop offset="52%" stop-color="#dce4ef"/>
+              <stop offset="100%" stop-color="#bcc8d9"/>
+            </linearGradient>
+            <linearGradient id="towerRightFace" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#adb9ca"/>
+              <stop offset="55%" stop-color="#8b99ad"/>
+              <stop offset="100%" stop-color="#667488"/>
+            </linearGradient>
+            <linearGradient id="towerTopRim" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#f2f6fb"/>
+              <stop offset="100%" stop-color="#a8b4c4"/>
+            </linearGradient>
+            <linearGradient id="towerPlinthFade" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#06080c" stop-opacity="0"/>
+              <stop offset="100%" stop-color="#05080d" stop-opacity=".88"/>
+            </linearGradient>
+            <filter id="crownGlow" x="-40%" y="-40%" width="180%" height="180%">
+              <feGaussianBlur stdDeviation="2.8" result="blur"/>
+              <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+            </filter>
+          </defs>
+          <!-- Monolith skyscraper core shell extending straight down into the cityscape -->
+          <polygon points="72,10 130,34 130,256 72,264 14,256 14,34" fill="#06080c" stroke="#0d1118" stroke-width="1"/>
+          <!-- Isometric Roof -->
+          <polygon points="72,10 130,34 72,58 14,34" fill="url(#towerTopRim)"/>
+          <polygon points="72,15.5 117.5,34 72,52.5 26.5,34" fill="#070a0f"/>
+          <!-- Glowing Mint-Teal Crown Frame -->
+          <polygon class="tower-crown" points="72,20.5 105.5,34 72,47.5 38.5,34" fill="#091315" stroke="#34e0c8" stroke-width="3.2" stroke-linejoin="miter" filter="url(#crownGlow)"/>
+          <!-- Left Facade: O / N / E in exact isometric projection -->
+          <g transform="translate(14,34) skewY(22.48)">
+            <rect x="0" y="0" width="58" height="202" fill="#05070a"/>
+            <!-- O -->
+            <path fill="url(#towerLeftFace)" fill-rule="evenodd" d="M2,3 H55 V61 H2 Z M18,16 V48 H39 V16 Z"/>
+            <!-- N -->
+            <path fill="url(#towerLeftFace)" d="M2,66 H18 V126 H2 Z M39,66 H55 V126 H39 Z M14,66 H27 L43,126 H30 Z"/>
+            <!-- E -->
+            <path fill="url(#towerLeftFace)" d="M2,131 H55 V145 H19 V154 H48 V167 H19 V176 H55 V190 H2 Z"/>
+          </g>
+          <!-- Right Facade: C / O / R / P in exact isometric projection -->
+          <g transform="translate(72,58) skewY(-22.48)">
+            <rect x="0" y="0" width="58" height="202" fill="#05070a"/>
+            <!-- C -->
+            <path fill="url(#towerRightFace)" d="M3,3 H56 V15 H21 V34 H56 V46 H3 Z"/>
+            <!-- O (illuminated projection aperture window) -->
+            <path fill="url(#towerRightFace)" fill-rule="evenodd" d="M3,51 H56 V94 H3 Z M21,62 V83 H39 V62 Z"/>
+            <rect class="tower-o-aperture" x="21" y="62" width="18" height="21" fill="rgba(52,224,200,.28)" stroke="#6bf3e0" stroke-width="1.3"/>
+            <!-- R -->
+            <path fill="url(#towerRightFace)" fill-rule="evenodd" d="M3,99 H56 V125 H38 L56,142 H37 L21,125 H20 V142 H3 Z M20,108 V116 H38 V108 Z"/>
+            <!-- P -->
+            <path fill="url(#towerRightFace)" fill-rule="evenodd" d="M3,147 H56 V174 H21 V190 H3 Z M21,156 V165 H39 V156 Z"/>
+          </g>
+          <!-- Crisp central vertical spine -->
+          <line x1="72" y1="58" x2="72" y2="262" stroke="#040608" stroke-width="2.2"/>
+          <!-- Atmospheric street-level shadow rooting the base into the city -->
+          <rect x="12" y="218" width="120" height="46" fill="url(#towerPlinthFade)"/>
+        </svg>
+      </button>
+
+      <!-- Foreground dense miniature houses overlapping the street-level foot of OneCorp Tower -->
+      <canvas id="hqCityFrontCanvas" class="hq-city-front-canvas" aria-hidden="true"></canvas>
+    </div>
   </div>
-  <p class="office-caption">撳同事入去吩咐佢・大部分時間坐枱做嘢</p>
-  <div id="pendingBox"></div>
+
+  <!-- Main lower section: Pending Approvals (shown when items await Alex's approval) -->
+  <div id="pendingBox" class="hq-pending-section"></div>
 </section>
 <section id="view-people" class="view">
   <div class="view-head"><h2>同事</h2><button type="button" class="settings-pill" data-open-settings aria-label="打開設定"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span>設定</span></button></div>

@@ -43,6 +43,7 @@ function stripLegacyDemoData(syncCloud){
 if(!localStorage.getItem("onecorp:cleanDemoV1")){stripLegacyDemoData(false);try{localStorage.setItem("onecorp:cleanDemoV1","1")}catch{}}
 const esc=s=>String(s??"").replace(/[&<>\"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 const money=n=>"HK$"+Number(n).toFixed(2), byId=id=>COLLEAGUES.find(c=>c.id===id);
+const colleaguePortraitUrl=id=>`/assets/colleagues/${encodeURIComponent(id||"sophie")}.jpg?v=2`;
 const todayKey=()=>new Date(Date.now()+8*3600*1000).toISOString().slice(0,10);
 
 /* ---- Marcus 付款解析（支援 AlipayHK、PayMe、八達通、香港各大銀行 SMS／電郵） ---- */
@@ -442,7 +443,7 @@ function renderPeople(){
   const c=byId(selectedId),last=tasks.find(t=>t.colleague===c.id),duty=duties.find(d=>d.id===c.id);
   const workN=tasks.filter(t=>t.colleague===c.id).length;
   $("#peopleList").innerHTML=COLLEAGUES.map(x=>{const n=pendingBy(x.id);
-    return`<button data-id="${x.id}" class="${x.id===selectedId?"on":""}">${x.name}${n?`<span class="cnt">${n}</span>`:""}</button>`}).join("");
+    return`<button data-id="${x.id}" class="${x.id===selectedId?"on":""}"><span class="roster-pic"><img src="${colleaguePortraitUrl(x.id)}" alt="${esc(x.name)}" referrerpolicy="no-referrer" loading="lazy"></span><span class="roster-name">${esc(x.name)}</span>${n?`<span class="cnt">${n}</span>`:""}</button>`}).join("");
   $$("#peopleList [data-id]").forEach(b=>b.onclick=()=>{selectedId=b.dataset.id;peopleTab="簡報";reportPage=0;renderPeople();window.scrollTo(0,0)});
   const tabs=`<div class="person-tabs">${["簡報","吩咐 "+c.name,"工作 ("+workN+")"].map(t=>{
     const key=t.startsWith("吩咐")?"吩咐":t.startsWith("工作")?"工作":"簡報";
@@ -1339,7 +1340,7 @@ function renderAll(){
    <div class="stat"><b>${drafts.length}</b><span>記帳草稿</span></div>`;
   {const pend=tasks.filter(t=>t.status==="等你批准").slice(0,3);
   $("#pendingBox").innerHTML=pend.length?`<h3 style="margin-top:16px">等你批准</h3>`+pend.map(t=>{const c=byId(t.colleague);
-   return`<div class="task attention"><b>${c.name}・${c.role}</b><br>${esc(t.text)}
+   return`<div class="task attention"><div class="task-who">${c?`<img class="mini-avatar" src="${colleaguePortraitUrl(c.id)}" alt="${esc(c.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}<b>${c?esc(c.name)+"・"+esc(c.role):""}</b></div>${esc(t.text)}
    <br><small>${esc(t.report.split("\n")[0])}</small>
    <div class="row" style="margin-top:10px"><button class="approve" data-pend-approve="${t.id}">批准・叫佢繼續</button>
    <button data-pend-view="${t.id}">先睇報告</button></div></div>`}).join(""):"";
@@ -1365,8 +1366,8 @@ function renderAll(){
   const shown=tasks.filter(t=>(taskFilter==="全部"||t.status===taskFilter)&&
     (taskColleague==="全部"||byId(t.colleague)?.name===taskColleague));
   $("#taskList").innerHTML=shown.length?shown.map(t=>{const c=byId(t.colleague);
-    return`<div class="task ${t.status==="等你批准"?"attention":""}"><b>${c?c.name:""}</b>｜${esc(t.status)}
-    <br><b class="task-name">${esc(t.text)}</b><br><small>${esc(t.report.split("\n")[0])}</small>
+    return`<div class="task ${t.status==="等你批准"?"attention":""}"><div class="task-who">${c?`<img class="mini-avatar" src="${colleaguePortraitUrl(c.id)}" alt="${esc(c.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}<b>${c?esc(c.name):""}</b><span class="task-st-sep">｜</span><span>${esc(t.status)}</span></div>
+    <b class="task-name">${esc(t.text)}</b><br><small>${esc(t.report.split("\n")[0])}</small>
     <br><small>${new Date(t.at).toLocaleString("zh-HK")}</small>
     <div class="row" style="margin-top:10px">${t.status==="等你批准"?`<button class="approve" data-task-approve="${t.id}">批准・叫佢繼續</button>`:""}
     <button data-task="${t.id}">先睇報告</button></div></div>`}).join("")
@@ -1611,9 +1612,9 @@ $("#settingsBackBtn")?.addEventListener("click",()=>showView(lastNonSettingsView
 $("#approvePill").onclick=()=>showView("tasks");
 $("#sophieBtn").onclick=()=>{
   if(typeof closePrivateCinema==="function")closePrivateCinema(true);
-  openSheet(`<div class="present-stage" id="sheetPresentStage"></div>
-  <h2 style="text-align:center;margin:12px 0 4px">Sophie 秘書</h2>
-  <p class="hint" style="text-align:center">用平時廣東話講想做咩，我自動分派俾啱嘅同事即刻做（記帳、行程、打卡直接完成，唔使逐件批准）。</p>
+  openSheet(`<div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
+  <div class="present-name">Sophie<span>秘書</span></div></div>
+  <p class="hint" style="text-align:center;margin-top:10px">用平時廣東話講想做咩，我自動分派俾啱嘅同事即刻做（記帳、行程、打卡直接完成，唔使逐件批准）。</p>
   <div class="chip-row">${["收到朋友過數38蚊","食午飯洗咗65蚊","搵餐廳","睇股票","今日運動打卡"].map(x=>`<button class="chip sophie-chip">${x}</button>`).join("")}</div>
   <textarea id="sophieText" rows="3" placeholder="例：啱啱收到朋友過數38蚊 ／ 聽晚7點提我銅鑼灣食飯"></textarea>
   <button class="primary" id="sophieGo" style="width:100%">交低俾 Sophie</button>`);
@@ -1624,7 +1625,7 @@ $("#sophieBtn").onclick=()=>{
 $("#sheetClose").onclick=()=>$("#sheet").classList.add("hidden");
 $("#sheet").addEventListener("click",e=>{if(e.target.id==="sheet")$("#sheet").classList.add("hidden")});
 const hour=new Date().getHours();
-$("#greet").textContent=(hour<12?"早晨":hour<18?"午安":"晚安")+"，Lam";
+$("#greet").textContent=(hour<12?"早晨":hour<18?"午安":"晚安")+"，Alex";
 {const d=new Date(),wk="日一二三四五六"[d.getDay()];
  $("#dateLine").textContent=`${d.getMonth()+1}月${d.getDate()}日（${wk}）`}
 $("#brandMarkBtn")?.addEventListener("click",()=>{
