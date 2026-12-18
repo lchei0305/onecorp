@@ -19,7 +19,7 @@ const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))?
 let tasks=store.get("tasks",[]),drafts=store.get("drafts",[]),expenses=store.get("expenses",[]),
  watch=store.get("watch",[]),
  holdings=store.get("holdings",[]),expandedHoldingId=null,
- calendarEvents=store.get("calendar",[]),commuteAlerts=store.get("commuteAlerts",[]),healthLogs=store.get("healthLogs",{}),pushPrefs=store.get("pushPrefs",{}),
+ calendarEvents=store.get("calendar",[]),commuteAlerts=store.get("commuteAlerts",[]),healthLogs=store.get("healthLogs",{}),pushPrefs=store.get("pushPrefs",{}),agentMemories=store.get("agentMemories",[]),
  duties=store.get("duties",null),fitness=store.get("fitness",{}),episodes=store.get("episodes",[]),
  memorySeed=store.get("memory",null),toolTab="calendar",taskFilter="全部",taskColleague="全部",reportTab="簡報",tablePage=0,slideIdx=0;
 if(!duties){duties=COLLEAGUES.map(c=>({id:c.id,on:true,schedule:c.id==="claire"?"每日 08:30":c.id==="evelyn"?"交易時段":c.id==="marcus"?"每晚 21:00 對數":c.id==="ryan"?"朝早訓練／20:00 check":c.id==="sophie"?"全日跟進":"每日"}));store.set("duties",duties)}
@@ -79,15 +79,62 @@ function addDraft(text,silent){
   if(dup&&!silent)alert("疑似重複：同一金額商戶短時間出現兩次，請確認先入帳。");
   return true}
 
+/* ---- AI 同事長期記憶 ＋ 實時近況上下文 ---- */
+function addAgentMemories(items,sourceName){
+  if(!Array.isArray(items)||!items.length)return [];
+  const added=[];
+  const norm=s=>String(s||"").trim().toLowerCase().replace(/\s+/g,"");
+  for(const raw of items){
+    const txt=String(raw?.text||"").trim().slice(0,140);
+    if(!txt)continue;
+    const cat=String(raw?.category||"習慣").trim().slice(0,12)||"習慣";
+    const key=norm(txt);
+    const dupIdx=agentMemories.findIndex(m=>norm(m?.text)===key||(cat==="通勤"&&m?.category==="通勤"&&m?.source==="Nathan"&&sourceName==="Nathan"&&txt.slice(0,12)===String(m.text||"").slice(0,12)));
+    const entry={id:`mem-${Date.now()}-${Math.random().toString(36).slice(2,6)}`,category:cat,text:txt,source:String(sourceName||"AI 同事").slice(0,24),updatedAt:todayKey()};
+    if(dupIdx>=0){agentMemories.splice(dupIdx,1)}
+    agentMemories.unshift(entry);
+    added.push(entry);
+  }
+  if(added.length){
+    agentMemories=agentMemories.slice(0,60);
+    store.set("agentMemories",agentMemories);
+  }
+  return added;
+}
+function buildAgentContext(){
+  const parts=[];
+  const today=todayKey();
+  if(Array.isArray(commuteAlerts)&&commuteAlerts.length){
+    parts.push("常用巴士同下班時間："+commuteAlerts.slice(0,4).map(a=>`${a.label||"收工"}（${a.route} 往${a.destName||""}｜${a.stopName}｜${a.offWorkTime||"17:30"} ${a.windowMode==="after"?"放工後查":a.windowMode==="around"?"前後都查":"放工前查"}｜步行${a.walkMinutes??6}分）`).join("；"));
+  }
+  if(Array.isArray(calendarEvents)&&calendarEvents.length){
+    const upcoming=calendarEvents.filter(e=>e?.date>=today).sort((a,b)=>`${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)).slice(0,5);
+    if(upcoming.length)parts.push("嚟緊日程："+upcoming.map(e=>`${e.date} ${e.time||""} ${e.title}${e.location?`（${e.location}）`:""}`).join("；"));
+  }
+  if(Array.isArray(holdings)&&holdings.length){
+    parts.push("持股清單："+holdings.slice(0,8).map(h=>`${h.code||h.symbol||""}${h.name?`(${h.name})`:""}`).join("、"));
+  }
+  if(Array.isArray(watch)&&watch.length){
+    parts.push("觀察名單："+watch.slice(0,8).map(w=>w.code).filter(Boolean).join("、"));
+  }
+  const hToday=healthLogs&&healthLogs[today];
+  if(hToday&&(hToday.steps||hToday.weight||fitness[today])){
+    parts.push(`今日健康：${fitness[today]?"已運動打卡":"未打卡"}${hToday.steps?`，${hToday.steps}步`:""}${hToday.weight?`，體重${hToday.weight}kg`:""}`);
+  }
+  const recent=tasks.slice(0,4).map(t=>`${byId(t.colleague)?.name||t.colleague}：「${String(t.text||"").slice(0,36)}」(${t.status})`);
+  if(recent.length)parts.push("最近任務："+recent.join("；"));
+  return parts.join("\n").slice(0,1500);
+}
+
 /* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
 async function askGemini(colleague,prompt){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
   const headers={"Content-Type":"application/json"};
   if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken();if(tok)headers.Authorization="Bearer "+tok}
-  const r=await fetch(ep,{method:"POST",headers,body:JSON.stringify({colleague:colleague.id,role:colleague.role,prompt,memory:memorySeed})});
+  const r=await fetch(ep,{method:"POST",headers,body:JSON.stringify({colleague:colleague.id,role:colleague.role,prompt,memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext()})});
   const data=await r.json().catch(()=>({}));
   if(!r.ok){const err=new Error(data.error||("Gemini endpoint "+r.status));err.status=r.status;throw err}
-  return data.text}
+  return {text:data.text||"",learnedMemories:Array.isArray(data.learnedMemories)?data.learnedMemories:[]}}
 function assign(text){let best=null,score=0;
   for(const c of COLLEAGUES){const s=c.keys.filter(k=>text.toLowerCase().includes(k)).length;if(s>score){score=s;best=c}}
   return best||byId("claire")}
@@ -108,11 +155,13 @@ function relayFor(c,text){
 async function createTask(colleague,text,viaSophie){
   const task={id:Date.now(),colleague:colleague.id,text,at:Date.now(),status:"進行中",report:"",feedback:[],relay:relayFor(colleague,text)};
   tasks.unshift(task);store.set("tasks",tasks);renderAll();
-  let report=null,geminiErr=null;
-  try{report=await askGemini(colleague,text)}catch(e){geminiErr=e;console.warn(e)}
+  let aiRes=null,geminiErr=null;
+  try{aiRes=await askGemini(colleague,text)}catch(e){geminiErr=e;console.warn(e)}
   const relayTxt=task.relay.length?`\n接力：${task.relay.map(id=>byId(id).name).join(" → ")} 會跟進查核同總結。`:"";
-  if(report){
-    task.report=report+(relayTxt||"");
+  if(aiRes&&aiRes.text){
+    const learned=addAgentMemories(aiRes.learnedMemories,colleague.name);
+    const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
+    task.report=aiRes.text+memNote+(relayTxt||"");
   }else if(geminiErr){
     task.report=`結論先行：未能呼叫後端 Gemini（${geminiErr.message}）。\n吩咐內容：「${text}」已交俾 ${colleague.name}${viaSophie?"（經 Sophie 分派）":""}。${relayTxt}\n紅線：郁錢、買賣、訂位停低等你批准。`;
   }else{
@@ -120,6 +169,25 @@ async function createTask(colleague,text,viaSophie){
   }
   task.status="等你批准";store.set("tasks",tasks);renderAll();openReport(task);
   return task}
+async function reviseTaskWithFeedback(task,fbText,afterRender){
+  const c=byId(task.colleague)||COLLEAGUES[0];
+  task.feedback.push(fbText);
+  task.status="進行中";
+  store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
+  try{
+    const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${fbText}」\n請按老闆意見修訂匯報；如果老闆提出咗以後要記住嘅習慣、喜好或事情，記得用隱藏標記記低。`);
+    if(aiRes&&aiRes.text){
+      const learned=addAgentMemories(aiRes.learnedMemories,c.name);
+      const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
+      task.report=aiRes.text+memNote;
+    }else{
+      task.report+="\n已按老闆意見修訂："+fbText;
+    }
+  }catch{
+    task.report+="\n已按老闆意見修訂："+fbText;
+  }
+  task.status="等你批准";store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
+}
 function runDuty(c){
   const map={claire:"每日簡報：今日待批准、記帳草稿同自動工作狀態一次過總結。",
     marcus:"每晚對數：檢查待確認草稿同疑似重複，退款唔當開支。",
@@ -210,8 +278,7 @@ function renderPeople(){
     if(rn)rn.onclick=()=>{reportPage=Math.min(nPages-1,reportPage+1);renderPeople()};
     bindExport(c,reportPages(c,last),c.name+" 匯報");
     const ab=$("#approveBtn");if(ab)ab.onclick=()=>{if(last){last.status="已批准";store.set("tasks",tasks);renderAll();renderPeople()}};
-    const fb=$("#fbBtn");if(fb)fb.onclick=()=>{const v=$("#fbText").value.trim();if(!v||!last)return;
-      last.feedback.push(v);last.report+="\\n已按老闆意見修訂："+v;last.status="等你批准";store.set("tasks",tasks);renderAll();renderPeople()};
+    const fb=$("#fbBtn");if(fb)fb.onclick=()=>{const v=$("#fbText").value.trim();if(!v||!last)return;$("#fbText").value="";reviseTaskWithFeedback(last,v,()=>renderPeople())};
     const ob=$("#orderBtn");if(ob)ob.onclick=()=>{const v=$("#orderText").value.trim();if(v)createTask(c,v)}}
   if(peopleTab==="工作"){
     $$("[data-wsub]").forEach(b=>b.onclick=()=>{workSub=b.dataset.wsub;renderPeople()});
@@ -220,7 +287,7 @@ function renderPeople(){
     else if(workSub==="對話"){const mine=tasks.filter(t=>t.colleague===c.id);
       wb.innerHTML=mine.length?mine.map(t=>`<div class="card conv"><b>老闆：</b>${esc(t.text)}<br><small>${new Date(t.at).toLocaleString("zh-HK")}｜${esc(t.status)}</small><details><summary>展開 ${c.name} 回覆</summary><div class="board">${esc(t.report).replace(/\n/g,"<br>")}</div></details>${t.feedback.map(f=>`<p class="fb-line">老闆意見：${esc(f)}</p>`).join("")}</div>`).join("")+`<div class="card"><h3>俾意見</h3><div class="chip-row">${["太貴，平衡啲","唔啱口味，換過","再俾多啲選擇","做得好"].map(x=>`<button class="chip conv-chip">${x}</button>`).join("")}</div><textarea id="convFb" rows="2" placeholder="意見／叫 ${c.name} 點改？"></textarea><button class="primary" id="convFbBtn" style="width:100%">叫佢改</button></div>`:'<p class="hint">未有對話，撳「吩咐」開工。</p>';
       $$(".conv-chip").forEach(b=>b.onclick=()=>{$("#convFb").value=b.textContent});
-      const cfb=$("#convFbBtn");if(cfb)cfb.onclick=()=>{const v=$("#convFb").value.trim(),t=mine[0];if(!v||!t)return;t.feedback.push(v);t.report+="\n已按老闆意見修訂："+v;t.status="等你批准";store.set("tasks",tasks);renderAll();renderPeople()}}
+      const cfb=$("#convFbBtn");if(cfb)cfb.onclick=()=>{const v=$("#convFb").value.trim(),t=mine[0];if(!v||!t)return;$("#convFb").value="";reviseTaskWithFeedback(t,v,()=>renderPeople())}}
     else{wb.innerHTML=moreHtml(c,duty);bindMore(c)}}}
 let workSub="表格";
 function tableHtml(c){
@@ -836,8 +903,7 @@ function openReport(task,tab){
     if(c.id==="evelyn")bindWatch(()=>openReport(task,"表格"))}
   if(reportTab==="對話"){
     $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
-    $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;task.feedback.push(v);
-      task.report+="\n已按老闆意見修訂："+v;task.status="等你批准";store.set("tasks",tasks);renderAll();openReport(task,"對話")}}
+    $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;$("#fbText").value="";reviseTaskWithFeedback(task,v,()=>openReport(task,"對話"))}}
   if(reportTab==="更多"){$("#delTask").onclick=()=>{
     if(!confirm("真係刪除「"+task.text+"」？刪咗冇得復原。"))return;
     tasks=tasks.filter(t=>t.id!==task.id);store.set("tasks",tasks);
@@ -937,12 +1003,23 @@ function renderTools(){
       `<p class="hint" style="margin-bottom:0">喺瀏覽器選單揀「安裝應用程式」或「加入主畫面」即可使用新圖示。</p>`}</div>`;
    const pushCard=window.OneCorpFeatures?window.OneCorpFeatures.pushAndCronCardHtml():"";
    body.innerHTML=`${installCard}${pushCard}
-   <div class="card"><h3>公司記憶</h3>
+   <div class="card"><h3>公司記憶（AI 同事長期記憶）</h3>
+    <p class="hint">你同任何同事傾計、俾意見，或者喺 Nathan 儲存下班巴士時，AI 同事都會自動記住你嘅習慣同重要事項，下次對話自動應用並同步去 Firestore。</p>
     <label><small>唔食咩／忌口</small><input id="memAvoid" placeholder="自己填，例：唔食辣／唔食海鮮" value="${esc(memorySeed.avoid)}"></label>
     <label><small>預算偏好</small><input id="memBudget" placeholder="自己填，例：二人約 HK$500" value="${esc(memorySeed.budget)}"></label>
     <label><small>回覆風格／喜好</small><input id="memStyle" placeholder="自己填，例：精簡卡片、結論先行" value="${esc(memorySeed.style)}"></label>
-    <button class="primary" id="memSave" style="width:100%">儲存記憶</button>
-    <p class="hint" id="memSavedNote">你填咗先會餵俾同事參考；留空就唔會預設任何偏好。</p></div>
+    <button class="primary" id="memSave" style="width:100%">儲存固定偏好</button>
+    <p class="hint" id="memSavedNote"></p>
+    <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+      <h4 style="margin:0 0 6px">已自動記住嘅習慣同事項（${agentMemories.length} 條）</h4>
+      ${agentMemories.length
+        ? agentMemories.map((m,i)=>`<div class="kv" style="align-items:center"><div><span class="be-role-tag claire" style="margin-right:6px;margin-bottom:0">${esc(m.category||"習慣")}</span>${esc(m.text)}<br><small>來源：${esc(m.source||"AI 同事")}｜${esc(m.updatedAt||"")}</small></div><button type="button" data-mem-del="${i}" style="flex:0 0 auto;min-height:34px;padding:4px 10px">忘記</button></div>`).join("")
+        : `<p class="hint">未有自動記憶。直接同 Sophie 或任何同事講你嘅習慣（例：「我平日 17:30 放工」、「下星期五要買禮物」），佢哋就會自動記低！</p>`}
+      <div class="row" style="margin-top:8px">
+        <input id="memQuickIn" placeholder="手動記低一件事（例：平日 17:30 放工）" style="flex:1;margin:0">
+        <button type="button" id="memQuickAdd" style="flex:0 0 auto">記低</button>
+      </div>
+    </div></div>
    <div class="card"><h3>登入</h3><p id="authState" class="hint">${window.__onecorpUser?(window.__onecorpUser.verified?`已登入：${esc(window.__onecorpUser.email||window.__onecorpUser.uid)}，資料同步 Firestore。`:`已登入 ${esc(window.__onecorpUser.email||"")}，請先去收件箱撳驗證連結，再撳「登入」完成啟用。`):window.__onecorpAuth?"已鎖定只限擁有人帳號登入：未登入時資料存本機，驗證登入後同步 Firestore 並啟用後端服務。":"未接 Firebase：本機模式，資料存呢部裝置。接好 Auth／Firestore 後雲端同步。"}</p>
     <input id="email" type="email" placeholder="Email" autocomplete="email" value="${esc(window.__onecorpUser?.email||"")}">
     <input id="password" type="password" placeholder="密碼" autocomplete="current-password">
@@ -974,7 +1051,10 @@ function renderTools(){
     if(window.OneCorpFeatures)window.OneCorpFeatures.bindPushAndCronCard(renderTools);
     if($("#pwaInstallBtn"))$("#pwaInstallBtn").onclick=async()=>{const p=window.__deferredInstallPrompt;if(!p)return;await p.prompt();await p.userChoice;window.__deferredInstallPrompt=null;renderTools()};
     $("#memSave").onclick=()=>{memorySeed={avoid:$("#memAvoid").value,budget:$("#memBudget").value,style:$("#memStyle").value};
-      store.set("memory",memorySeed);const n=$("#memSavedNote");if(n)n.textContent="記憶已儲存並同步！"};
+      store.set("memory",memorySeed);const n=$("#memSavedNote");if(n)n.textContent="固定偏好已儲存並同步！"};
+    $$("[data-mem-del]").forEach(b=>b.onclick=()=>{const i=Number(b.dataset.memDel);if(!Number.isInteger(i))return;agentMemories.splice(i,1);store.set("agentMemories",agentMemories);renderTools()});
+    const mqAdd=$("#memQuickAdd");
+    if(mqAdd)mqAdd.onclick=()=>{const v=($("#memQuickIn")?.value||"").trim();if(!v)return;addAgentMemories([{category:"重要事項",text:v}],"老闆手動");renderTools()};
     const hashWipePin=async(pin,salt)=>{
       const data=new TextEncoder().encode(`onecorp-pin:${salt}:${pin}`);
       const buf=await crypto.subtle.digest("SHA-256",data);
@@ -1094,6 +1174,7 @@ window.__onecorpGetCommuteAlerts=()=>commuteAlerts;
 window.__onecorpSetCommuteAlerts=v=>{commuteAlerts=Array.isArray(v)?v:[];store.set("commuteAlerts",commuteAlerts)};
 window.__onecorpGetDuties=()=>duties;
 window.__onecorpGetMemory=()=>memorySeed;
+window.__onecorpRememberFact=(category,text,source)=>addAgentMemories([{category,text}],source);
 window.__onecorpSavePushPrefs=v=>{pushPrefs=v||{};store.set("pushPrefs",pushPrefs)};
 window.__onecorpOpenSheet=openSheet;
 window.__onecorpRenderAll=renderAll;
@@ -1157,6 +1238,7 @@ window.__onecorpHydrateFromCloud=function(cloudData){
   if(cloudData.fitness&&typeof cloudData.fitness==="object"&&!Array.isArray(cloudData.fitness)){fitness=cloudData.fitness;saveLocal("fitness",fitness)}
   if(Array.isArray(cloudData.episodes)){episodes=cloudData.episodes;saveLocal("episodes",episodes)}
   if(cloudData.memory&&typeof cloudData.memory==="object"&&!Array.isArray(cloudData.memory)){memorySeed=cloudData.memory;saveLocal("memory",memorySeed)}
+  if(Array.isArray(cloudData.agentMemories)){agentMemories=cloudData.agentMemories;saveLocal("agentMemories",agentMemories)}
   if(typeof cloudData.showPlates==="boolean"){
     saveLocal("showPlates",cloudData.showPlates);
     const box=$("#nameplates"),btn=$("#plateToggle");

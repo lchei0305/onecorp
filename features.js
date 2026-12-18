@@ -433,9 +433,40 @@
     gpsStatus: "",
   };
 
+  function loadBusDefaults() {
+    try {
+      const saved = JSON.parse(localStorage.getItem("onecorp:busDefaults") || "null");
+      if (saved && typeof saved === "object") return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return null;
+  }
+
+  function saveBusDefaults(d) {
+    try {
+      localStorage.setItem(
+        "onecorp:busDefaults",
+        JSON.stringify({
+          offWorkTime: d.offWorkTime || "17:30",
+          windowMode: d.windowMode || "after",
+          windowBeforeMin: Number(d.windowBeforeMin) || 30,
+          walkMinutes: Number(d.walkMinutes) ?? 6,
+          notifyGapMin: Number(d.notifyGapMin) || 10,
+          days: Array.isArray(d.days) && d.days.length ? d.days : [1, 2, 3, 4, 5],
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  const initBusDef = loadBusDefaults();
   const busUi = {
     formOpen: false,
-    formMode: "schedule", // "quick" (出街即查下一班) | "schedule" (定時提醒)
+    scheduleExpanded: false,
+    editingId: "",
+    editDraft: null,
     routeInput: "",
     companyFilter: "ALL",
     searchingRoute: false,
@@ -448,12 +479,13 @@
     quickEta: null,
     loadingQuickEta: false,
     label: "收工返屋企",
-    offWorkTime: "17:30",
-    windowMode: "after", // "after" | "before" | "around"
-    windowBeforeMin: 30,
-    walkMinutes: 6,
-    notifyGapMin: 10,
-    days: [1, 2, 3, 4, 5],
+    offWorkTime: initBusDef?.offWorkTime || "17:30",
+    windowMode: initBusDef?.windowMode || "after", // "after" | "before" | "around"
+    windowBeforeMin: initBusDef?.windowBeforeMin || 30,
+    walkMinutes: initBusDef?.walkMinutes ?? 6,
+    notifyGapMin: initBusDef?.notifyGapMin || 10,
+    days: Array.isArray(initBusDef?.days) && initBusDef.days.length ? initBusDef.days : [1, 2, 3, 4, 5],
+    defaultsSeededFromCloud: false,
     error: "",
     status: "",
     liveEtaById: {},
@@ -555,6 +587,19 @@
 
   function nathanCommuteBusHtml() {
     const alerts = getCommuteAlerts();
+    if (!busUi.defaultsSeededFromCloud && alerts.length) {
+      const latest = alerts[0];
+      busUi.defaultsSeededFromCloud = true;
+      if (!initBusDef) {
+        busUi.offWorkTime = latest.offWorkTime || "17:30";
+        busUi.windowMode = latest.windowMode || "after";
+        busUi.windowBeforeMin = latest.windowBeforeMin || 30;
+        busUi.walkMinutes = latest.walkMinutes ?? 6;
+        busUi.notifyGapMin = latest.notifyGapMin || 10;
+        if (Array.isArray(latest.days) && latest.days.length) busUi.days = [...latest.days];
+      }
+    }
+
     const dayLabels = [
       [1, "一"],
       [2, "二"],
@@ -578,6 +623,54 @@
             const winInfo = describeBusWindow(a.offWorkTime, a.windowMode || "before", a.windowBeforeMin || 30);
             const coLabel = a.company === "CTB" ? "城巴" : "九巴";
             const etaStripHtml = renderBusEtaStrip(etaData, a.walkMinutes ?? 6);
+            const isEditing = busUi.editingId === a.id && busUi.editDraft;
+            const ed = isEditing ? busUi.editDraft : null;
+            const edPreview = ed ? describeBusWindow(ed.offWorkTime, ed.windowMode, ed.windowBeforeMin) : null;
+
+            const editBoxHtml = isEditing
+              ? `
+                <div class="bus-wizard" style="margin-top:10px">
+                  <div class="bus-form-grid">
+                    <label><small>提醒名稱</small><input id="busEditLabel" value="${esc(ed.label)}"></label>
+                    <label><small>下班／基準時間</small><input id="busEditTime" type="time" value="${esc(ed.offWorkTime)}"></label>
+                  </div>
+                  <label><small>查車時段方向</small>
+                    <select id="busEditMode">
+                      <option value="after" ${ed.windowMode === "after" ? "selected" : ""}>放工後開始查</option>
+                      <option value="before" ${ed.windowMode === "before" ? "selected" : ""}>放工前開始查</option>
+                      <option value="around" ${ed.windowMode === "around" ? "selected" : ""}>放工前後都查</option>
+                    </select>
+                  </label>
+                  <div class="bus-form-grid">
+                    <label><small>查車持續（分鐘）</small><input id="busEditWin" type="number" min="10" max="90" value="${esc(ed.windowBeforeMin)}"></label>
+                    <label><small>步行去車站（分鐘）</small><input id="busEditWalk" type="number" min="0" max="45" value="${esc(ed.walkMinutes)}"></label>
+                  </div>
+                  <label><small>推送頻率</small>
+                    <select id="busEditGap">
+                      <option value="5" ${Number(ed.notifyGapMin) === 5 ? "selected" : ""}>每 5 分鐘更新一次</option>
+                      <option value="10" ${Number(ed.notifyGapMin) === 10 ? "selected" : ""}>每 10 分鐘更新一次</option>
+                      <option value="15" ${Number(ed.notifyGapMin) === 15 ? "selected" : ""}>每 15 分鐘更新一次</option>
+                      <option value="30" ${Number(ed.notifyGapMin) === 30 ? "selected" : ""}>該日只推 1 次</option>
+                    </select>
+                  </label>
+                  <div class="bus-window-preview" id="busEditPreview">自動推播時段：${edPreview.start} – ${edPreview.end}（${esc(edPreview.label)}｜每 ${Number(ed.notifyGapMin) || 10} 分鐘更新）</div>
+                  <div class="bus-days-block">
+                    <small>適用日子：</small>
+                    <div class="bus-week-grid">
+                      ${dayLabels
+                        .map(
+                          ([dNum, dLbl]) =>
+                            `<button type="button" class="bus-day-btn ${ed.days.includes(dNum) ? "on" : ""}" data-bus-edit-day="${dNum}">${dLbl}</button>`
+                        )
+                        .join("")}
+                    </div>
+                  </div>
+                  <div class="row" style="margin-top:8px">
+                    <button type="button" class="primary" id="busEditSaveBtn">儲存修改</button>
+                    <button type="button" id="busEditCancelBtn">取消</button>
+                  </div>
+                </div>`
+              : "";
 
             return `
               <div class="bus-alert-card ${a.enabled === false ? "off" : ""}">
@@ -588,7 +681,7 @@
                   </div>
                   <label class="bus-switch">
                     <input type="checkbox" data-bus-toggle="${esc(a.id)}" ${a.enabled !== false ? "checked" : ""}>
-                    <span>${a.enabled !== false ? "開啟中" : "已暫停"}</span>
+                    <span>${a.enabled !== false ? "自動推播中" : "只作即查"}</span>
                   </label>
                 </div>
                 <div class="bus-alert-meta">
@@ -598,22 +691,23 @@
                 ${etaStripHtml}
                 <div class="row" style="margin-top:8px">
                   <button type="button" class="primary" data-bus-eta="${esc(a.id)}" ${busUi.loadingEtaId === a.id ? "disabled" : ""}>${busUi.loadingEtaId === a.id ? "查詢緊…" : "即查下一班"}</button>
-                  <button type="button" data-bus-push="${esc(a.id)}" ${busUi.pushingId === a.id ? "disabled" : ""}>${busUi.pushingId === a.id ? "推送緊…" : "測試推播"}</button>
+                  <button type="button" data-bus-edit="${esc(a.id)}">${isEditing ? "收起修改" : "改時間"}</button>
+                  <button type="button" data-bus-push="${esc(a.id)}" ${busUi.pushingId === a.id ? "disabled" : ""}>${busUi.pushingId === a.id ? "推送緊…" : "試推"}</button>
                   <button type="button" data-bus-del="${esc(a.id)}">刪除</button>
                 </div>
+                ${editBoxHtml}
               </div>`;
           })
           .join("")
-      : `<p class="hint">未設定定時巴士提醒。隨時可以撳「出街即查下一班」即時查任何路線，或者撳「＋ 新增定時提醒」設好放工前／放工後自動推播！</p>`;
+      : `<p class="hint">未記住常用巴士。撳下面「查巴士班次／新增提醒」，揀完站就會即刻顯示下一班車；順手撳「記住並自動推播」，以後放工就會記住你嘅時間自動報車，唔洗再 search！</p>`;
 
     const winPreview = describeBusWindow(busUi.offWorkTime, busUi.windowMode, busUi.windowBeforeMin);
-    const isQuick = busUi.formMode === "quick";
     const selectedStopObj = busUi.stops.find((s) => s.stopId === busUi.selectedStopId) || null;
 
     const formHtml = busUi.formOpen
       ? `
         <div class="bus-wizard">
-          <div class="bus-step-lbl">${isQuick ? "出街即查：輸入路線號碼" : "步驟 1：搜尋香港巴士路線（九巴／龍運／城巴）"}</div>
+          <div class="bus-step-lbl">步驟 1：輸入巴士路線（出街即查／設每日提醒通用）</div>
           <div class="bus-search-grid">
             <label><small>巴士路線號碼</small><input id="busRouteIn" placeholder="例：961、268X、101" value="${esc(busUi.routeInput)}"></label>
             <label><small>巴士公司</small>
@@ -654,7 +748,7 @@
           ${
             busUi.selectedDir && busUi.stops.length
               ? `
-            <div class="bus-step-lbl">步驟 3：揀上車巴士站（共 ${busUi.stops.length} 個站）</div>
+            <div class="bus-step-lbl">步驟 3：揀上車巴士站（一揀即睇實時下一班）</div>
             <input id="busStopFilter" placeholder="輸入站名關鍵字快搵（例：利源東街、中環、觀塘）" value="${esc(busUi.stopFilter)}">
             <select id="busStopSel" aria-label="選擇上車巴士站" style="width:100%;margin-bottom:8px">
               <option value="">— 請揀上車巴士站 —</option>
@@ -669,22 +763,18 @@
             ${
               selectedStopObj
                 ? `
-              ${busUi.loadingQuickEta ? `<p class="hint">查詢緊「${esc(selectedStopObj.nameTc)}」實時到站…</p>` : renderBusEtaStrip(busUi.quickEta, isQuick ? 0 : busUi.walkMinutes)}
-              <div class="row" style="margin:8px 0 4px">
-                <button type="button" id="busQuickRefreshBtn" ${busUi.loadingQuickEta ? "disabled" : ""}>${busUi.loadingQuickEta ? "查詢緊…" : "即時查／刷新班次"}</button>
-                ${
-                  isQuick
-                    ? `<button type="button" class="primary" id="busPromoteScheduleBtn">存為定時提醒</button>`
-                    : ""
-                }
+              ${busUi.loadingQuickEta ? `<p class="hint">查詢緊「${esc(selectedStopObj.nameTc)}」實時到站…</p>` : renderBusEtaStrip(busUi.quickEta, busUi.scheduleExpanded ? busUi.walkMinutes : 0)}
+              <div class="row" style="margin:8px 0 6px">
+                <button type="button" id="busQuickRefreshBtn" ${busUi.loadingQuickEta ? "disabled" : ""}>${busUi.loadingQuickEta ? "查詢緊…" : "刷新實時班次"}</button>
+                <button type="button" class="${busUi.scheduleExpanded ? "" : "primary"}" id="busExpandScheduleBtn">${busUi.scheduleExpanded ? "收起自動推播設定" : "＋ 記住呢條線並設推播"}</button>
               </div>`
                 : ""
             }
 
             ${
-              !isQuick
+              selectedStopObj && busUi.scheduleExpanded
                 ? `
-            <div class="bus-step-lbl">步驟 4：設定下班時間同通知節奏</div>
+            <div class="bus-step-lbl">步驟 4：記住下班時間並每日自動推播</div>
             <div class="bus-form-grid">
               <label><small>提醒名稱</small><input id="busLabelIn" value="${esc(busUi.label)}" placeholder="例：收工返屋企"></label>
               <label><small>下班／基準時間</small><input id="busOffTimeIn" type="time" value="${esc(busUi.offWorkTime)}"></label>
@@ -725,10 +815,10 @@
               </div>
             </div>
             <div class="row" style="margin-top:10px">
-              <button type="button" class="primary" id="busSaveBtn">儲存定時提醒</button>
+              <button type="button" class="primary" id="busSaveBtn">儲存並記住此路線</button>
               <button type="button" id="busCancelBtn">取消</button>
             </div>`
-                : `<button type="button" id="busCancelBtn" style="width:100%;margin-top:8px">收起即查面板</button>`
+                : `<button type="button" id="busCancelBtn" style="width:100%;margin-top:6px">收起查車面板</button>`
             }`
               : ""
           }
@@ -741,12 +831,9 @@
           <h3>Nathan 香港巴士實時 ETA</h3>
           <span class="be-role-tag claire">免費官方實時</span>
         </div>
-        <p class="hint">支援九巴／龍運／城巴實時到站：出街隨時查下一班車，亦可設定放工前／放工後自動推播到 iPhone 通知中心。</p>
+        <p class="hint">記住你常搭嘅路線同下班時間：平時自動按時推播去通知中心，想睇車隨時一撳即查；出街查其他路線亦直接喺下面搜尋即睇！</p>
         ${savedHtml}
-        <div class="row" style="margin-top:10px">
-          <button type="button" class="${busUi.formOpen && isQuick ? "primary" : ""}" id="busQuickBtn">${busUi.formOpen && isQuick ? "收起出街即查" : "出街即查下一班"}</button>
-          <button type="button" class="${!busUi.formOpen || !isQuick ? "primary" : ""}" id="busToggleWizardBtn">${busUi.formOpen && !isQuick ? "收起新增表單" : "＋ 新增定時提醒"}</button>
-        </div>
+        <button type="button" class="primary" id="busToggleWizardBtn" style="width:100%;margin-top:10px">${busUi.formOpen ? "收起查車面板" : "查巴士班次／新增常搭提醒"}</button>
         ${!pushUi.subscribed ? `<button type="button" id="busGoPushBtn" style="width:100%;margin-top:8px">去開手機通知中心提醒</button>` : ""}
         ${busUi.error ? `<p class="bad" style="margin-top:8px">${esc(busUi.error)}</p>` : ""}
         ${busUi.status ? `<p class="ok" style="margin-top:8px">${esc(busUi.status)}</p>` : ""}
@@ -780,30 +867,11 @@
       }
     };
 
-    const quickBtn = document.getElementById("busQuickBtn");
-    if (quickBtn) {
-      quickBtn.onclick = () => {
-        if (busUi.formOpen && busUi.formMode === "quick") {
-          busUi.formOpen = false;
-        } else {
-          busUi.formOpen = true;
-          busUi.formMode = "quick";
-        }
-        busUi.error = "";
-        busUi.status = "";
-        refresh();
-      };
-    }
-
     const toggleBtn = document.getElementById("busToggleWizardBtn");
     if (toggleBtn) {
       toggleBtn.onclick = () => {
-        if (busUi.formOpen && busUi.formMode === "schedule") {
-          busUi.formOpen = false;
-        } else {
-          busUi.formOpen = true;
-          busUi.formMode = "schedule";
-        }
+        busUi.formOpen = !busUi.formOpen;
+        if (!busUi.formOpen) busUi.scheduleExpanded = false;
         busUi.error = "";
         busUi.status = "";
         refresh();
@@ -841,6 +909,7 @@
       busUi.stops = [];
       busUi.selectedStopId = "";
       busUi.quickEta = null;
+      busUi.scheduleExpanded = false;
       refresh();
       try {
         const data = await apiJson(
@@ -875,6 +944,7 @@
         busUi.stopFilter = "";
         busUi.selectedStopId = "";
         busUi.quickEta = null;
+        busUi.scheduleExpanded = false;
         busUi.error = "";
         refresh();
         try {
@@ -921,10 +991,10 @@
     const quickRefBtn = document.getElementById("busQuickRefreshBtn");
     if (quickRefBtn) quickRefBtn.onclick = () => fetchQuickStopEta();
 
-    const promoteBtn = document.getElementById("busPromoteScheduleBtn");
-    if (promoteBtn) {
-      promoteBtn.onclick = () => {
-        busUi.formMode = "schedule";
+    const expandSchBtn = document.getElementById("busExpandScheduleBtn");
+    if (expandSchBtn) {
+      expandSchBtn.onclick = () => {
+        busUi.scheduleExpanded = !busUi.scheduleExpanded;
         refresh();
       };
     }
@@ -1001,6 +1071,7 @@
     if (cancelBtn) {
       cancelBtn.onclick = () => {
         busUi.formOpen = false;
+        busUi.scheduleExpanded = false;
         busUi.error = "";
         refresh();
       };
@@ -1036,13 +1107,132 @@
           notifyGapMin: Math.max(5, Math.min(30, Number(gapEl?.value ?? busUi.notifyGapMin) || 10)),
           days: busUi.days.length ? [...busUi.days] : [1, 2, 3, 4, 5],
         };
+        saveBusDefaults(newAlert);
         const list = [newAlert, ...getCommuteAlerts()].slice(0, 20);
         saveCommuteAlerts(list);
+        if (typeof window.__onecorpRememberFact === "function") {
+          const wDesc = describeBusWindow(newAlert.offWorkTime, newAlert.windowMode, newAlert.windowBeforeMin);
+          window.__onecorpRememberFact(
+            "通勤",
+            `${formatBusDays(newAlert.days)} ${newAlert.offWorkTime} 下班（${wDesc.label}），常喺${newAlert.stopName}搭 ${newAlert.route}（往${newAlert.destName || "目的地"}），步行約 ${newAlert.walkMinutes} 分鐘`,
+            "Nathan"
+          );
+        }
         busUi.formOpen = false;
+        busUi.scheduleExpanded = false;
         busUi.error = "";
-        busUi.status = `已儲存「${newAlert.label}」(${newAlert.route}｜${newAlert.stopName})，並同步至雲端同自動提醒排程！`;
+        busUi.status = `已記住「${newAlert.label}」(${newAlert.route}｜${newAlert.stopName}) 同你嘅下班時間，以後每日自動推播，隨時一撳即查！`;
         refresh();
       };
+    }
+
+    document.querySelectorAll("[data-bus-edit]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.busEdit;
+        if (busUi.editingId === id) {
+          busUi.editingId = "";
+          busUi.editDraft = null;
+        } else {
+          const a = getCommuteAlerts().find((x) => x.id === id);
+          if (!a) return;
+          busUi.editingId = id;
+          busUi.editDraft = {
+            label: a.label || "收工返屋企",
+            offWorkTime: a.offWorkTime || "17:30",
+            windowMode: a.windowMode || "before",
+            windowBeforeMin: a.windowBeforeMin || 30,
+            walkMinutes: a.walkMinutes ?? 6,
+            notifyGapMin: a.notifyGapMin || 10,
+            days: Array.isArray(a.days) && a.days.length ? [...a.days] : [1, 2, 3, 4, 5],
+          };
+        }
+        refresh();
+      };
+    });
+
+    if (busUi.editingId && busUi.editDraft) {
+      const ed = busUi.editDraft;
+      const updateEdPreview = () => {
+        const el = document.getElementById("busEditPreview");
+        if (!el) return;
+        const w = describeBusWindow(ed.offWorkTime, ed.windowMode, ed.windowBeforeMin);
+        el.textContent = `自動推播時段：${w.start} – ${w.end}（${w.label}｜每 ${Number(ed.notifyGapMin) || 10} 分鐘更新）`;
+      };
+      const eLbl = document.getElementById("busEditLabel");
+      const eTime = document.getElementById("busEditTime");
+      const eMode = document.getElementById("busEditMode");
+      const eWin = document.getElementById("busEditWin");
+      const eWalk = document.getElementById("busEditWalk");
+      const eGap = document.getElementById("busEditGap");
+      if (eLbl) eLbl.oninput = () => (ed.label = eLbl.value);
+      if (eTime) eTime.onchange = () => { ed.offWorkTime = eTime.value || "17:30"; updateEdPreview(); };
+      if (eMode) eMode.onchange = () => { ed.windowMode = eMode.value || "after"; updateEdPreview(); };
+      if (eWin) eWin.oninput = () => { ed.windowBeforeMin = Number(eWin.value) || 30; updateEdPreview(); };
+      if (eWalk) eWalk.oninput = () => (ed.walkMinutes = Number(eWalk.value) || 0);
+      if (eGap) eGap.onchange = () => { ed.notifyGapMin = Number(eGap.value) || 10; updateEdPreview(); };
+
+      document.querySelectorAll("[data-bus-edit-day]").forEach((b) => {
+        b.onclick = () => {
+          const n = Number(b.dataset.busEditDay);
+          const set = new Set(ed.days);
+          if (set.has(n)) {
+            if (set.size > 1) set.delete(n);
+          } else {
+            set.add(n);
+          }
+          ed.days = [...set].sort();
+          refresh();
+        };
+      });
+
+      const eCancel = document.getElementById("busEditCancelBtn");
+      if (eCancel) {
+        eCancel.onclick = () => {
+          busUi.editingId = "";
+          busUi.editDraft = null;
+          refresh();
+        };
+      }
+
+      const eSave = document.getElementById("busEditSaveBtn");
+      if (eSave) {
+        eSave.onclick = () => {
+          const updatedFields = {
+            label: (ed.label || "收工巴士").trim().slice(0, 50),
+            offWorkTime: ed.offWorkTime || "17:30",
+            windowMode: ed.windowMode || "after",
+            windowBeforeMin: Math.max(10, Math.min(90, Number(ed.windowBeforeMin) || 30)),
+            walkMinutes: Math.max(0, Math.min(45, Number(ed.walkMinutes) || 6)),
+            notifyGapMin: Math.max(5, Math.min(30, Number(ed.notifyGapMin) || 10)),
+            days: ed.days.length ? [...ed.days] : [1, 2, 3, 4, 5],
+          };
+          saveBusDefaults(updatedFields);
+          busUi.offWorkTime = updatedFields.offWorkTime;
+          busUi.windowMode = updatedFields.windowMode;
+          busUi.windowBeforeMin = updatedFields.windowBeforeMin;
+          busUi.walkMinutes = updatedFields.walkMinutes;
+          busUi.notifyGapMin = updatedFields.notifyGapMin;
+          busUi.days = [...updatedFields.days];
+
+          const targetAlert = getCommuteAlerts().find((a) => a.id === busUi.editingId);
+          const list = getCommuteAlerts().map((a) =>
+            a.id === busUi.editingId ? { ...a, ...updatedFields } : a
+          );
+          saveCommuteAlerts(list);
+          if (targetAlert && typeof window.__onecorpRememberFact === "function") {
+            const wDesc = describeBusWindow(updatedFields.offWorkTime, updatedFields.windowMode, updatedFields.windowBeforeMin);
+            window.__onecorpRememberFact(
+              "通勤",
+              `${formatBusDays(updatedFields.days)} ${updatedFields.offWorkTime} 下班（${wDesc.label}），常喺${targetAlert.stopName}搭 ${targetAlert.route}（往${targetAlert.destName || "目的地"}），步行約 ${updatedFields.walkMinutes} 分鐘`,
+              "Nathan"
+            );
+          }
+          busUi.editingId = "";
+          busUi.editDraft = null;
+          busUi.status = "已更新下班時間同推播設定並同步雲端！";
+          refresh();
+        };
+      }
     }
 
     document.querySelectorAll("[data-bus-toggle]").forEach((chk) => {
@@ -1050,7 +1240,7 @@
         const id = chk.dataset.busToggle;
         const list = getCommuteAlerts().map((a) => (a.id === id ? { ...a, enabled: chk.checked } : a));
         saveCommuteAlerts(list);
-        busUi.status = chk.checked ? "已開啟呢條巴士自動提醒。" : "已暫停呢條巴士自動提醒。";
+        busUi.status = chk.checked ? "已開啟呢條巴士自動推播。" : "已暫停自動推播（仍可隨時一撳即查）。";
         refresh();
       };
     });
@@ -1058,6 +1248,10 @@
     document.querySelectorAll("[data-bus-del]").forEach((btn) => {
       btn.onclick = () => {
         const id = btn.dataset.busDel;
+        if (busUi.editingId === id) {
+          busUi.editingId = "";
+          busUi.editDraft = null;
+        }
         const list = getCommuteAlerts().filter((a) => a.id !== id);
         saveCommuteAlerts(list);
         delete busUi.liveEtaById[id];

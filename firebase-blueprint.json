@@ -29,7 +29,8 @@
             "calendar",
             "commuteAlerts",
             "healthLogs",
-            "pushPrefs"
+            "pushPrefs",
+            "agentMemories"
           ],
           "description": "State key name matching the {key} document ID."
         },

@@ -415,6 +415,19 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     ? body.colleague.trim().slice(0, 40)
     : '';
   const memory = sanitizeMemory(body.memory);
+  const rawAgentMem = Array.isArray(body.agentMemories) ? body.agentMemories : [];
+  const agentMemories = rawAgentMem
+    .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+    .slice(0, 40)
+    .map((m) => {
+      const cat = String(m.category || '習慣').trim().slice(0, 12);
+      const txt = m.text.trim().slice(0, 140);
+      return `[${cat}] ${txt}`;
+    });
+  const contextText =
+    typeof body.context === 'string' && body.context.trim()
+      ? body.context.trim().slice(0, 1600)
+      : '';
 
   if (!prompt) {
     return res.status(400).json({ error: '請輸入吩咐內容。' });
@@ -433,6 +446,8 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   const systemInstruction =
     `你係 OneCorp 嘅${role}${colleague ? `（${colleague}）` : ''}，用自然香港繁體中文（廣東話書面／口語適中）回覆老闆 Lam。` +
     '格式：第一行一定係「結論先行：…」，其後精簡分點、卡片式匯報，唔好長篇大論。' +
+    '長期記憶能力：你一定要主動參考下面提供嘅「老闆已記住習慣」同「老闆實時近況」（例如下班時間、常搭巴士、行程、持股），唔好當自己唔記得。' +
+    '自動學習規則：如果老闆今次講嘅內容包含值得長期記住嘅個人習慣、作息、下班時間、通勤路線、飲食喜好、預算目標、重要日程、人際或個人事項（而且上面記憶未有記低），喺回覆最尾另起新行，逐條輸出隱藏標記：[[MEMORY_ADD: 類別 | 一句精簡要記住嘅內容]]（類別限選：習慣、通勤、喜好、日程、財務、健康、重要事項；每次最多 2 條；若冇新嘅長期習慣或事項就完全唔好輸出此標記）。' +
     '紅線：唔好虛構即時股價、空位或新聞；涉及郁錢、股票買賣、餐廳訂位，只能建議並標明「等你批准先執行」。';
 
   const memoryLines = [];
@@ -440,9 +455,12 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   if (memory.budget) memoryLines.push(`預算：${memory.budget}`);
   if (memory.style) memoryLines.push(`匯報喜好：${memory.style}`);
 
-  const inputText =
-    (memoryLines.length ? `公司記憶：\n${memoryLines.join('\n')}\n\n` : '') +
-    `老闆吩咐：${prompt}`;
+  const sections = [];
+  if (memoryLines.length) sections.push(`公司固定偏好：\n${memoryLines.join('\n')}`);
+  if (agentMemories.length) sections.push(`老闆已記住習慣同事項：\n- ${agentMemories.join('\n- ')}`);
+  if (contextText) sections.push(`老闆實時近況（來自 OneCorp 紀錄）：\n${contextText}`);
+  sections.push(`老闆吩咐：${prompt}`);
+  const inputText = sections.join('\n\n');
 
   try {
     const interaction = await ai.interactions.create({
@@ -453,11 +471,27 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       store: false,
     });
 
-    const text = (interaction?.output_text || '').trim();
-    if (!text) {
+    const rawText = (interaction?.output_text || '').trim();
+    if (!rawText) {
       return res.status(502).json({ error: 'Gemini 未有回傳文字內容，請稍後再試。' });
     }
-    return res.json({ text });
+    const allowedCats = new Set(['習慣', '通勤', '喜好', '日程', '財務', '健康', '重要事項']);
+    const learnedMemories = [];
+    const cleanedLines = [];
+    for (const line of rawText.split('\n')) {
+      const m = line.trim().match(/^\[\[MEMORY_ADD:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*\]\]$/);
+      if (m) {
+        const cat = allowedCats.has(m[1].trim()) ? m[1].trim() : '習慣';
+        const txt = m[2].trim().slice(0, 120);
+        if (txt && learnedMemories.length < 3) {
+          learnedMemories.push({ category: cat, text: txt });
+        }
+      } else {
+        cleanedLines.push(line);
+      }
+    }
+    const text = cleanedLines.join('\n').trim();
+    return res.json({ text: text || rawText, learnedMemories });
   } catch (err) {
     const status = Number(err?.status || err?.statusCode) || 502;
     const msg = String(err?.message || '');

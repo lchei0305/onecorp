@@ -46,6 +46,7 @@ const ALLOWED_KEYS = new Set([
   'commuteAlerts',
   'healthLogs',
   'pushPrefs',
+  'agentMemories',
 ]);
 
 const LIST_LIMITS = {
@@ -58,6 +59,7 @@ const LIST_LIMITS = {
   holdings: 100,
   calendar: 300,
   commuteAlerts: 20,
+  agentMemories: 60,
 };
 
 const MAP_LIMITS = {
