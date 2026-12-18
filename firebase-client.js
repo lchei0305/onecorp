@@ -413,6 +413,31 @@ async function bootFirebase() {
 
   window.__onecorpFirestoreSync = (key, value) => scheduleFirestoreSync(key, value);
 
+  async function activateVerifiedUser(user) {
+    if (!user || !user.emailVerified || !isAllowedEmail(user.email)) return;
+    if (activeUid === user.uid && window.__onecorpIsVerifiedOwner()) return;
+    activeUid = user.uid;
+    updateAuthUI(user, `已登入：${user.email || user.uid}，同步緊 Firestore…`);
+    try {
+      await hydrateUserData(user);
+      if (activeUid === user.uid) {
+        updateAuthUI(user, `已登入：${user.email || user.uid}，資料已同步 Firestore。`);
+        window.dispatchEvent(new CustomEvent('onecorp-auth-ready', { detail: { uid: user.uid, email: user.email } }));
+      }
+    } catch (err) {
+      if (activeUid === user.uid) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const quotaHit = msg.includes('Quota exceeded') || msg.includes('resource-exhausted');
+        updateAuthUI(
+          user,
+          quotaHit
+            ? 'Firestore 今日免費額度已滿，明日（太平洋時間午夜）會重置。'
+            : `已登入（${user.email || user.uid}），但 Firestore 同步失敗，請稍後再試。`
+        );
+      }
+    }
+  }
+
   window.__onecorpAuth = async (kind, email, password) => {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPassword = String(password || '');
@@ -453,6 +478,8 @@ async function bootFirebase() {
         } catch {
           // Ignore rate limit if already sent recently
         }
+      } else {
+        await activateVerifiedUser(cred.user);
       }
       return {
         signedIn: true,
@@ -486,6 +513,17 @@ async function bootFirebase() {
     }
 
     if (!user.emailVerified) {
+      try {
+        await user.reload();
+        if (user.emailVerified) {
+          await user.getIdToken(true);
+        }
+      } catch {
+        // Ignore transient network errors during reload
+      }
+    }
+
+    if (!user.emailVerified) {
       activeUid = null;
       existingCloudKeys.clear();
       lastSyncedJson.clear();
@@ -496,26 +534,7 @@ async function bootFirebase() {
       return;
     }
 
-    activeUid = user.uid;
-    updateAuthUI(user, `已登入：${user.email || user.uid}，同步緊 Firestore…`);
-    try {
-      await hydrateUserData(user);
-      if (activeUid === user.uid) {
-        updateAuthUI(user, `已登入：${user.email || user.uid}，資料已同步 Firestore。`);
-        window.dispatchEvent(new CustomEvent('onecorp-auth-ready', { detail: { uid: user.uid, email: user.email } }));
-      }
-    } catch (err) {
-      if (activeUid === user.uid) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const quotaHit = msg.includes('Quota exceeded') || msg.includes('resource-exhausted');
-        updateAuthUI(
-          user,
-          quotaHit
-            ? 'Firestore 今日免費額度已滿，明日（太平洋時間午夜）會重置。'
-            : `已登入（${user.email || user.uid}），但 Firestore 同步失敗，請稍後再試。`
-        );
-      }
-    }
+    await activateVerifiedUser(user);
   });
 }
 

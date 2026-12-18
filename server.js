@@ -1556,6 +1556,7 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
           stopSeq: Number.isFinite(Number(a.stopSeq)) ? Number(a.stopSeq) : null,
           stopName: String(a.stopName || '').trim().slice(0, 80),
           offWorkTime: /^\d{2}:\d{2}$/.test(String(a.offWorkTime || '')) ? String(a.offWorkTime) : '17:30',
+          windowMode: ['before', 'after', 'around'].includes(String(a.windowMode || '')) ? String(a.windowMode) : 'before',
           windowBeforeMin: Number.isFinite(Number(a.windowBeforeMin)) ? Math.max(10, Math.min(90, Number(a.windowBeforeMin))) : 30,
           walkMinutes: Number.isFinite(Number(a.walkMinutes)) ? Math.max(0, Math.min(45, Number(a.walkMinutes))) : 6,
           notifyGapMin: Number.isFinite(Number(a.notifyGapMin)) ? Math.max(5, Math.min(30, Number(a.notifyGapMin))) : 10,
@@ -1648,10 +1649,22 @@ async function handleCronWake(req, res) {
     const tm = String(alert.offWorkTime || '17:30').match(/^(\d{2}):(\d{2})$/);
     if (!tm) continue;
     const offMin = parseInt(tm[1], 10) * 60 + parseInt(tm[2], 10);
-    const winBefore = Math.max(10, Math.min(90, Number(alert.windowBeforeMin) || 30));
-    const startMin = offMin - winBefore;
-    const endMin = offMin + 10;
-    if (hkMinOfDay < startMin || hkMinOfDay > endMin) continue;
+    const winMin = Math.max(10, Math.min(90, Number(alert.windowBeforeMin) || 30));
+    const mode = alert.windowMode === 'after' || alert.windowMode === 'around' ? alert.windowMode : 'before';
+    let startMin = offMin - winMin;
+    let endMin = offMin + 10;
+    if (mode === 'after') {
+      startMin = offMin;
+      endMin = offMin + winMin;
+    } else if (mode === 'around') {
+      startMin = offMin - Math.round(winMin / 2);
+      endMin = offMin + winMin;
+    }
+    const inWindow =
+      startMin >= 0 && endMin < 1440
+        ? hkMinOfDay >= startMin && hkMinOfDay <= endMin
+        : hkMinOfDay >= (startMin + 1440) % 1440 || hkMinOfDay <= endMin % 1440;
+    if (!inWindow) continue;
 
     busChecked++;
     const gapMs = Math.max(5, Math.min(30, Number(alert.notifyGapMin) || 10)) * 60 * 1000;

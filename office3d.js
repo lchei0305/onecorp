@@ -659,7 +659,7 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
  renderer.domElement.addEventListener("touchmove",e=>{
    if(!coffeeHold||!e.touches.length)return;
    const t=e.touches[0];
-   if(Math.hypot(t.clientX-coffeeHold.x,t.clientY-coffeeHold.y)>16)clearCoffeeHold();
+   if(Math.hypot(t.clientX-coffeeHold.x,t.clientY-coffeeHold.y)>28)clearCoffeeHold();
  },{passive:true});
  renderer.domElement.addEventListener("touchend",()=>{
    const wasHolding=Boolean(coffeeHold&&!coffeeHold.fired);
