@@ -346,41 +346,86 @@ function parseHkPaymentText(rawText, explicitSource) {
     }
   }
 
-  // AlipayHK
-  m = t.match(/\[AlipayHK\][\s\S]*?(?:支付|付款|扣款)\s*(?:HKD|HK\$)\s*([\d,]+\.?\d*)/i)
-    || t.match(/AlipayHK[\s\S]*?(?:HKD|HK\$)\s*([\d,]+\.?\d*)/i);
-  if (m) {
-    const merch = (t.match(/通過\s*(.+?)\s*授權/) || t.match(/向\s*(.+?)\s*支付/) || [])[1] || 'AlipayHK';
-    return {
-      amount: Number(m[1].replace(/,/g, '')),
-      merchant: merch.trim().slice(0, 60),
-      source: srcHint || 'AlipayHK 短訊',
-      raw: t.slice(0, 600),
-    };
+  // Skip incoming received transfers (not expenses)
+  if (/你已收到|收到.*(?:款項|轉賬|轉數快)|已存入|已收款|已向你過數|向你過數|已過數給你|paid you|sent you|credited to your|incoming\s*fps|轉數快收款/i.test(t)
+    && !/你已付款|你已向.{1,40}過數|付款給|已支付|已轉賬|you paid|you have paid|debited/i.test(t)) {
+    return { amount: 0, merchant: '收款通知（非開支）', source: srcHint || '收款通知', raw: t.slice(0, 600), ignore: true };
   }
 
-  // PayMe
-  m = t.match(/你已付款給\s*(.+?)(?:\s|。|\n)[\s\S]*?(?:港幣|HKD|HK\$)\s*([\d,]+\.?\d*)/i);
-  if (m) {
-    return {
-      amount: Number(m[2].replace(/,/g, '')),
-      merchant: m[1].trim().slice(0, 60),
-      source: srcHint || 'PayMe 郵件',
-      raw: t.slice(0, 600),
-    };
+  // AlipayHK (SMS & Gmail, Chinese & English)
+  if (/AlipayHK|支付寶香港/i.test(t)) {
+    m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+    if (m) {
+      const merch =
+        (t.match(/通過\s*([^\n,，。()]{2,40}?)\s*授權/)
+          || t.match(/向\s*([^\n,，。()]{2,40}?)\s*(?:支付|付款)/)
+          || t.match(/(?:於|在)\s*([^\n,，。()]{2,40}?)\s*(?:消費|付款|支付)/)
+          || t.match(/商戶[名稱]*[：:\s]+([^\n,，。()]{2,40})/)
+          || t.match(/(?:at|to)\s+([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,40})/i)
+          || [])[1] || 'AlipayHK 消費';
+      return {
+        amount: Number(m[1].replace(/,/g, '')),
+        merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
+        source: srcHint || 'AlipayHK',
+        raw: t.slice(0, 600),
+      };
+    }
+  }
+
+  // PayMe (SMS & Gmail, Merchant + P2P "你已向 XXX 過數", Chinese & English)
+  if (/PayMe/i.test(t) || /你已付款給|你已向.{1,40}過數/.test(t)) {
+    const amtM = t.match(/(?:港幣|HKD|HK\$|\$)\s*([\d,]+\.?\d*)/i);
+    if (amtM) {
+      const merch =
+        (t.match(/你已向\s*([^\n。\-]{1,45}?)\s*過數/)
+          || t.match(/你已(?:透過\s*PayMe\s*)?付款給\s*([^\n。\-]{1,50}?)(?:\s+via\s+PayMe|\s*[-。]|\n|$)/i)
+          || t.match(/(?:付款給|付款予)\s*([^\n,，。()\-]{1,45}?)(?:\s+via\s+PayMe|$|。|,|，|-)/i)
+          || t.match(/paid\s+(?:HKD|HK\$|\$)?\s*[\d,.]+\s+to\s+([^\n.,;()]{1,45})/i)
+          || t.match(/(?:you(?:'ve| have)?\s+)?paid\s+([^\n.,;()]{1,45}?)\s+(?:HKD|HK\$|\$)/i)
+          || t.match(/(?:商戶|收款人)[：:\s]+([^\n,，。()]{1,40})/)
+          || [])[1] || 'PayMe 消費';
+      return {
+        amount: Number(amtM[1].replace(/,/g, '')),
+        merchant: merch.trim().replace(/\s*via\s*PayMe$/i, '').replace(/[。.,;\-]+$/, '').trim().slice(0, 60),
+        source: srcHint || 'PayMe',
+        raw: t.slice(0, 600),
+      };
+    }
+  }
+
+  // FPS / 轉數快 (SMS & Gmail, Chinese & English)
+  if (/轉數快|\bFPS\b|Faster Payment/i.test(t)) {
+    m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+    if (m) {
+      const merch =
+        (t.match(/(?:受款人|收款人)[名稱戶口]*[：:\s]+([^\n。()]{1,45})/)
+          || t.match(/(?:轉賬|轉帳|付款)(?:予|給|至)\s*([^\n,，。()]{1,40})/)
+          || t.match(/(?:to|payee|beneficiary)[:\s]+([A-Za-z0-9\u4e00-\u9fff &.,'*\-/]{2,45})/i)
+          || [])[1] || '轉數快付款';
+      return {
+        amount: Number(m[1].replace(/,/g, '')),
+        merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
+        source: srcHint || '轉數快 (FPS)',
+        raw: t.slice(0, 600),
+      };
+    }
   }
 
   // HK Banks (HSBC / Hang Seng / BOC / SCB / Mox / ZA / Citi / DBS / BEA / AE)
-  const bankMatch = t.match(/(HSBC|滙豐|恒生|Hang Seng|中銀|BOCHK|渣打|SCB|Standard Chartered|Mox|ZA Bank|Citibank|花旗|DBS|星展|東亞|BEA|AE|Amex|FPS|轉數快)/i);
+  const bankMatch = t.match(/(HSBC|滙豐|恒生|Hang Seng|中銀|BOCHK|渣打|SCB|Standard Chartered|Mox|ZA Bank|Citibank|花旗|DBS|星展|東亞|BEA|AE|Amex)/i);
   m = t.match(/(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i) || t.match(/\$\s*([\d,]+\.\d{2})/);
   if (m) {
+    const isTransfer = /直接付款授權|轉賬|轉帳|transfer|direct debit/i.test(t);
     const merch =
-      (t.match(/(?:at|於|在|商戶[：:\s]*|to\s+)([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i) || [])[1] ||
-      (bankMatch ? `${bankMatch[1]} 簽帳` : '未識別商戶');
+      (t.match(/(?:受款人|收款人)[名稱戶口]*[：:\s]+([^\n。()]{1,45})/)
+        || t.match(/(?:商戶[名稱]*|payee|merchant)[：:\s]+([^\n。()]{1,45})/i)
+        || t.match(/(?:at|於|在|to\s+)([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)
+        || [])[1] ||
+      (bankMatch ? `${bankMatch[1]} ${isTransfer ? '轉賬' : '簽帳'}` : isTransfer ? '銀行轉賬' : '未識別商戶');
     return {
       amount: Number(m[1].replace(/,/g, '')),
       merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
-      source: srcHint || (bankMatch ? `${bankMatch[1]} 通知` : '捷徑背景通知'),
+      source: srcHint || (bankMatch ? `${bankMatch[1]} ${isTransfer ? '轉賬通知' : '通知'}` : '捷徑背景通知'),
       raw: t.slice(0, 600),
     };
   }
@@ -996,13 +1041,63 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
     return res.json({ ok: true, ignored: true, message: '沒有收費，已略過。' });
   }
 
-  const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+  const pending = readRuntimeJson('pending.json', { drafts: [], health: {}, recentFingerprints: [] });
   if (!Array.isArray(pending.drafts)) pending.drafts = [];
+  if (!Array.isArray(pending.recentFingerprints)) pending.recentFingerprints = [];
+
+  const detectProvider = (src, rawTxt) => {
+    const s = `${src || ''} ${rawTxt || ''}`;
+    if (/PayMe/i.test(s)) return 'payme';
+    if (/AlipayHK|支付寶香港/i.test(s)) return 'alipayhk';
+    if (/轉數快|\bFPS\b|Faster Payment/i.test(s)) return 'fps';
+    if (/八達通|Octopus/i.test(s)) return 'octopus';
+    return 'other';
+  };
+  const isGenericMerchant = (m) =>
+    !m || /^(PayMe 消費|AlipayHK 消費|轉數快付款|八達通消費|Apple Pay \/ 八達通消費|未識別商戶|.+簽帳)$/.test(String(m).trim());
 
   const now = Date.now();
-  const isDup = pending.drafts.some(
-    (x) => x.amount === parsed.amount && x.merchant === parsed.merchant && Math.abs(now - (x.at || 0)) < 10 * 60 * 1000
+  const DEDUP_WINDOW_MS = 20 * 60 * 1000;
+  const incomingProvider = detectProvider(parsed.source, parsed.raw);
+  const incomingRefund = Boolean(parsed.refund);
+
+  const isSameTxn = (x) => {
+    if (!x || x.amount !== parsed.amount) return false;
+    if (Boolean(x.refund) !== incomingRefund) return false;
+    if (Math.abs(now - (x.at || 0)) >= DEDUP_WINDOW_MS) return false;
+    const prevProvider = x.provider || detectProvider(x.source, x.raw);
+    if (incomingProvider !== 'other' && prevProvider === incomingProvider) return true;
+    return String(x.merchant || '').trim().toLowerCase() === String(parsed.merchant || '').trim().toLowerCase();
+  };
+
+  // 1) Check currently queued drafts first (and enrich merchant if Gmail arrives with fuller merchant name)
+  const existingDraft = pending.drafts.find(isSameTxn);
+  if (existingDraft) {
+    if (isGenericMerchant(existingDraft.merchant) && !isGenericMerchant(parsed.merchant)) {
+      existingDraft.merchant = parsed.merchant;
+      writeRuntimeJson('pending.json', pending);
+    }
+    return res.json({
+      ok: true,
+      deduplicated: true,
+      draft: existingDraft,
+      queuedCount: pending.drafts.length,
+      message: '同筆交易已有記錄（SMS／Gmail 自動防重複合併）。',
+    });
+  }
+
+  // 2) Check recently pulled fingerprints (covers case where SMS was already opened in app before Gmail arrives)
+  pending.recentFingerprints = pending.recentFingerprints.filter(
+    (fp) => fp && now - (fp.at || 0) < 24 * 60 * 60 * 1000
   );
+  if (pending.recentFingerprints.some(isSameTxn)) {
+    return res.json({
+      ok: true,
+      deduplicated: true,
+      queuedCount: pending.drafts.length,
+      message: '同筆交易剛剛已匯入 OneCorp，已自動略過重複通知。',
+    });
+  }
 
   const draft = {
     id: now + Math.floor(Math.random() * 1000),
@@ -1010,13 +1105,21 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
     merchant: parsed.merchant,
     source: parsed.source,
     raw: parsed.raw,
-    refund: Boolean(parsed.refund),
+    refund: incomingRefund,
     at: now,
-    status: parsed.refund ? '退款待確認' : isDup ? '疑似重複' : '待確認',
+    status: incomingRefund ? '退款待確認' : '待確認',
   };
 
   pending.drafts.unshift(draft);
   pending.drafts = pending.drafts.slice(0, 100);
+  pending.recentFingerprints.unshift({
+    amount: parsed.amount,
+    provider: incomingProvider,
+    merchant: parsed.merchant,
+    refund: incomingRefund,
+    at: now,
+  });
+  pending.recentFingerprints = pending.recentFingerprints.slice(0, 100);
   writeRuntimeJson('pending.json', pending);
 
   // Best-effort notification to iPhone Notification Center

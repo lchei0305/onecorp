@@ -2155,37 +2155,35 @@
   function marcusShortcutsGuideHtml() {
     const token = pushUi.tokens?.shortcutToken || "";
     const endpoint = `${location.origin}/api/shortcut/intake`;
+    const fullEndpoint = token ? `${endpoint}?token=${encodeURIComponent(token)}` : endpoint;
 
     let stepsHtml = "";
     if (scGuideTab === "octopus") {
       stepsHtml = `
         <ol>
-          <li>開 iPhone「捷徑」App → 底部「自動化」→ 右上「＋」</li>
-          <li>觸發條件揀<b>「交易（Transaction）」</b>→ 揀你張<b>八達通</b>（或 Apple Pay 信用卡）→ 揀<b>「立即執行」</b></li>
-          <li>加入動作<b>「取得 URL 內容（Get Contents of URL）」</b></li>
-          <li>URL 貼上面 <code>POST</code> 連結 → 方法揀 <b>POST</b></li>
-          <li>標頭加一欄：Key 填 <code>X-OneCorp-Token</code>，Value 貼上面個人 Token</li>
-          <li>請求內文揀 <b>JSON</b>，加 3 個欄位：<code>amount</code>（揀變數「金額」）、<code>merchant</code>（揀變數「商戶」）、<code>source</code>（填 <code>八達通 Apple Pay</code>）</li>
+          <li>開 iPhone「捷徑」App → 底部「自動化」→「＋」→ 建立<b>八達通交易</b>自動化並開啟「自動化」（立即執行）</li>
+          <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b>，唔使填標頭！</li>
+          <li>方式揀 <b>POST</b>，要求內文揀 <b>JSON</b></li>
+          <li>加欄位：<code>amount</code>（揀變數「數量／金額」）、<code>merchant</code>（揀變數「商戶」）、<code>source</code>（打 <code>八達通</code>）</li>
           <li>完成！以後一嘟八達通／Apple Pay，背景 1 秒自動送去 Marcus 起草稿，完全唔使彈開網頁！</li>
         </ol>`;
     } else if (scGuideTab === "sms") {
       stepsHtml = `
         <ol>
           <li>開 iPhone「捷徑」App →「自動化」→「＋」→ 觸發揀<b>「訊息（Message）」</b></li>
-          <li>「訊息包含」填 <code>HKD</code>（或再開一條填 <code>八達通</code> / <code>ALIPAYHK</code>）→ 揀<b>「立即執行」</b></li>
-          <li>加入動作<b>「取得 URL 內容」</b>→ URL 貼上面 <code>POST</code> 連結 → 方法揀 <b>POST</b></li>
-          <li>標頭加 <code>X-OneCorp-Token</code> 並貼入個人 Token</li>
-          <li>請求內文揀 <b>JSON</b> → Key 填 <code>text</code>，Value 揀變數<b>「捷徑輸入」</b></li>
-          <li>支援滙豐、恒生、中銀、渣打、Mox、ZA、AlipayHK、八達通等香港銀行短訊，全部只起草稿等你確認！</li>
+          <li>「訊息包含」填 <code>PayMe</code>、<code>AlipayHK</code> 或 <code>轉數快</code> → 開啟「立即執行」</li>
+          <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b> → 方式揀 <b>POST</b></li>
+          <li>要求內文揀 <b>JSON</b> → Key 填 <code>text</code>，Value 揀變數<b>「捷徑輸入」</b></li>
+          <li>支援 PayMe、AlipayHK、轉數快及香港各銀行短訊，並自動跨 SMS／Gmail 防重複！</li>
         </ol>`;
     } else {
       stepsHtml = `
         <ol>
-          <li>iPhone 原生「郵件（Mail）」App 登入你個 Gmail（收銀行／PayMe 電郵）</li>
+          <li>iPhone 原生「郵件（Mail）」App 登入你個 Gmail（收銀行／PayMe／AlipayHK 電郵）</li>
           <li>開「捷徑」→「自動化」→「＋」→ 觸發揀<b>「電子郵件（Email）」</b></li>
-          <li>「主旨包含」填 <code>你已付款給</code>（或銀行通知關鍵字如 <code>交易通知</code>）→ 揀<b>「立即執行」</b></li>
-          <li>加入動作<b>「取得 URL 內容」</b>→ 方法 <b>POST</b> → 標頭填 <code>X-OneCorp-Token</code></li>
-          <li>JSON 內文填 Key <code>text</code>，Value 揀變數<b>「捷徑輸入」</b>（全背景送去 Marcus 起草稿，完全免接 Gmail API！）</li>
+          <li>「主旨包含」填 <code>PayMe</code>、<code>AlipayHK</code> 或 <code>轉數快</code> → 揀<b>「立即執行」</b></li>
+          <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b> → 方式揀 <b>POST</b></li>
+          <li>JSON 內文填 Key <code>text</code>，Value 揀變數<b>「捷徑輸入」</b>（全背景送去 Marcus 起草稿，自動防重複！）</li>
         </ol>`;
     }
 
@@ -2196,20 +2194,20 @@
           <button type="button" id="pullPendingBtn" style="min-height:34px;padding:4px 10px;font-size:13px">同步背景草稿</button>
         </div>
         <p class="hint">真正背景靜默運作，唔會彈出瀏覽器！每筆消費都只會先入 Marcus 草稿，由你親自確認先入帳。</p>
-        <p><small>POST 連結：</small><br><code id="scIntakeUrl">${esc(endpoint)}</code></p>
         ${
           token
-            ? `<p><small>個人專屬 Token（放喺 Header <code>X-OneCorp-Token</code>）：</small><br><code id="scTokenVal">${esc(token)}</code></p>
+            ? `<p><small>完整捷徑 URL（已自動駁好 Token，一鍵複製直接貼入捷徑）：</small><br><code id="scIntakeUrl" style="word-break:break-all">${esc(fullEndpoint)}</code></p>
                <div class="row" style="margin-bottom:10px">
-                 <button type="button" class="primary" id="copyScUrlBtn">複製 POST 連結</button>
-                 <button type="button" id="copyScTokBtn">複製 Token</button>
+                 <button type="button" class="primary" id="copyScUrlBtn">一鍵複製完整 URL</button>
+                 <button type="button" id="copyScTokBtn">淨複製 Token</button>
                </div>`
-            : `<button type="button" class="primary" id="loadScTokBtn" style="width:100%;margin-bottom:10px">顯示個人專屬 Token（需登入）</button>`
+            : `<p><small>POST 連結：</small><br><code id="scIntakeUrl">${esc(endpoint)}</code></p>
+               <button type="button" class="primary" id="loadScTokBtn" style="width:100%;margin-bottom:10px">顯示並一鍵複製完整 URL（需登入）</button>`
         }
         <div class="chip-row">
           <button type="button" class="chip ${scGuideTab === "octopus" ? "on" : ""}" data-sc-tab="octopus">八達通／Apple Pay</button>
           <button type="button" class="chip ${scGuideTab === "sms" ? "on" : ""}" data-sc-tab="sms">銀行 SMS／AlipayHK</button>
-          <button type="button" class="chip ${scGuideTab === "mail" ? "on" : ""}" data-sc-tab="mail">Apple 郵件（免接 Gmail）</button>
+          <button type="button" class="chip ${scGuideTab === "mail" ? "on" : ""}" data-sc-tab="mail">郵件通知</button>
         </div>
         ${stepsHtml}
       </div>
@@ -2219,7 +2217,11 @@
   function bindMarcusShortcuts(refresh) {
     document.getElementById("loadScTokBtn")?.addEventListener("click", () => loadOwnerTokens(refresh));
     document.getElementById("copyScUrlBtn")?.addEventListener("click", (e) => {
-      copyText(`${location.origin}/api/shortcut/intake`, e.currentTarget);
+      const tok = pushUi.tokens?.shortcutToken || "";
+      const fullUrl = tok
+        ? `${location.origin}/api/shortcut/intake?token=${encodeURIComponent(tok)}`
+        : `${location.origin}/api/shortcut/intake`;
+      copyText(fullUrl, e.currentTarget, "已複製完整 URL ✓");
     });
     document.getElementById("copyScTokBtn")?.addEventListener("click", (e) => {
       if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);
@@ -2322,20 +2324,20 @@
         <div class="guide">
           <h4>點連 iOS「健康（Apple Health）」App？</h4>
           <p class="hint">網頁 App 唔可以直接讀 Apple Health，用 iPhone 內置「捷徑」每日定時自動讀取並靜默上傳俾 Ryan，最穩陣免費！</p>
-          <p><small>健康同步 POST 連結：</small><br><code>${esc(endpoint)}</code></p>
           ${
             token
-              ? `<p><small>Header <code>X-OneCorp-Token</code>：</small><br><code>${esc(token)}</code></p>
+              ? `<p><small>完整健康同步 URL（已含 Token，一鍵複製貼入捷徑即可）：</small><br><code style="word-break:break-all">${esc(`${endpoint}?token=${encodeURIComponent(token)}`)}</code></p>
                  <div class="row" style="margin-bottom:8px">
-                   <button type="button" class="primary" id="copyHlUrlBtn">複製連結</button>
-                   <button type="button" id="copyHlTokBtn">複製 Token</button>
+                   <button type="button" class="primary" id="copyHlUrlBtn">一鍵複製完整 URL</button>
+                   <button type="button" id="copyHlTokBtn">淨複製 Token</button>
                  </div>`
-              : `<button type="button" id="loadHlTokBtn" style="width:100%;margin-bottom:8px">顯示個人專屬 Token（需登入）</button>`
+              : `<p><small>健康同步 POST 連結：</small><br><code>${esc(endpoint)}</code></p>
+                 <button type="button" id="loadHlTokBtn" style="width:100%;margin-bottom:8px">顯示並一鍵複製完整 URL（需登入）</button>`
           }
           <ol>
-            <li>開「捷徑」→「自動化」→「＋」→ 揀<b>「特定時間」</b>（例如每晚 20:00）→<b>「立即執行」</b></li>
+            <li>開「捷徑」→「自動化」→「＋」→ 揀<b>「特定時間」</b>（例如每晚 20:00）→ 開啟「自動化」</li>
             <li>加入動作<b>「尋找健康樣本（Find Health Samples）」</b>，分別搵今日「步數」、「活動能量」、「體重」（計算總和／最新值）</li>
-            <li>加入<b>「取得 URL 內容」</b>→ 貼上面連結 → 方法 <b>POST</b> → 標頭加 <code>X-OneCorp-Token</code></li>
+            <li>加入<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b> → 方式 <b>POST</b></li>
             <li>JSON 內文填 <code>steps</code>、<code>activeKcal</code>、<code>weightKg</code>、<code>sleepHours</code> → 每日自動匯報俾 Coach Ryan！</li>
           </ol>
         </div>
@@ -2368,7 +2370,11 @@
     });
     document.getElementById("loadHlTokBtn")?.addEventListener("click", () => loadOwnerTokens(refresh));
     document.getElementById("copyHlUrlBtn")?.addEventListener("click", (e) => {
-      copyText(`${location.origin}/api/health/sync`, e.currentTarget);
+      const tok = pushUi.tokens?.shortcutToken || "";
+      const fullUrl = tok
+        ? `${location.origin}/api/health/sync?token=${encodeURIComponent(tok)}`
+        : `${location.origin}/api/health/sync`;
+      copyText(fullUrl, e.currentTarget, "已複製完整 URL ✓");
     });
     document.getElementById("copyHlTokBtn")?.addEventListener("click", (e) => {
       if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);

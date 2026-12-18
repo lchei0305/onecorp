@@ -424,14 +424,23 @@ function setPose(p,seat,t){ /* seat 1=sitting typing, 0=standing/walking */
    u.legs.L.hip.rotation.x=sw;u.legs.R.hip.rotation.x=-sw;
    u.legs.L.knee.rotation.x=Math.max(0,-sw)*.7;
    u.legs.R.knee.rotation.x=Math.max(0,sw)*.7}}
-const deskWood=canvasTex(512,256,g=>{g.fillStyle="#96652f";g.fillRect(0,0,512,256);
- for(let j=0;j<5;j++){g.fillStyle=j%2?"#a06c38":"#8a5a2c";g.fillRect(0,j*52,512,52);
-  g.fillStyle="rgba(80,48,20,.45)";g.fillRect(0,j*52,512,2)}
- for(let i=0;i<110;i++){g.strokeStyle=`rgba(120,76,36,${.15+(i%5)*.05})`;g.lineWidth=1.6;
-  const y=(i*37)%256;g.beginPath();g.moveTo(0,y);
-  g.bezierCurveTo(150,y+5,340,y-5,512,y+3);g.stroke()}});
-const paperTex=canvasTex(128,176,g=>{g.fillStyle="#e9e0ca";g.fillRect(0,0,128,176);
- g.fillStyle="#8a7a5c";for(let i=0;i<9;i++)g.fillRect(14,22+i*16,100-(i%3)*22,4)});
+let _deskWood=null,_paperTex=null;
+function getDeskWood(){
+ if(_deskWood)return _deskWood;
+ _deskWood=canvasTex(512,256,g=>{g.fillStyle="#96652f";g.fillRect(0,0,512,256);
+  for(let j=0;j<5;j++){g.fillStyle=j%2?"#a06c38":"#8a5a2c";g.fillRect(0,j*52,512,52);
+   g.fillStyle="rgba(80,48,20,.45)";g.fillRect(0,j*52,512,2)}
+  for(let i=0;i<110;i++){g.strokeStyle=`rgba(120,76,36,${.15+(i%5)*.05})`;g.lineWidth=1.6;
+   const y=(i*37)%256;g.beginPath();g.moveTo(0,y);
+   g.bezierCurveTo(150,y+5,340,y-5,512,y+3);g.stroke()}});
+ return _deskWood;
+}
+function getPaperTex(){
+ if(_paperTex)return _paperTex;
+ _paperTex=canvasTex(128,176,g=>{g.fillStyle="#e9e0ca";g.fillRect(0,0,128,176);
+  g.fillStyle="#8a7a5c";for(let i=0;i<9;i++)g.fillRect(14,22+i*16,100-(i%3)*22,4)});
+ return _paperTex;
+}
 function screenTex(id){return canvasTex(256,160,g=>{
  g.fillStyle="#0d2422";g.fillRect(0,0,256,160);g.fillStyle="#123a36";g.fillRect(0,0,256,26);
  g.fillStyle="#7ff0d4";g.font="bold 15px sans-serif";g.fillText("OneCorp",12,18);
@@ -442,11 +451,12 @@ function screenTex(id){return canvasTex(256,160,g=>{
  for(let i=1;i<8;i++)g.lineTo(16+i*32,112-((i*29+id.length*11)%62));g.stroke()})}
 function deskUnit(c){
  const g=new THREE.Group();
+ const dw=getDeskWood();
  const top=new THREE.Mesh(new THREE.BoxGeometry(1.8,.09,.78),
-   new THREE.MeshStandardMaterial({map:deskWood,roughness:.55}));
+   new THREE.MeshStandardMaterial({map:dw,roughness:.55}));
  top.position.y=.74;top.castShadow=top.receiveShadow=true;g.add(top);
  const body=new THREE.Mesh(new THREE.BoxGeometry(1.52,.62,.58),
-   new THREE.MeshStandardMaterial({map:deskWood,roughness:.68}));
+   new THREE.MeshStandardMaterial({map:dw,roughness:.68}));
  body.position.y=.37;body.castShadow=body.receiveShadow=true;g.add(body);
  [-.42,.42].forEach(x=>{g.add(box(.72,.5,.025,0x8a5c2e,x,.38,.3,.6));
    g.add(box(.3,.028,.03,0xd8b878,x,.52,.325,.4));
@@ -462,7 +472,7 @@ function deskUnit(c){
  for(let r=0;r<3;r++)for(let k=0;k<9;k++)
    g.add(box(.032,.008,.03,0x3c434e,-.16+k*.04,.81,.085+r*.045));
  const paper=new THREE.Mesh(new THREE.BoxGeometry(.3,.012,.42),
-   new THREE.MeshStandardMaterial({map:paperTex,roughness:.9}));
+   new THREE.MeshStandardMaterial({map:getPaperTex(),roughness:.9}));
  paper.position.set(mx<0?.58:-.58,.79,.04);paper.rotation.y=.12;g.add(paper);
  g.add(cyl(.045,.04,.1,0x2dd4bf,mx<0?.78:-.78,.83,.2));
  g.add(box(.11,.018,.2,0x14161a,mx<0?.3:-.3,.79,.22));
@@ -582,8 +592,22 @@ function makeRenderer(el){
  renderer.shadowMap.enabled=!soft;
  renderer.shadowMap.type=THREE.PCFSoftShadowMap;
  el.appendChild(renderer.domElement);return renderer}
+let threeRetryStarted=false;
 function initOffice(el,colleagues,onTap,onSecretCinema){
- if(!window.THREE){el.innerHTML='<p class="hint">3D 載入失敗，請檢查網絡後重新整理。</p>';return}
+ if(!window.THREE){
+   if(!threeRetryStarted){
+     threeRetryStarted=true;
+     el.innerHTML='<p class="hint">載入 3D 辦公室中…</p>';
+     const sc=document.createElement("script");
+     sc.src="/three.min.js?retry="+Date.now();
+     sc.onload=()=>{if(window.THREE){el.innerHTML="";initOffice(el,colleagues,onTap,onSecretCinema)}else{el.innerHTML='<p class="hint">3D 載入失敗，請檢查網絡後重新整理。</p>'}};
+     sc.onerror=()=>{el.innerHTML='<p class="hint">3D 載入失敗，請檢查網絡後重新整理。</p>'};
+     document.head.appendChild(sc);
+     return;
+   }
+   el.innerHTML='<p class="hint">3D 載入失敗，請檢查網絡後重新整理。</p>';
+   return;
+ }
  const renderer=makeRenderer(el);
  const scene=new THREE.Scene();scene.background=new THREE.Color(0x2a1a0e);
  scene.fog=new THREE.Fog(0x2a1a0e,18,34);

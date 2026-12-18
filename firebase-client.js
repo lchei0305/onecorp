@@ -9,6 +9,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   collection,
   query,
@@ -214,6 +215,7 @@ function updateAuthUI(user, note) {
 
 async function testConnection() {
   if (!db) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -402,9 +404,19 @@ async function bootFirebase() {
 
   firebaseApp = getApps().length ? getApp() : initializeApp(cfg);
   auth = getAuth(firebaseApp);
-  db = cfg.firestoreDatabaseId
-    ? getFirestore(firebaseApp, cfg.firestoreDatabaseId)
-    : getFirestore(firebaseApp);
+  const firestoreSettings = {
+    experimentalForceLongPolling: true,
+    useFetchStreams: false,
+  };
+  try {
+    db = cfg.firestoreDatabaseId
+      ? initializeFirestore(firebaseApp, firestoreSettings, cfg.firestoreDatabaseId)
+      : initializeFirestore(firebaseApp, firestoreSettings);
+  } catch {
+    db = cfg.firestoreDatabaseId
+      ? getFirestore(firebaseApp, cfg.firestoreDatabaseId)
+      : getFirestore(firebaseApp);
+  }
 
   testConnection();
 
