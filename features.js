@@ -1572,14 +1572,16 @@
             return;
           }
           const reg = await navigator.serviceWorker.ready;
+          await reg.update().catch(() => {});
           const { publicKey } = await apiJson("/api/push/vapid-public-key");
-          let sub = await reg.pushManager.getSubscription();
-          if (!sub) {
-            sub = await reg.pushManager.subscribe({
-              userVisibleOnly: true,
-              applicationServerKey: urlBase64ToUint8Array(publicKey),
-            });
+          const existingSub = await reg.pushManager.getSubscription();
+          if (existingSub) {
+            await existingSub.unsubscribe().catch(() => {});
           }
+          const sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(publicKey),
+          });
           await apiJson("/api/push/subscribe", {
             method: "POST",
             body: { subscription: sub.toJSON() },
@@ -1602,8 +1604,8 @@
         try {
           pushUi.status = "發送緊測試通知…";
           refresh();
-          await apiJson("/api/push/test", { method: "POST" });
-          pushUi.status = "測試通知已發出！請望下手機通知中心。";
+          const res = await apiJson("/api/push/test", { method: "POST" });
+          pushUi.status = `測試通知已送達（${res.sent || 1} 部裝置）！如果 App 開住未見橫幅，可下拉通知中心或返主畫面再撳試下。`;
         } catch (err) {
           pushUi.status = err.message;
         }

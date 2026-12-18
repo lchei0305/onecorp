@@ -1,4 +1,4 @@
-const CACHE = "onecorp-v40";
+const CACHE = "onecorp-v41";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -62,8 +62,8 @@ self.addEventListener("push", (e) => {
   e.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: "/pwa-192x192.png?v=13",
-      badge: "/pwa-192x192.png?v=13",
+      icon: "/pwa-192x192.png",
+      badge: "/pwa-192x192.png",
       data: { url: payload.url },
       tag: "onecorp-alert-" + Date.now(),
     })

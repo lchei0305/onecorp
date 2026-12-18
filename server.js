@@ -191,7 +191,8 @@ function getVapidKeys() {
 
 function configureWebPush() {
   const { publicKey, privateKey } = getVapidKeys();
-  webpush.setVapidDetails('mailto:onecorp@local.invalid', publicKey, privateKey);
+  const subject = String(process.env.VAPID_SUBJECT || 'mailto:alexlamchei@gmail.com').trim();
+  webpush.setVapidDetails(subject, publicKey, privateKey);
   return publicKey;
 }
 
@@ -199,20 +200,24 @@ async function dispatchWebPush(payloadObj) {
   configureWebPush();
   const data = readRuntimeJson('push.json', { subscriptions: [] });
   const subs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
-  if (!subs.length) return { sent: 0, total: 0 };
+  if (!subs.length) return { sent: 0, total: 0, lastError: '' };
 
   const body = JSON.stringify(payloadObj);
   const kept = [];
   let sent = 0;
+  let lastError = '';
 
   for (const sub of subs) {
     if (!sub || typeof sub.endpoint !== 'string' || !sub.endpoint.startsWith('https://')) continue;
     try {
-      await webpush.sendNotification(sub, body, { TTL: 3600 });
+      await webpush.sendNotification(sub, body, { TTL: 3600, urgency: 'high' });
       sent++;
       kept.push(sub);
     } catch (err) {
       const code = Number(err?.statusCode || 0);
+      const detail = String(err?.body || err?.message || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      lastError = code ? `HTTP ${code}${detail ? `: ${detail}` : ''}` : (detail || '推送失敗');
+      console.error('WebPush send error:', lastError);
       if (code !== 404 && code !== 410) {
         kept.push(sub);
       }
@@ -222,7 +227,7 @@ async function dispatchWebPush(payloadObj) {
   if (kept.length !== subs.length) {
     writeRuntimeJson('push.json', { subscriptions: kept });
   }
-  return { sent, total: kept.length };
+  return { sent, total: kept.length, lastError };
 }
 
 /* ---- Firebase Auth Middleware ---- */
@@ -1115,6 +1120,11 @@ app.post('/api/push/test', requireFirebaseAuth, async (req, res) => {
   if (result.total === 0) {
     return res.status(400).json({ error: '呢部裝置仲未開啟通知訂閱，請先撳「開啟通知中心提醒」。' });
   }
+  if (result.sent === 0) {
+    return res.status(502).json({
+      error: `手機推送未送達（${result.lastError || '推送伺服器拒絕'}）。請再撳一次「開啟通知中心提醒」重新配對。`,
+    });
+  }
   return res.json({ ok: true, ...result });
 });
 
@@ -1479,6 +1489,13 @@ app.post('/api/bus/test-push', requireFirebaseAuth, async (req, res) => {
     if (pushResult.total === 0) {
       return res.status(400).json({
         error: '呢部裝置仲未開啟通知訂閱，請先去「行事曆」撳「開啟通知中心提醒」。',
+        preview: msg,
+        eta: etaRes,
+      });
+    }
+    if (pushResult.sent === 0) {
+      return res.status(502).json({
+        error: `巴士推送未送達（${pushResult.lastError || '推送伺服器拒絕'}），請去「行事曆」重新撳一次「開啟通知中心提醒」。`,
         preview: msg,
         eta: etaRes,
       });
