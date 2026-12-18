@@ -11,39 +11,36 @@ const COLLEAGUES=[
 {id:"harrison",name:"Dr. Harrison",role:"心理醫生",bg:"#b8b8d9",duty:"心理、情緒",keys:["心情","壓力","唔開心","焦慮","情緒"]},
 {id:"sophie",name:"Sophie",role:"秘書",bg:"#f0c8a8",duty:"自動分派、跟進匯報",keys:[]},
 {id:"ryan",name:"Coach Ryan",role:"健身教練",bg:"#a8d9b0",duty:"運動、健康習慣",keys:["運動","健身","跑步","健康","減肥","訓練"]}];
-const RESTAURANTS=[
-["Pica Pica","西營盤","西班牙","約 HK$425–443（未計飲品）","官方餐牌已核實；份量要留意"],
-["Flames","黃埔","西餐","約 HK$403","餐湯要確認非海鮮；除夕每人 HK$100 信用卡保證"],
-["Wow Pasta","土瓜灣","意粉","約 HK$515","前菜要確認換非海鮮"],
-["Yappari Steak","尖沙咀","石燒牛扒","約 HK$418","全肉路線；氣氛較 casual"],
-["鳥貴族","尖沙咀","燒鳥","約 HK$471","避明太子同海鮮串；可能排隊"],
-["Samsen 泰館","上環","泰國菜","約 HK$561","兩個人大機會 walk-in；調味先問"],
-["Fugazzi Pizzeria Napoletana","啟德","薄餅意粉","約 HK$520","單點控制預算"],
-["天澗壽喜屋","尖沙咀","壽喜燒","約 HK$566","刺身要確認換非海鮮"],
-["Comfy by Chef's Stage","觀塘","西餐","約 HK$466–491","蜆湯／明太子要確認換走"],
-["Corner 90","觀塘","西餐","約 HK$466–491","估計價，條款未核實"],
-["BÀRBAR","灣仔","西班牙","約 HK$590","控制點餐先入預算"],
-["Outdark","尖沙咀","韓國菜","約 HK$596","部分舊價，要再核實"]];
+const RESTAURANTS=[];
 const SLIDES=[["OneCorp 點用","11 位同事坐喺辦公室，撳邊位就吩咐邊位。"],["同事分工","Claire 簡報、Marcus 記帳、Evelyn 盯盤、Sophie 分派、Ryan 教練。"],["點吩咐","撳底部 ＋ 搵 Sophie，或者直接撳同事打字。"],["自動工作","每日 08:30 開工，可開關、改時間、即刻做。"],["Marcus 記帳","貼通知、截圖或捷徑連結，先出草稿，你確認先入帳。"],["Evelyn + Marcus","盯盤建議交 Marcus 查風險，Claire 再總結。"],["報告批准","結論先行、精簡卡片；下面俾老闆意見叫同事改。"],["定時工作","排程會即刻確認，可暫停、改頻率、取消。"],["紅線","郁錢、買賣、訂位停低等你批准；唔虛構資料。"],["開工","有咩想做，撳 ＋ 交俾 Sophie。"]];
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))??d}catch{return d}},
  set(k,v){localStorage.setItem("onecorp:"+k,JSON.stringify(v));if(window.__onecorpFirestoreSync)window.__onecorpFirestoreSync(k,v).catch(()=>{})}};
 let tasks=store.get("tasks",[]),drafts=store.get("drafts",[]),expenses=store.get("expenses",[]),
- watch=store.get("watch",[{code:"NVDA",buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"}]),
+ watch=store.get("watch",[]),
  holdings=store.get("holdings",[]),expandedHoldingId=null,
  calendarEvents=store.get("calendar",[]),commuteAlerts=store.get("commuteAlerts",[]),healthLogs=store.get("healthLogs",{}),pushPrefs=store.get("pushPrefs",{}),
  duties=store.get("duties",null),fitness=store.get("fitness",{}),episodes=store.get("episodes",[]),
  memorySeed=store.get("memory",null),toolTab="calendar",taskFilter="全部",taskColleague="全部",reportTab="簡報",tablePage=0,slideIdx=0;
 if(!duties){duties=COLLEAGUES.map(c=>({id:c.id,on:true,schedule:c.id==="claire"?"每日 08:30":c.id==="evelyn"?"交易時段":c.id==="marcus"?"每晚 21:00 對數":c.id==="ryan"?"朝早訓練／20:00 check":c.id==="sophie"?"全日跟進":"每日"}));store.set("duties",duties)}
-if(!memorySeed){memorySeed={avoid:"生蠔、海鮮為主",budget:"二人約 HK$600",style:"電話優先、精簡卡片、結論先行"};store.set("memory",memorySeed)}
-if(!tasks.length){tasks=[
- {id:3,colleague:"evelyn",text:"股票觀察重點匯報",at:Date.now()-3600e3,status:"等你批准",relay:["marcus","claire"],feedback:[],
-  report:"你觀察緊嘅股票，重點喺晒呢度。\n未接行情 API：價格未能核實，唔虛構股價新聞。\n建議買入區／目標／止蝕要等真行情接好先定，唔自動買賣。"},
- {id:2,colleague:"claire",text:"12月31日晚餐排名",at:Date.now()-7200e3,status:"等你批准",relay:[],feedback:[],
-  report:"結論先行：47 間入面 Pica Pica 排第一，約 HK$425–443 未計飲品。\n空位同節日條款未核實，未訂位。"},
- {id:1,colleague:"claire",text:"每日簡報",at:Date.now()-10800e3,status:"等你批准",relay:[],feedback:[],
-  report:"結論先行：今日 3 件等你批准。\n自動工作每日 08:30 開工。"}];
- store.set("tasks",tasks)}
+if(!memorySeed){memorySeed={avoid:"",budget:"",style:""}}
+function stripLegacyDemoData(syncCloud){
+  const legacyTaskKeys=new Set(["1:每日簡報","2:12月31日晚餐排名","3:股票觀察重點匯報"]);
+  const nextTasks=tasks.filter(t=>!legacyTaskKeys.has(`${t?.id}:${t?.text}`));
+  if(nextTasks.length!==tasks.length){
+    tasks=nextTasks;
+    if(syncCloud)store.set("tasks",tasks);else try{localStorage.setItem("onecorp:tasks",JSON.stringify(tasks))}catch{}
+  }
+  if(watch.length===1&&watch[0]?.code==="NVDA"&&watch[0]?.buy==="待分析"&&watch[0]?.risk==="待 Marcus 評估"&&!watch[0]?.price){
+    watch=[];
+    if(syncCloud)store.set("watch",watch);else try{localStorage.setItem("onecorp:watch",JSON.stringify(watch))}catch{}
+  }
+  if(memorySeed&&memorySeed.avoid==="生蠔、海鮮為主"&&memorySeed.budget==="二人約 HK$600"&&memorySeed.style==="電話優先、精簡卡片、結論先行"){
+    memorySeed={avoid:"",budget:"",style:""};
+    if(syncCloud)store.set("memory",memorySeed);else try{localStorage.setItem("onecorp:memory",JSON.stringify(memorySeed))}catch{}
+  }
+}
+if(!localStorage.getItem("onecorp:cleanDemoV1")){stripLegacyDemoData(false);try{localStorage.setItem("onecorp:cleanDemoV1","1")}catch{}}
 const esc=s=>String(s??"").replace(/[&<>\"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 const money=n=>"HK$"+Number(n).toFixed(2), byId=id=>COLLEAGUES.find(c=>c.id===id);
 const todayKey=()=>new Date(Date.now()+8*3600*1000).toISOString().slice(0,10);
@@ -145,7 +142,7 @@ function reportPages(c,task){
   const lines=task?task.report.split("\n").filter(Boolean):["未有報告"];
   const pages=[{title:c.name+" "+c.role+" 簡報",lines:[lines[0]||"", "狀態："+(task?task.status:"待命"),"職責："+c.duty,"紅線：郁錢／買賣／訂位等老闆批准"]}];
   for(let i=1;i<lines.length;i+=4)pages.push({title:"詳細報告",lines:lines.slice(i,i+4)});
-  if(c.id==="claire")pages.push({title:"餐廳表格（排名前列）",lines:RESTAURANTS.slice(0,6).map(r=>`${r[0]}｜${r[1]}｜${r[3]}`)});
+  if(c.id==="claire"&&RESTAURANTS.length)pages.push({title:"餐廳表格（排名前列）",lines:RESTAURANTS.slice(0,6).map(r=>`${r[0]}｜${r[1]}｜${r[3]}`)});
   if(c.id==="evelyn"){
     pages.push({title:"盯盤表格",lines:watch.map(w=>`${w.code}｜買入區 ${w.buy}｜目標 ${w.target}｜止蝕 ${w.stop}｜${w.price?w.price:"價格未能核實"}`)});
     if(holdings.length)pages.push({title:"解套追蹤（Evelyn 盯盤）",lines:holdings.map(h=>{const m=calcHolding(h);return`${h.code}｜現價 ${m.hasPrice?fmtCur(m.curPrice,h.currency):"未能核實"}｜距解套 ${m.gapPct===null?"—":m.gapPct<=0?"已解套":fmtSignedPct(m.gapPct)}｜進度 ${m.progressPct===null?"—":fmtPct(m.progressPct)}`})});
@@ -228,20 +225,8 @@ function renderPeople(){
 let workSub="表格";
 function tableHtml(c){
   if(c.id==="claire"){
-    const per=4,pages=Math.ceil(RESTAURANTS.length/per),rows=RESTAURANTS.slice(tablePage*per,tablePage*per+per);
     const liveSearch=window.OneCorpFeatures?window.OneCorpFeatures.clairePlacesHtml():"";
-    return`${liveSearch}
-    <h4 style="margin-top:16px">已收藏精選餐廳參考</h4>
-    <p class="hint">12月31日晚餐候選（清單共 47 間，呢度顯示排名前 ${RESTAURANTS.length} 間）。二人約 HK$600、唔食生蠔海鮮；空位同節日條款未核實，未訂位。</p>
-    ${rows.map((r,i)=>`<div class="card rest-row" style="margin:10px 0"><span class="rank">${tablePage*per+i+1}</span><div class="rest-main"><b>${esc(r[0])}</b><br><small>${esc(r[1])}・${esc(r[2])}</small>
-    <div class="kv"><span>估計二人</span><b>${esc(r[3])}</b></div>
-    <p class="hint">${esc(r[4])}</p>
-    <div class="row"><a class="btn" target="_blank" rel="noopener" href="https://www.openrice.com/zh/hongkong/restaurants?what=${encodeURIComponent(r[0])}">OpenRice ↗</a>
-    <a class="btn" target="_blank" rel="noopener" href="https://www.instagram.com/explore/search/keyword/?q=${encodeURIComponent(r[0]+" Hong Kong")}">IG ↗</a></div></div></div>`).join("")}
-    <div class="row" style="margin-top:10px"><button id="pgPrev" ${tablePage===0?"disabled":""}>上一頁</button>
-    <button disabled>第 ${tablePage+1}／${pages} 頁</button>
-    <button id="pgNext" ${tablePage>=pages-1?"disabled":""}>下一頁</button></div>
-    <button class="primary" id="csvBtn" style="width:100%;margin-top:10px">下載 CSV</button>`}
+    return`${liveSearch || '<p class="hint">撳下面同 Claire 傾計，話佢知想搵邊區餐廳或幫你整理簡報。</p>'}`}
   if(c.id==="marcus")return`<table><tr><th>項目</th><th>金額</th><th>狀態</th></tr>
     ${[...drafts,...expenses].slice(0,12).map(x=>`<tr><td>${esc(x.merchant)}</td><td>${money(x.amount)}</td><td>${esc(x.status||"已入帳")}</td></tr>`).join("")||'<tr><td colspan="3">未有記錄</td></tr>'}</table>`;
   if(c.id==="evelyn")return watchHtml();
@@ -254,20 +239,13 @@ function bindTable(c,refresh){refresh=refresh||renderPeople;
   if(c.id==="nathan"&&window.OneCorpFeatures){window.OneCorpFeatures.bindNathanRoute(refresh,txt=>createTask(byId("nathan"),txt));return}
   if(c.id==="lucas"&&window.OneCorpFeatures){window.OneCorpFeatures.bindLucasStudio(episodes,v=>store.set("episodes",v),refresh);return}
   if(c.id!=="claire")return;
-  if(window.OneCorpFeatures)window.OneCorpFeatures.bindClairePlaces(refresh);
-  const prev=$("#pgPrev"),next=$("#pgNext");
-  if(prev)prev.onclick=()=>{tablePage--;refresh()};
-  if(next)next.onclick=()=>{tablePage++;refresh()};
-  $("#csvBtn").onclick=()=>{
-    const csv="餐廳,地區,菜式,估計二人,備註\n"+RESTAURANTS.map(r=>r.map(x=>'"'+x.replace(/"/g,'""')+'"').join(",")).join("\n");
-    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv"}));
-    a.download="onecorp-restaurants.csv";a.click();URL.revokeObjectURL(a.href)}}
+  if(window.OneCorpFeatures)window.OneCorpFeatures.bindClairePlaces(refresh)}
 function watchHtml(){
   return`<button class="primary" data-goto-be="1" style="width:100%;margin-bottom:10px">打開解套追蹤（Evelyn × Marcus × Claire）</button>
   <p class="warn">唔虛構股價、唔自動買賣。登入並設定 Finnhub Secret 後會顯示真價、來源同時間。</p>
-  <button class="primary" id="finnhubBtn" style="width:100%">更新行情（Finnhub）</button>
+  ${watch.length?`<button class="primary" id="finnhubBtn" style="width:100%">更新行情（Finnhub）</button>`:""}
   <p class="hint" id="finnhubStatus"></p>
-  ${watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> ${w.price?`<span>${esc(w.price)}（${esc(w.source||"Finnhub")}・${esc(w.at||"")}）</span>`:'<span class="warn">價格未能核實</span>'}
+  ${watch.length?watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> ${w.price?`<span>${esc(w.price)}（${esc(w.source||"Finnhub")}・${esc(w.at||"")}）</span>`:'<span class="warn">價格未能核實</span>'}
    <div class="kv"><span>建議買入區</span><b>${esc(w.buy)}</b></div>
    <div class="kv"><span>目標賣出價</span><b>${esc(w.target)}</b></div>
    <div class="kv"><span>止蝕</span><b>${esc(w.stop)}</b></div>
@@ -276,8 +254,8 @@ function watchHtml(){
    <div class="kv"><span>風險</span><b>${esc(w.risk)}</b></div>
    <canvas class="spark" width="640" height="220" style="width:100%"></canvas>
    <small>實線：歷史趨勢（示意，未接 Finnhub）；虛線：預測趨勢同範圍，<b>預測唔係保證</b>。</small>
-   <br><button data-delstock="${i}">移除</button></div>`).join("")}
-  <div class="row"><input id="stockCode" placeholder="股票代號 例 NVDA"><button class="primary" id="addStock">加入盯盤</button></div>`}
+   <br><button data-delstock="${i}">移除</button></div>`).join(""):`<p class="hint">未有盯盤股票，喺下面輸入代號自己加入。</p>`}
+  <div class="row"><input id="stockCode" placeholder="股票代號 例 NVDA、AAPL"><button class="primary" id="addStock">加入盯盤</button></div>`}
 function drawSparks(){$$(".spark").forEach(cv=>{const g=cv.getContext("2d");g.clearRect(0,0,640,220);
   g.strokeStyle="#3a3a3c";g.lineWidth=1;
   [40,90,140,190].forEach(y=>{g.beginPath();g.moveTo(50,y);g.lineTo(620,y);g.stroke()});
@@ -813,7 +791,7 @@ function openReport(task,tab){
   if(tab)reportTab=tab;
   const c=byId(task.colleague)||COLLEAGUES[0];
   const tabs=`<div class="person-tabs task-tabs">${["簡報","表格","對話","更多"].map(t=>{
-    const n=t==="表格"&&c.id==="claire"?"表格 ("+RESTAURANTS.length+")":t==="對話"?"對話 ("+(task.feedback.length+1)+")":t;
+    const n=t==="表格"&&c.id==="claire"&&RESTAURANTS.length?"表格 ("+RESTAURANTS.length+")":t==="對話"?"對話 ("+(task.feedback.length+1)+")":t;
     return`<button data-rtab="${t}" class="${reportTab===t?"on":""}">${n}</button>`}).join("")}</div>`;
   let body="";
   if(reportTab==="簡報"){
@@ -960,20 +938,92 @@ function renderTools(){
    const pushCard=window.OneCorpFeatures?window.OneCorpFeatures.pushAndCronCardHtml():"";
    body.innerHTML=`${installCard}${pushCard}
    <div class="card"><h3>公司記憶</h3>
-    <label><small>唔食咩</small><input id="memAvoid" value="${esc(memorySeed.avoid)}"></label>
-    <label><small>預算</small><input id="memBudget" value="${esc(memorySeed.budget)}"></label>
-    <label><small>喜好</small><input id="memStyle" value="${esc(memorySeed.style)}"></label>
+    <label><small>唔食咩／忌口</small><input id="memAvoid" placeholder="自己填，例：唔食辣／唔食海鮮" value="${esc(memorySeed.avoid)}"></label>
+    <label><small>預算偏好</small><input id="memBudget" placeholder="自己填，例：二人約 HK$500" value="${esc(memorySeed.budget)}"></label>
+    <label><small>回覆風格／喜好</small><input id="memStyle" placeholder="自己填，例：精簡卡片、結論先行" value="${esc(memorySeed.style)}"></label>
     <button class="primary" id="memSave" style="width:100%">儲存記憶</button>
-    <p class="hint">完整種子檔：memory-seed.json，Gemini 做嘢時會餵返俾佢。</p></div>
+    <p class="hint" id="memSavedNote">你填咗先會餵俾同事參考；留空就唔會預設任何偏好。</p></div>
    <div class="card"><h3>登入</h3><p id="authState" class="hint">${window.__onecorpUser?(window.__onecorpUser.verified?`已登入：${esc(window.__onecorpUser.email||window.__onecorpUser.uid)}，資料同步 Firestore。`:`已登入 ${esc(window.__onecorpUser.email||"")}，請先去收件箱撳驗證連結，再撳「登入」完成啟用。`):window.__onecorpAuth?"已鎖定只限擁有人帳號登入：未登入時資料存本機，驗證登入後同步 Firestore 並啟用後端服務。":"未接 Firebase：本機模式，資料存呢部裝置。接好 Auth／Firestore 後雲端同步。"}</p>
     <input id="email" type="email" placeholder="Email" autocomplete="email" value="${esc(window.__onecorpUser?.email||"")}">
     <input id="password" type="password" placeholder="密碼" autocomplete="current-password">
     <div class="row"><button id="loginBtn" class="primary">登入</button><button id="registerBtn">註冊</button><button id="logoutBtn">登出</button></div></div>
+   <div class="card"><h3>清空個人資料（PIN 碼保護）</h3>
+    <p class="hint">清空全部任務、盯盤、持股、記帳同草稿前，必須先驗證你設定嘅 4–8 位數字 PIN 碼（唔會影響通知設定同收工巴士提醒）。</p>
+    ${pushPrefs?.wipePinHash
+      ? `<div id="wipeVerifyBox">
+          <input id="wipePinInput" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="輸入 4–8 位數字 PIN 碼確認清空">
+          <div class="row">
+            <button id="wipeDataBtn" class="primary">驗證 PIN 並清空資料</button>
+            <button id="wipeChangePinToggle">更改 PIN 碼</button>
+          </div>
+          <div id="wipeChangeBox" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+            <input id="wipeOldPin" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="輸入現有 PIN 碼">
+            <input id="wipeNewPin1" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="新 PIN 碼（4–8 位數字）">
+            <input id="wipeNewPin2" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="再輸入一次新 PIN 碼">
+            <button id="wipeSaveNewPin" style="width:100%">確認更新 PIN 碼</button>
+          </div>
+        </div>`
+      : `<div id="wipeSetupBox">
+          <p class="hint" style="color:var(--gold-soft)">請先設定一組 4–8 位數字安全 PIN 碼，設定完成後先可以執行清空資料。</p>
+          <input id="wipeSetPin1" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="設定 4–8 位數字 PIN 碼">
+          <input id="wipeSetPin2" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="再輸入一次確認 PIN 碼">
+          <button id="wipeSetPinBtn" class="primary" style="width:100%">設定安全 PIN 碼</button>
+        </div>`}
+    <p class="hint" id="wipeDataMsg"></p></div>
    <div class="card"><h3>紅線</h3><p class="hint">郁錢、股票買賣、訂位：同事只建議，等你批准。股價新聞與地點路線未核實標明，唔虛構。API key 只放後端 Secret，唔入前端。</p></div>`;
     if(window.OneCorpFeatures)window.OneCorpFeatures.bindPushAndCronCard(renderTools);
     if($("#pwaInstallBtn"))$("#pwaInstallBtn").onclick=async()=>{const p=window.__deferredInstallPrompt;if(!p)return;await p.prompt();await p.userChoice;window.__deferredInstallPrompt=null;renderTools()};
     $("#memSave").onclick=()=>{memorySeed={avoid:$("#memAvoid").value,budget:$("#memBudget").value,style:$("#memStyle").value};
-      store.set("memory",memorySeed);alert("記憶已儲存")};
+      store.set("memory",memorySeed);const n=$("#memSavedNote");if(n)n.textContent="記憶已儲存並同步！"};
+    const hashWipePin=async(pin,salt)=>{
+      const data=new TextEncoder().encode(`onecorp-pin:${salt}:${pin}`);
+      const buf=await crypto.subtle.digest("SHA-256",data);
+      return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,"0")).join("");
+    };
+    const makeSalt=()=>Array.from(crypto.getRandomValues(new Uint8Array(12))).map(b=>b.toString(16).padStart(2,"0")).join("");
+    const setPinBtn=$("#wipeSetPinBtn");
+    if(setPinBtn)setPinBtn.onclick=async()=>{
+      const p1=($("#wipeSetPin1")?.value||"").trim(),p2=($("#wipeSetPin2")?.value||"").trim(),msg=$("#wipeDataMsg");
+      if(!/^\d{4,8}$/.test(p1)){if(msg)msg.textContent="PIN 碼必須係 4 至 8 位數字。";return}
+      if(p1!==p2){if(msg)msg.textContent="兩次輸入嘅 PIN 碼唔一致，請再檢查。";return}
+      const salt=makeSalt(),hash=await hashWipePin(p1,salt);
+      pushPrefs=Object.assign({},pushPrefs,{wipePinSalt:salt,wipePinHash:hash,wipePinSetAt:new Date().toISOString()});
+      store.set("pushPrefs",pushPrefs);
+      renderTools();
+      const m2=$("#wipeDataMsg");if(m2)m2.textContent="安全 PIN 碼已設定並同步至雲端！";
+    };
+    const chgToggle=$("#wipeChangePinToggle");
+    if(chgToggle)chgToggle.onclick=()=>{const b=$("#wipeChangeBox");if(b)b.style.display=b.style.display==="none"?"block":"none"};
+    const saveNewPin=$("#wipeSaveNewPin");
+    if(saveNewPin)saveNewPin.onclick=async()=>{
+      const oldP=($("#wipeOldPin")?.value||"").trim(),n1=($("#wipeNewPin1")?.value||"").trim(),n2=($("#wipeNewPin2")?.value||"").trim(),msg=$("#wipeDataMsg");
+      if(!pushPrefs?.wipePinHash||!pushPrefs?.wipePinSalt)return;
+      const oldHash=await hashWipePin(oldP,pushPrefs.wipePinSalt);
+      if(oldHash!==pushPrefs.wipePinHash){if(msg)msg.textContent="現有 PIN 碼唔正確，未能更改。";return}
+      if(!/^\d{4,8}$/.test(n1)){if(msg)msg.textContent="新 PIN 碼必須係 4 至 8 位數字。";return}
+      if(n1!==n2){if(msg)msg.textContent="兩次輸入嘅新 PIN 碼唔一致。";return}
+      const salt=makeSalt(),hash=await hashWipePin(n1,salt);
+      pushPrefs=Object.assign({},pushPrefs,{wipePinSalt:salt,wipePinHash:hash,wipePinSetAt:new Date().toISOString()});
+      store.set("pushPrefs",pushPrefs);
+      renderTools();
+      const m2=$("#wipeDataMsg");if(m2)m2.textContent="安全 PIN 碼已更新並同步至雲端！";
+    };
+    const wipeBtn=$("#wipeDataBtn");
+    if(wipeBtn)wipeBtn.onclick=async()=>{
+      const pin=($("#wipePinInput")?.value||"").trim(),msg=$("#wipeDataMsg");
+      if(!/^\d{4,8}$/.test(pin)){if(msg)msg.textContent="請輸入你設定嘅 4–8 位數字 PIN 碼。";return}
+      const checkHash=await hashWipePin(pin,pushPrefs.wipePinSalt||"");
+      if(checkHash!==pushPrefs.wipePinHash){
+        if(msg)msg.textContent="PIN 碼唔正確，已取消清空。";
+        if($("#wipePinInput"))$("#wipePinInput").value="";
+        return;
+      }
+      tasks=[];drafts=[];expenses=[];watch=[];holdings=[];
+      store.set("tasks",tasks);store.set("drafts",drafts);store.set("expenses",expenses);store.set("watch",watch);store.set("holdings",holdings);
+      renderAll();
+      const m2=$("#wipeDataMsg");
+      if(m2)m2.textContent="PIN 碼驗證通過！已清空任務、資產同記帳並同步至 Firestore。";
+    };
     const auth=async kind=>{
       if(window.__onecorpAuth){
         const st=$("#authState");
@@ -994,7 +1044,7 @@ function renderTools(){
           }
           return}
         catch(e){if(st)st.textContent="登入／註冊錯誤："+e.message;return}}
-      alert("未接 Firebase Auth，而家係本機模式。填好 config.js 並接 Auth 後就用到 email 登入。")};
+      if($("#authState"))$("#authState").textContent="未接 Firebase Auth，而家係本機模式。"};
     $("#loginBtn").onclick=()=>auth("login");$("#registerBtn").onclick=()=>auth("register");$("#logoutBtn").onclick=()=>auth("logout")}}
 
 /* ---- 導覽 / Sophie / 啟動 ---- */
@@ -1114,6 +1164,7 @@ window.__onecorpHydrateFromCloud=function(cloudData){
     if(btn)btn.setAttribute("aria-pressed",String(cloudData.showPlates));
   }
   if(cloudData.dutyRan&&typeof cloudData.dutyRan==="object"&&!Array.isArray(cloudData.dutyRan)){saveLocal("dutyRan",cloudData.dutyRan)}
+  if(!localStorage.getItem("onecorp:cleanDemoCloudV1")){stripLegacyDemoData(true);try{localStorage.setItem("onecorp:cleanDemoCloudV1","1")}catch{}}
   renderAll();
 };
 

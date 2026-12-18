@@ -249,7 +249,7 @@
           <h3>Google Maps 即時餐廳搜尋</h3>
           <span class="be-role-tag claire">Claire・實時核實</span>
         </div>
-        <p class="hint">直連 Google Places API（真實地址、評分同營業狀態），唔會虛構餐廳；忌口提醒：${esc(window.__onecorpGetMemory?.()?.avoid || "生蠔、海鮮")}。</p>
+        <p class="hint">直連 Google Places API（真實地址、評分同營業狀態），唔會虛構餐廳${window.__onecorpGetMemory?.()?.avoid ? `；忌口提醒：${esc(window.__onecorpGetMemory().avoid)}` : ""}。</p>
         <input id="gmpPlaceQ" placeholder="想食咩？例：意大利菜、壽喜燒、拉麵、咖啡店" value="${esc(placesState.query)}">
         <div class="chip-row">
           ${districts

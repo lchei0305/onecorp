@@ -540,3 +540,24 @@ html,body{font-family:"Plus Jakarta Sans",-apple-system,"PingFang HK","Noto Sans
 .bus-days-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
 .bus-day-btn{min-width:34px;min-height:34px;padding:4px 8px;border-radius:8px;background:var(--input);border:1px solid var(--border);color:var(--muted);font-size:12.5px;font-weight:700}
 .bus-day-btn.on{background:var(--teal);color:#04211d;border-color:var(--teal)}
+
+/* ===== iOS PWA Safe Area Top Guard (prevents status bar / Dynamic Island overlap) ===== */
+body{
+  padding-top:calc(22px + env(safe-area-inset-top));
+  padding-left:calc(14px + env(safe-area-inset-left));
+  padding-right:calc(14px + env(safe-area-inset-right));
+  padding-bottom:calc(108px + env(safe-area-inset-bottom));
+}
+body::before{
+  content:"";
+  position:fixed;
+  top:0;left:0;right:0;
+  height:env(safe-area-inset-top);
+  background:#000;
+  z-index:12;
+  pointer-events:none;
+}
+.app-header::before{top:calc(-22px - env(safe-area-inset-top))}
+.sheet-card{max-height:min(92dvh,calc(100dvh - env(safe-area-inset-top) - 12px))}
+.gmp-quota-banner{top:env(safe-area-inset-top);margin:0 -14px 12px}
+
