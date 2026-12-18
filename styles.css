@@ -1055,15 +1055,106 @@ body{
   z-index:0;
 }
 
-/* Minimal floating view controls in upper starry sky (no feature hints) */
-.hq-top-controls{
+/* Upper zone: OneCorp Isometric Tower on left + Volumetric Beam from O of CORP + Sky HUD on right */
+.hq-tower-zone{
   position:relative;
-  z-index:4;
+  z-index:2;
+  display:flex;
+  align-items:flex-end;
+  justify-content:space-between;
+  gap:8px;
+  min-height:180px;
+  padding:4px 4px 0 8px;
+}
+.hq-tower-btn{
+  position:relative;
+  z-index:3;
+  flex:0 0 auto;
+  width:96px;
+  height:176px;
+  min-height:0;
+  padding:0;
+  margin:0;
+  background:none;
+  border:0;
+  border-radius:0;
+  display:block;
+  cursor:pointer;
+  transition:transform .2s cubic-bezier(.16,1,.3,1);
+}
+.hq-tower-btn:active{transform:scale(.96)}
+.onecorp-tower-svg{
+  display:block;
+  width:96px;
+  height:176px;
+  overflow:visible;
+  filter:drop-shadow(0 10px 22px rgba(0,0,0,.85));
+}
+.tower-crown{
+  transform-origin:72px 34px;
+  animation:hqCrownPulse 3.6s ease-in-out infinite;
+}
+.tower-o-aperture{
+  animation:hqAperturePulse 2.8s ease-in-out infinite;
+}
+
+/* Holographic Projection Beam SVG mathematically anchored at x=76px, y=83px (center of O in CORP) */
+.hq-beam-svg{
+  position:absolute;
+  left:76px;
+  top:0;
+  width:calc(100% - 76px);
+  height:248px;
+  pointer-events:none;
+  z-index:1;
+  overflow:visible;
+}
+.hq-beam-cone{animation:hqBeamBreath 4.2s ease-in-out infinite}
+.hq-beam-inner{animation:hqBeamBreath 3.1s ease-in-out infinite reverse}
+.hq-emitter-dot{
+  transform-box:fill-box;
+  transform-origin:center;
+  animation:hqEmitterPulse 2.8s ease-in-out infinite;
+}
+.hq-scan-arc{animation:hqArcPulse 3.8s ease-in-out infinite}
+.hq-scan-arc-2{animation:hqArcPulse 3.8s ease-in-out 1.4s infinite}
+
+/* Floating Sky HUD on upper-right (no heavy boxes, zero overlap over 3D canvas) */
+.hq-sky-hud{
+  position:relative;
+  z-index:3;
+  flex:1;
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  align-items:flex-end;
+  justify-content:flex-end;
+  gap:8px;
+  padding:16px 2px 18px 0;
+}
+.hq-proj-meta{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  font-size:11.5px;
+  font-weight:700;
+  letter-spacing:.03em;
+  color:rgba(210,248,242,.86);
+  text-shadow:0 1px 8px rgba(0,0,0,.9);
+}
+.hq-proj-dot{
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:#34e0c8;
+  box-shadow:0 0 8px #34e0c8;
+  animation:hqDotBlink 2.4s ease-in-out infinite;
+}
+.hq-controls-row{
   display:flex;
   align-items:center;
   justify-content:flex-end;
   gap:6px;
-  padding:8px 4px 0;
 }
 .hq-plate-btn{
   position:static;
@@ -1097,19 +1188,28 @@ body{
   color:#04211d;
   font-weight:800;
 }
+.hq-caption{
+  margin:0;
+  text-align:right;
+  font-size:11px;
+  line-height:1.35;
+  color:rgba(186,198,214,.74);
+  white-space:nowrap;
+  text-shadow:0 1px 6px rgba(0,0,0,.9);
+}
 
-/* Frameless Projected 3D Office hovering cleanly in the starry night sky */
+/* Frameless Projected 3D Office — ZERO outer box or clunky rectangular border */
 .office-wrap.hq-projected{
   position:relative;
-  z-index:3;
-  margin:-8px -10px 0;
+  z-index:2;
+  margin:-26px -10px 0;
   border:0;
   border-radius:0;
   background:transparent;
 }
 .office.hq-office-canvas{
-  height:368px;
-  min-height:354px;
+  height:418px;
+  min-height:404px;
   background:transparent;
   border:0;
   border-radius:0;
@@ -1122,87 +1222,18 @@ body{
   overflow:visible;
 }
 
-/* Monumental OneCorp Tower rooted dead-center in the dense miniature cityscape */
-.hq-city-stage{
+/* Breathing room at bottom of stage so the dense twinkling miniature houses shine clearly */
+.hq-city-horizon{
   position:relative;
-  z-index:2;
-  height:230px;
-  margin:-26px -10px 0;
-  overflow:visible;
-}
-.hq-tower-btn{
-  position:absolute;
-  left:50%;
-  bottom:8px;
-  transform:translateX(-50%);
-  z-index:3;
-  width:112px;
-  height:205px;
-  min-height:0;
-  padding:0;
-  margin:0;
-  background:none;
-  border:0;
-  border-radius:0;
-  display:block;
-  cursor:pointer;
-  transition:transform .2s cubic-bezier(.16,1,.3,1);
-}
-.hq-tower-btn:active{transform:translateX(-50%) scale(.97)}
-.onecorp-tower-svg{
-  display:block;
-  width:112px;
-  height:205px;
-  overflow:visible;
-  filter:drop-shadow(0 12px 26px rgba(0,0,0,.92));
-}
-.tower-crown{
-  transform-origin:72px 34px;
-  animation:hqCrownPulse 3.6s ease-in-out infinite;
-}
-.tower-o-aperture{
-  animation:hqAperturePulse 2.8s ease-in-out infinite;
-}
-
-/* Holographic Projection Beam SVG locked 1:1 to exact O window center (233, 183) */
-.hq-beam-svg{
-  position:absolute;
-  left:50%;
-  top:-74px;
-  transform:translateX(-50%);
-  width:420px;
-  height:270px;
+  z-index:1;
+  height:56px;
   pointer-events:none;
-  z-index:2;
-  overflow:visible;
-}
-.hq-beam-cone{animation:hqBeamBreath 4.2s ease-in-out infinite}
-.hq-beam-inner{animation:hqBeamBreath 3.1s ease-in-out infinite reverse}
-.hq-emitter-dot{
-  transform-box:fill-box;
-  transform-origin:center;
-  animation:hqEmitterPulse 2.8s ease-in-out infinite;
-}
-.hq-scan-arc{animation:hqArcPulse 3.8s ease-in-out infinite}
-.hq-scan-arc-2{animation:hqArcPulse 3.8s ease-in-out 1.4s infinite}
-
-/* Foreground miniature house skirt wrapping right across the street-level foot of OneCorp Tower */
-.hq-city-front-canvas{
-  position:absolute;
-  left:0;
-  right:0;
-  bottom:0;
-  width:100%;
-  height:52px;
-  display:block;
-  pointer-events:none;
-  z-index:4;
 }
 
 /* Main lower section: Pending Approvals */
 .hq-pending-section{
   position:relative;
-  z-index:5;
+  z-index:3;
   margin-top:4px;
 }
 
@@ -1227,15 +1258,22 @@ body{
   0%,100%{opacity:.22}
   50%{opacity:.72}
 }
+@keyframes hqDotBlink{
+  0%,100%{opacity:.55}
+  50%{opacity:1}
+}
 
 @media(max-width:420px){
   .app-header{padding:5px 7px 5px 10px;min-height:40px}
   .app-header #greet{font-size:14.5px}
   .app-header #dateLine{font-size:12px}
-  .office.hq-office-canvas{height:348px;min-height:338px}
+  .hq-tower-zone{min-height:176px}
+  .office.hq-office-canvas{height:396px;min-height:386px}
+  .hq-city-horizon{height:50px}
+  .hq-caption{font-size:10.5px}
 }
 @media(prefers-reduced-motion:reduce){
-  .tower-crown,.tower-o-aperture,.hq-beam-cone,.hq-beam-inner,.hq-emitter-dot,.hq-scan-arc,.hq-scan-arc-2{
+  .tower-crown,.tower-o-aperture,.hq-beam-cone,.hq-beam-inner,.hq-emitter-dot,.hq-scan-arc,.hq-scan-arc-2,.hq-proj-dot{
     animation:none!important;
   }
 }

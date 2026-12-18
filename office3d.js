@@ -625,96 +625,82 @@ function makeRenderer(el,transparent){
  if(transparent)renderer.setClearColor(0x000000,0);
  el.appendChild(renderer.domElement);return renderer}
 
-/* Dynamic Starry Night Sky + Drifting High-Altitude Clouds + Two-Layer Dense Miniature Houses */
+/* Dynamic Starry Night Sky + Dense Twinkling Miniature Houses + Holographic Beam Particles */
 let hqSkyStarted=false;
-function initHqSkyline(cv,frontCv){
+function initHqSkyline(cv){
  if(!cv||hqSkyStarted)return;
  const ctx=cv.getContext("2d");if(!ctx)return;
- const fctx=frontCv?frontCv.getContext("2d"):null;
  hqSkyStarted=true;
  const reduceMotion=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;
- let W=1,H=1,FW=1,FH=1,dpr=1;
- const stars=[],motes=[],bgLayers=[],fgHouses=[],clouds=[],meteors=[];
- let nextMeteor=performance.now()+2600;
- const winColors=["#ffd782","#f6b856","#ffe9b8","#e69847","#7ff0de","#fff0cc"];
-
- function makeHouseRow(width,sp){
-   const houses=[];
-   let x=-5;
-   while(x<width+8){
-     const bw=sp.minW+Math.random()*(sp.maxW-sp.minW);
-     const bh=sp.minH+Math.random()*(sp.maxH-sp.minH);
-     const pitch=Math.random()>.38?(2.8+Math.random()*4.2):0;
-     const slant=!pitch&&Math.random()>.7?(2.2+Math.random()*2.4):0;
-     const wins=[];
-     const cols=Math.max(1,Math.floor((bw-2)/3.0));
-     const rows=Math.max(1,Math.floor((bh-3.5)/4.0));
-     for(let r=0;r<rows;r++){
-       for(let c=0;c<cols;c++){
-         if(Math.random()>.54)continue;
-         wins.push({
-           ox:1.4+c*2.95,oy:2.6+r*3.9,w:1.6,h:2.0,
-           color:winColors[Math.floor(Math.random()*winColors.length)],
-           phase:Math.random()*Math.PI*2,
-           speed:0.35+Math.random()*1.45,
-           steady:Math.random()>.25
-         });
-       }
-     }
-     houses.push({x,bw,bh,pitch,slant,wins});
-     x+=bw-(0.7+Math.random()*1.7);
-   }
-   return houses;
- }
+ let W=1,H=1,dpr=1;
+ const stars=[],motes=[],layers=[],meteors=[];
+ let nextMeteor=performance.now()+2800;
 
  function seedScene(){
-   stars.length=0;motes.length=0;bgLayers.length=0;fgHouses.length=0;clouds.length=0;
-   const starCount=Math.max(125,Math.min(195,Math.floor((W*H)/2000)));
+   stars.length=0;motes.length=0;layers.length=0;
+   const starCount=Math.max(110,Math.min(180,Math.floor((W*H)/2200)));
    for(let i=0;i<starCount;i++){
      const r=Math.random();
      stars.push({
        x:Math.random()*W,
-       y:Math.random()*(H*.86),
+       y:Math.random()*(H*.88),
        size:r>.92?1.85:(r>.68?1.25:.75),
-       base:0.25+Math.random()*0.68,
+       base:0.25+Math.random()*0.65,
        phase:Math.random()*Math.PI*2,
        speed:0.7+Math.random()*2.3,
-       drift:(Math.random()-.5)*1.3,
+       drift:(Math.random()-.5)*1.4,
        tint:r>.86?"#9ef7ea":(r>.72?"#ffe6b5":"#f3f7ff")
      });
    }
-   /* Subtle drifting high-altitude clouds encircling the upper shaft of OneCorp Tower (高聳入雲) */
-   for(let i=0;i<6;i++){
-     clouds.push({
-       x:Math.random()*W,
-       y:H-(155+i*16+Math.random()*12),
-       rx:56+Math.random()*58,
-       ry:8+Math.random()*7,
-       speed:(i%2?1:-1)*(4.5+Math.random()*5.5),
-       alpha:0.045+Math.random()*0.045
-     });
-   }
-   /* Optical dust motes rising upward from the O of CORP into the floating 3D office */
+   /* Drifting optical dust motes inside the tower projection cone */
    for(let i=0;i<24;i++){
      motes.push({
        t:Math.random(),
-       spread:(Math.random()-.5)*1.45,
-       speed:0.06+Math.random()*0.075,
-       size:0.8+Math.random()*1.3,
-       warm:Math.random()>.52
+       spread:(Math.random()-.5)*1.15,
+       speed:0.055+Math.random()*0.075,
+       size:0.8+Math.random()*1.35,
+       warm:Math.random()>.55
      });
    }
-   /* 2 packed deep background layers of miniature houses stretching behind & flanking OneCorp Tower */
-   const bgSpecs=[
-     {shade:"#070c14",roof:"#0a111c",minW:7,maxW:14,minH:34,maxH:72,winAlpha:.42,yOff:20},
-     {shade:"#0a101a",roof:"#0e1624",minW:6,maxW:13,minH:22,maxH:50,winAlpha:.68,yOff:8}
+   /* 3 packed depth layers of tiny dense miniature houses (細小密密麻麻的屋仔) along bottom horizon */
+   const specs=[
+     {shade:"#070c14",roof:"#0a111c",minW:7,maxW:15,minH:26,maxH:58,winAlpha:.42,yOff:26},
+     {shade:"#0a0f18",roof:"#0e1522",minW:6,maxW:13,minH:16,maxH:40,winAlpha:.68,yOff:12},
+     {shade:"#0d121b",roof:"#121926",minW:5,maxW:11,minH:10,maxH:26,winAlpha:.92,yOff:0}
    ];
-   bgSpecs.forEach(sp=>bgLayers.push({sp,houses:makeHouseRow(W,sp)}));
-   /* Foreground row of dense tiny houses overlapping the street-level foot of OneCorp Tower */
-   if(fctx){
-     const fgSpec={shade:"#0d131d",roof:"#121a28",minW:5,maxW:11,minH:12,maxH:30,winAlpha:.94,yOff:0};
-     fgHouses.push({sp:fgSpec,houses:makeHouseRow(FW,fgSpec)});
-   }
+   const winColors=["#ffd782","#f6b856","#ffe9b8","#e69847","#7ff0de","#fff0cc"];
+   specs.forEach((sp,li)=>{
+     const houses=[];
+     let x=-4;
+     while(x<W+8){
+       const bw=sp.minW+Math.random()*(sp.maxW-sp.minW);
+       const bh=sp.minH+Math.random()*(sp.maxH-sp.minH);
+       const pitch=Math.random()>.42?(3+Math.random()*4.5):0;
+       const slant=!pitch&&Math.random()>.72?(2.5+Math.random()*2.5):0;
+       const wins=[];
+       const cols=Math.max(1,Math.floor((bw-2.2)/3.2));
+       const rows=Math.max(1,Math.floor((bh-4)/4.2));
+       for(let r=0;r<rows;r++){
+         for(let c=0;c<cols;c++){
+           if(Math.random()>.52)continue;
+           const col=winColors[Math.floor(Math.random()*winColors.length)];
+           wins.push({
+             ox:1.6+c*3.1,
+             oy:3+r*4.1,
+             w:1.7,
+             h:2.1,
+             color:col,
+             phase:Math.random()*Math.PI*2,
+             speed:0.35+Math.random()*1.4,
+             steady:Math.random()>.25
+           });
+         }
+       }
+       houses.push({x,bw,bh,pitch,slant,wins});
+       x+=bw-(0.6+Math.random()*1.6);
+     }
+     layers.push({sp,houses,li});
+   });
  }
 
  function resize(){
@@ -725,89 +711,46 @@ function initHqSkyline(cv,frontCv){
    cv.width=Math.round(W*dpr);
    cv.height=Math.round(H*dpr);
    ctx.setTransform(dpr,0,0,dpr,0,0);
-   if(frontCv&&fctx){
-     const fr=frontCv.getBoundingClientRect();
-     FW=Math.max(1,Math.round(fr.width));
-     FH=Math.max(1,Math.round(fr.height));
-     frontCv.width=Math.round(FW*dpr);
-     frontCv.height=Math.round(FH*dpr);
-     fctx.setTransform(dpr,0,0,dpr,0,0);
-   }
    seedScene();
    if(reduceMotion)draw(0,performance.now());
  }
 
  function spawnMeteor(now){
-   const startX=W*(0.24+Math.random()*0.66);
+   const startX=W*(0.28+Math.random()*0.62);
    const startY=H*(0.03+Math.random()*0.18);
    meteors.push({
      x:startX,y:startY,
      vx:-220-Math.random()*140,
-     vy:72+Math.random()*62,
+     vy:75+Math.random()*65,
      born:now,life:680+Math.random()*360
    });
    nextMeteor=now+4200+Math.random()*5400;
  }
 
- function drawHouseLayer(targetCtx,layer,baseY,sec){
-   const {sp,houses}=layer;
-   for(let i=0;i<houses.length;i++){
-     const h=houses[i];
-     const topY=baseY-h.bh;
-     targetCtx.fillStyle=sp.shade;
-     targetCtx.fillRect(h.x,topY,h.bw,h.bh+18);
-     if(h.pitch>0){
-       targetCtx.fillStyle=sp.roof;
-       targetCtx.beginPath();
-       targetCtx.moveTo(h.x-0.6,topY+0.4);
-       targetCtx.lineTo(h.x+h.bw*0.5,topY-h.pitch);
-       targetCtx.lineTo(h.x+h.bw+0.6,topY+0.4);
-       targetCtx.closePath();targetCtx.fill();
-     }else if(h.slant>0){
-       targetCtx.fillStyle=sp.roof;
-       targetCtx.beginPath();
-       targetCtx.moveTo(h.x,topY+0.4);
-       targetCtx.lineTo(h.x+h.bw,topY-h.slant);
-       targetCtx.lineTo(h.x+h.bw,topY+0.4);
-       targetCtx.closePath();targetCtx.fill();
-     }
-     for(let w=0;w<h.wins.length;w++){
-       const win=h.wins[w];
-       const flick=win.steady
-         ?(0.72+0.28*Math.sin(sec*win.speed+win.phase))
-         :(Math.sin(sec*win.speed+win.phase)>-0.25?0.88:0.12);
-       targetCtx.globalAlpha=sp.winAlpha*flick;
-       targetCtx.fillStyle=win.color;
-       targetCtx.fillRect(h.x+win.ox,topY+win.oy,win.w,win.h);
-     }
-   }
-   targetCtx.globalAlpha=1;
- }
-
  function draw(sec,now){
-   /* Pure black starry cosmos with subtle deep horizon glow */
+   /* Pure black starry night cosmos with ultra-subtle horizon atmosphere */
    const bg=ctx.createLinearGradient(0,0,0,H);
    bg.addColorStop(0,"#000000");
    bg.addColorStop(0.68,"#010308");
-   bg.addColorStop(0.88,"#050d17");
-   bg.addColorStop(1,"#0a131f");
+   bg.addColorStop(0.9,"#050c15");
+   bg.addColorStop(1,"#09121c");
    ctx.fillStyle=bg;
    ctx.fillRect(0,0,W,H);
 
-   /* Subtle warm aura behind projected 3D office + cool teal halo around skyscraper crown */
-   const officeAura=ctx.createRadialGradient(W*0.5,H*0.30,10,W*0.5,H*0.30,W*0.52);
-   officeAura.addColorStop(0,"rgba(227,180,92,0.08)");
-   officeAura.addColorStop(0.48,"rgba(45,212,191,0.045)");
-   officeAura.addColorStop(1,"rgba(0,0,0,0)");
-   ctx.fillStyle=officeAura;
-   ctx.fillRect(0,0,W,H*0.68);
-
-   const towerGlow=ctx.createRadialGradient(W*0.5,H-165,8,W*0.5,H-165,W*0.42);
-   towerGlow.addColorStop(0,"rgba(45,212,191,0.13)");
-   towerGlow.addColorStop(0.55,"rgba(20,184,166,0.035)");
+   /* Subtle ambient teal nebula behind OneCorp Tower + warm glow behind floating office */
+   const towerGlow=ctx.createRadialGradient(W*0.16,H*0.16,4,W*0.16,H*0.16,W*0.42);
+   towerGlow.addColorStop(0,"rgba(45,212,191,0.11)");
+   towerGlow.addColorStop(0.55,"rgba(20,184,166,0.03)");
    towerGlow.addColorStop(1,"rgba(0,0,0,0)");
    ctx.fillStyle=towerGlow;
-   ctx.fillRect(0,H-280,W,280);
+   ctx.fillRect(0,0,W,H*0.55);
+
+   const officeAura=ctx.createRadialGradient(W*0.52,H*0.56,12,W*0.52,H*0.56,W*0.56);
+   officeAura.addColorStop(0,"rgba(227,180,92,0.09)");
+   officeAura.addColorStop(0.45,"rgba(45,212,191,0.05)");
+   officeAura.addColorStop(1,"rgba(0,0,0,0)");
+   ctx.fillStyle=officeAura;
+   ctx.fillRect(0,H*0.2,W,H*0.7);
 
    /* Twinkling starfield */
    for(let i=0;i<stars.length;i++){
@@ -846,60 +789,71 @@ function initHqSkyline(cv,frontCv){
      ctx.beginPath();ctx.moveTo(mx,my);ctx.lineTo(tx,ty);ctx.stroke();
    }
 
-   /* Soft high-altitude nocturnal clouds drifting past the upper skyscraper */
-   for(let i=0;i<clouds.length;i++){
-     const c=clouds[i];
-     const cx=((c.x+sec*c.speed)%(W+c.rx*2)+W+c.rx*2)%(W+c.rx*2)-c.rx;
-     const cg=ctx.createRadialGradient(cx,c.y,2,cx,c.y,c.rx);
-     cg.addColorStop(0,`rgba(165,205,225,${c.alpha})`);
-     cg.addColorStop(0.6,`rgba(95,135,165,${c.alpha*.45})`);
-     cg.addColorStop(1,"rgba(0,0,0,0)");
-     ctx.save();
-     ctx.translate(cx,c.y);
-     ctx.scale(1,c.ry/c.rx);
-     ctx.translate(-cx,-c.y);
-     ctx.fillStyle=cg;
-     ctx.beginPath();ctx.arc(cx,c.y,c.rx,0,Math.PI*2);ctx.fill();
-     ctx.restore();
-   }
-
-   /* Optical dust motes rising upward from O of CORP into the projected 3D office */
-   const ox=W*0.5+23,oy=H-122;
+   /* Optical dust motes floating down the projection beam from the O of CORP */
+   const ox=W*0.215,oy=Math.min(110,H*0.16);
    for(let i=0;i<motes.length;i++){
      const m=motes[i];
      const prog=(m.t+sec*m.speed)%1;
-     const mx=ox+(m.spread*W*0.44)*prog;
-     const my=oy-(H*0.36)*prog;
+     const mx=ox+(W*0.32+m.spread*W*0.36)*prog;
+     const my=oy+(H*0.28)*prog;
      const fade=Math.sin(prog*Math.PI)*0.62;
      ctx.fillStyle=m.warm?`rgba(245,198,107,${fade})`:`rgba(127,245,227,${fade})`;
      ctx.beginPath();ctx.arc(mx,my,m.size,0,Math.PI*2);ctx.fill();
    }
 
-   /* Warm nocturnal city haze behind miniature houses */
-   const hGlow=ctx.createLinearGradient(0,H-110,0,H);
+   /* Warm nocturnal horizon glow behind dense miniature houses */
+   const hGlow=ctx.createLinearGradient(0,H-96,0,H);
    hGlow.addColorStop(0,"rgba(227,180,92,0)");
-   hGlow.addColorStop(0.62,"rgba(227,180,92,0.08)");
-   hGlow.addColorStop(1,"rgba(24,36,52,0.26)");
+   hGlow.addColorStop(0.65,"rgba(227,180,92,0.06)");
+   hGlow.addColorStop(1,"rgba(20,30,44,0.22)");
    ctx.fillStyle=hGlow;
-   ctx.fillRect(0,H-110,W,110);
+   ctx.fillRect(0,H-96,W,96);
 
-   /* Background dense miniature house layers */
-   bgLayers.forEach(layer=>drawHouseLayer(ctx,layer,H-layer.sp.yOff*0.35,sec));
+   /* Dense miniature neighborhood silhouette layers + twinkling windows */
+   layers.forEach(({sp,houses})=>{
+     const baseY=H-sp.yOff*0.35;
+     for(let i=0;i<houses.length;i++){
+       const h=houses[i];
+       const topY=baseY-h.bh;
+       ctx.fillStyle=sp.shade;
+       ctx.fillRect(h.x,topY,h.bw,h.bh+16);
+       if(h.pitch>0){
+         ctx.fillStyle=sp.roof;
+         ctx.beginPath();
+         ctx.moveTo(h.x-0.6,topY+0.4);
+         ctx.lineTo(h.x+h.bw*0.5,topY-h.pitch);
+         ctx.lineTo(h.x+h.bw+0.6,topY+0.4);
+         ctx.closePath();ctx.fill();
+       }else if(h.slant>0){
+         ctx.fillStyle=sp.roof;
+         ctx.beginPath();
+         ctx.moveTo(h.x,topY+0.4);
+         ctx.lineTo(h.x+h.bw,topY-h.slant);
+         ctx.lineTo(h.x+h.bw,topY+0.4);
+         ctx.closePath();ctx.fill();
+       }
+       for(let w=0;w<h.wins.length;w++){
+         const win=h.wins[w];
+         const flick=win.steady
+           ?(0.72+0.28*Math.sin(sec*win.speed+win.phase))
+           :(Math.sin(sec*win.speed+win.phase)>-0.25?0.88:0.12);
+         ctx.globalAlpha=sp.winAlpha*flick;
+         ctx.fillStyle=win.color;
+         ctx.fillRect(h.x+win.ox,topY+win.oy,win.w,win.h);
+       }
+     }
+     ctx.globalAlpha=1;
+   });
 
-   /* Foreground dense miniature house skirt overlapping the street-level foot of OneCorp Tower */
-   if(fctx&&fgHouses.length){
-     fctx.clearRect(0,0,FW,FH);
-     drawHouseLayer(fctx,fgHouses[0],FH,sec);
-     const foot=fctx.createLinearGradient(0,FH-12,0,FH);
-     foot.addColorStop(0,"rgba(0,0,0,0)");
-     foot.addColorStop(1,"rgba(0,0,0,0.88)");
-     fctx.fillStyle=foot;
-     fctx.fillRect(0,FH-12,FW,12);
-   }
+   /* Seamless dark ground fade at very bottom so Pending Approvals emerges cleanly */
+   const foot=ctx.createLinearGradient(0,H-16,0,H);
+   foot.addColorStop(0,"rgba(0,0,0,0)");
+   foot.addColorStop(1,"rgba(0,0,0,0.88)");
+   ctx.fillStyle=foot;
+   ctx.fillRect(0,H-16,W,16);
  }
 
  new ResizeObserver(resize).observe(cv);
- if(frontCv)new ResizeObserver(resize).observe(frontCv);
  resize();
  if(reduceMotion)return;
  const t0=performance.now();
@@ -912,7 +866,7 @@ function initHqSkyline(cv,frontCv){
 
 let threeRetryStarted=false;
 function initOffice(el,colleagues,onTap,onSecretCinema){
- initHqSkyline(document.getElementById("hqSkyCanvas"),document.getElementById("hqCityFrontCanvas"));
+ initHqSkyline(document.getElementById("hqSkyCanvas"));
  if(!window.THREE){
    if(!threeRetryStarted){
      threeRetryStarted=true;
@@ -1061,7 +1015,7 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    "nathan+sophie":["聽日朝早九點有冇撞期？","冇撞，已經留咗 08:30 俾老闆睇日報。"],
    "alan+ryan":["十頁教材整好啦，陣間去唔去操下？","好呀 Dr. Alan，記得飲夠水先！"],
    "harrison+vance":["新功能權限規則核對咗未？","核對好，只准用戶讀寫自己資料。"],
-   "claire+nathan":["下星期餐廳訂位時間夾好未？","夾好咗，等 Alex 批准我就落實。"],
+   "claire+nathan":["下星期餐廳訂位時間夾好未？","夾好咗，等 Lam 批准我就落實。"],
    "evelyn+harrison":["行情數據接口延遲正唔正常？","正常，未核實嘅位都會自動標明。"],
    "marcus+vance":["呢筆退款記帳分類有冇問題？","冇問題，唔計開支最穩陣。"],
    "evelyn+sophie":["今日大市重點準備好未？","整理好結論啦，一陣可以匯報。"],
@@ -1072,11 +1026,11 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    ["你嗰邊進度點呀？","差不多啦，執好結論就交俾老闆批。"],
    ["份報告表格數據核對咗未？","核對晒，隨時可以匯出 PPT 同 PDF。"],
    ["呢單任務使唔使一齊接力跟？","好呀，你整理完我即刻接手下一步！"],
-   ["老闆交代嘅嘢清楚晒未？","清楚，郁錢同落單都會先等 Alex 批。"],
+   ["老闆交代嘅嘢清楚晒未？","清楚，郁錢同落單都會先等 Lam 批。"],
    ["陣間日報要唔要加多句重點？","好提議，我補多條建議落去。"]
  ];
  const SOFA_CHATS=[
-   ["唞陣飲杯咖啡先～","係呀，充完電再幫 Alex 跟進工作。"],
+   ["唞陣飲杯咖啡先～","係呀，充完電再幫 Lam 跟進工作。"],
    ["今日公司運作幾順喎。","係呀，各部門接力快咗好多！"],
    ["杯咖啡幾香，一陣繼續衝。","好！有咩新任務即刻叫我幫手。"]
  ];

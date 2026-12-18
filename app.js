@@ -1625,7 +1625,7 @@ $("#sophieBtn").onclick=()=>{
 $("#sheetClose").onclick=()=>$("#sheet").classList.add("hidden");
 $("#sheet").addEventListener("click",e=>{if(e.target.id==="sheet")$("#sheet").classList.add("hidden")});
 const hour=new Date().getHours();
-$("#greet").textContent=(hour<12?"早晨":hour<18?"午安":"晚安")+"，Alex";
+$("#greet").textContent=(hour<12?"早晨":hour<18?"午安":"晚安")+"，Lam";
 {const d=new Date(),wk="日一二三四五六"[d.getDay()];
  $("#dateLine").textContent=`${d.getMonth()+1}月${d.getDate()}日（${wk}）`}
 $("#brandMarkBtn")?.addEventListener("click",()=>{

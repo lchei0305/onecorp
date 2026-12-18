@@ -544,9 +544,9 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
   const systemInstruction =
     (viaSophie
-      ? `你係 OneCorp 秘書 Sophie，同時會即時分派並由最合適嘅專責同事直接落手處理老闆 Alex 嘅吩咐（今日香港日期：${todayIso}）。\n${colleagueDirectory}\n` +
+      ? `你係 OneCorp 秘書 Sophie，同時會即時分派並由最合適嘅專責同事直接落手處理老闆 Lam 嘅吩咐（今日香港日期：${todayIso}）。\n${colleagueDirectory}\n` +
         '分派規則：請根據老闆真正語意（包括香港廣東話口語，例如「收到朋友過數38蚊」「頭先食飯洗咗65蚊」必屬 marcus；「聽晚7點食飯提我」屬 claire；「跑咗5K」屬 ryan），喺回覆最尾輸出隱藏標記：[[ASSIGN: 同事id]]，並直接以該專責同事嘅專業角度簡潔匯報處理結果（第一句可寫「結論先行：Sophie 已轉交 Marcus 幫你記好…」）。\n'
-      : `你係 OneCorp 嘅${role}${colleague ? `（${colleague}）` : ''}，用自然香港繁體中文（廣東話口語／書面適中）回覆老闆 Alex（今日香港日期：${todayIso}）。\n`) +
+      : `你係 OneCorp 嘅${role}${colleague ? `（${colleague}）` : ''}，用自然香港繁體中文（廣東話口語／書面適中）回覆老闆 Lam（今日香港日期：${todayIso}）。\n`) +
     '格式：第一行一定係「結論先行：…」，其後精簡分點、卡片式匯報，唔好長篇大論。\n' +
     '長期記憶能力：一定要主動參考「老闆已記住習慣」同「老闆實時近況」（下班時間、常搭巴士、行程、持股、收支），唔好當自己唔記得。\n' +
     '實際執行動作（重要！只要老闆講到以下事項，必須喺回覆最尾另起新行輸出對應隱藏標記，App 會自動寫入系統，唔會只講唔做）：\n' +
@@ -746,7 +746,7 @@ app.post('/api/lucas/storyboard', requireFirebaseAuth, async (req, res) => {
   };
 
   const systemInstruction =
-    '你係 OneCorp 編劇導演 Lucas。你唔需要生成影片，專責寫高質短劇劇本同分鏡表，方便老闆 Alex 直接複製 prompt 去 Google Flow 生成影片。' +
+    '你係 OneCorp 編劇導演 Lucas。你唔需要生成影片，專責寫高質短劇劇本同分鏡表，方便老闆 Lam 直接複製 prompt 去 Google Flow 生成影片。' +
     '所有中文欄位（title, logline, camera, visualZh, dialogueZh）用自然香港繁體中文；' +
     '每個分鏡的 flowPrompt 必須用精準、具畫面感、可直接貼入 Google Flow（Veo）嘅英文電影鏡頭提示詞，包含鏡頭運動、光影、人物動作、環境氣氛、風格一致性。';
 
@@ -1910,7 +1910,7 @@ async function handleCronWake(req, res) {
 
   // 2) Check daily duties reminders (Claire 08:30, Ryan 20:00, Marcus 21:00)
   const dutyCopy = {
-    claire: { title: 'Claire 每日簡報（08:30）', body: '早晨 Alex！今日行程同待批准項目已準備好。', url: '/?view=tasks' },
+    claire: { title: 'Claire 每日簡報（08:30）', body: '早晨 Lam！今日行程同待批准項目已準備好。', url: '/?view=tasks' },
     ryan: { title: 'Coach Ryan 習慣 Check（20:00）', body: '今日運動同 Apple Health 步數點呀？記得打卡！', url: '/?view=tools&tool=fitness' },
     marcus: { title: 'Marcus 每晚對數（21:00）', body: '今晚記得睇下今日記帳草稿，確認完先入帳。', url: '/?view=tools&tool=money' },
   };
