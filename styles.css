@@ -569,8 +569,8 @@ body::before{
   content:"";
   position:fixed;
   top:0;left:0;right:0;
-  height:env(safe-area-inset-top);
-  background:#000;
+  height:calc(env(safe-area-inset-top) + 6px);
+  background:linear-gradient(180deg,#000 0%,#000 76%,rgba(0,0,0,0) 100%);
   z-index:12;
   pointer-events:none;
 }
@@ -609,7 +609,7 @@ h1,h2,h3,h4,.task-title,.task-name,.conclusion,.card,.task,.report-card,.rc,.boa
 .icon-btn:active{transform:scale(.95);border-color:var(--teal)}
 .view-head{
   display:flex;justify-content:space-between;align-items:center;gap:10px;
-  padding-bottom:10px;margin:2px 0 14px;
+  padding-top:10px;padding-bottom:10px;margin:4px 0 14px;
   border-bottom:1px solid rgba(255,255,255,.08);
 }
 .view-head h2{margin:0;padding:0;border:0;font-size:22px;font-weight:800;white-space:nowrap}
@@ -953,8 +953,11 @@ input[type="date"]{
 }
 
 /* ===== Homepage Redesign: Ultra-Thin Greeting Bar + OneCorp Tower Holographic Projection ===== */
+html{
+  scroll-padding-top:calc(28px + env(safe-area-inset-top));
+}
 body{
-  padding-top:calc(10px + env(safe-area-inset-top));
+  padding-top:calc(22px + env(safe-area-inset-top));
   background:#000;
 }
 
@@ -1045,10 +1048,10 @@ body{
 /* Single unified scrollable canvas covering the ENTIRE homepage (sky + tower + beam + city scroll together as ONE solid page with the 3D office & approvals) */
 .hq-sky-canvas{
   position:absolute;
-  top:calc(-66px - env(safe-area-inset-top));
+  top:calc(-78px - env(safe-area-inset-top));
   left:calc(-14px - env(safe-area-inset-left));
   width:calc(100% + 28px + env(safe-area-inset-left) + env(safe-area-inset-right));
-  height:calc(100% + 174px + env(safe-area-inset-top) + env(safe-area-inset-bottom));
+  height:calc(100% + 186px + env(safe-area-inset-top) + env(safe-area-inset-bottom));
   min-height:100svh;
   max-width:none;
   display:block;

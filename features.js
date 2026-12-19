@@ -491,6 +491,8 @@
     liveEtaById: {},
     loadingEtaId: "",
     pushingId: "",
+    quickPushing: false,
+    pendingAutoSearch: false,
   };
 
   function getCommuteAlerts() {
@@ -707,7 +709,7 @@
     const formHtml = busUi.formOpen
       ? `
         <div class="bus-wizard">
-          <div class="bus-step-lbl">步驟 1：輸入巴士路線（出街即查／設每日提醒通用）</div>
+          <div class="bus-step-lbl">步驟 1：輸入巴士路線（一次性即查，唔會自動記線）</div>
           <div class="bus-search-grid">
             <label><small>巴士路線號碼</small><input id="busRouteIn" placeholder="例：961、268X、101" value="${esc(busUi.routeInput)}"></label>
             <label><small>巴士公司</small>
@@ -764,10 +766,12 @@
               selectedStopObj
                 ? `
               ${busUi.loadingQuickEta ? `<p class="hint">查詢緊「${esc(selectedStopObj.nameTc)}」實時到站…</p>` : renderBusEtaStrip(busUi.quickEta, busUi.scheduleExpanded ? busUi.walkMinutes : 0)}
-              <div class="row" style="margin:8px 0 6px">
+              <p class="hint" style="margin:6px 0 4px">今次即查睇完直接收起就得，唔會自動記住路線；想鎖屏睇車亦可只推今次。</p>
+              <div class="row" style="margin:6px 0">
                 <button type="button" id="busQuickRefreshBtn" ${busUi.loadingQuickEta ? "disabled" : ""}>${busUi.loadingQuickEta ? "查詢緊…" : "刷新實時班次"}</button>
-                <button type="button" class="${busUi.scheduleExpanded ? "" : "primary"}" id="busExpandScheduleBtn">${busUi.scheduleExpanded ? "收起自動推播設定" : "＋ 記住呢條線並設推播"}</button>
-              </div>`
+                <button type="button" class="primary" id="busQuickPushBtn" ${busUi.quickPushing ? "disabled" : ""}>${busUi.quickPushing ? "推送緊…" : "今次推播（唔記線）"}</button>
+              </div>
+              <button type="button" id="busExpandScheduleBtn" style="width:100%;margin:4px 0 6px">${busUi.scheduleExpanded ? "收起常搭推播設定" : "＋ 設為常搭路線並每日推播"}</button>`
                 : ""
             }
 
@@ -831,9 +835,9 @@
           <h3>Nathan 香港巴士實時 ETA</h3>
           <span class="be-role-tag claire">免費官方實時</span>
         </div>
-        <p class="hint">記住你常搭嘅路線同下班時間：平時自動按時推播去通知中心，想睇車隨時一撳即查；出街查其他路線亦直接喺下面搜尋即睇！</p>
+        <p class="hint">出街臨時查車直接搜尋即睇（唔會記線）；常搭收工路線先按需要記住並設自動推播。</p>
         ${savedHtml}
-        <button type="button" class="primary" id="busToggleWizardBtn" style="width:100%;margin-top:10px">${busUi.formOpen ? "收起查車面板" : "查巴士班次／新增常搭提醒"}</button>
+        <button type="button" class="primary" id="busToggleWizardBtn" style="width:100%;margin-top:10px">${busUi.formOpen ? "收起查車面板" : "即查巴士班次／新增常搭提醒"}</button>
         ${!pushUi.subscribed ? `<button type="button" id="busGoPushBtn" style="width:100%;margin-top:8px">去開手機通知中心提醒</button>` : ""}
         ${busUi.error ? `<p class="bad" style="margin-top:8px">${esc(busUi.error)}</p>` : ""}
         ${busUi.status ? `<p class="ok" style="margin-top:8px">${esc(busUi.status)}</p>` : ""}
@@ -933,6 +937,10 @@
         }
       };
     }
+    if (busUi.pendingAutoSearch && busUi.routeInput) {
+      busUi.pendingAutoSearch = false;
+      doRouteSearch();
+    }
 
     document.querySelectorAll("[data-bus-dir]").forEach((btn) => {
       btn.onclick = async () => {
@@ -990,6 +998,43 @@
 
     const quickRefBtn = document.getElementById("busQuickRefreshBtn");
     if (quickRefBtn) quickRefBtn.onclick = () => fetchQuickStopEta();
+
+    const quickPushBtn = document.getElementById("busQuickPushBtn");
+    if (quickPushBtn) {
+      quickPushBtn.onclick = async () => {
+        const dir = busUi.selectedDir;
+        const stopObj = busUi.stops.find((s) => s.stopId === busUi.selectedStopId);
+        if (!dir || !stopObj) return;
+        busUi.quickPushing = true;
+        busUi.error = "";
+        busUi.status = "";
+        refresh();
+        try {
+          const res = await apiJson("/api/bus/test-push", {
+            method: "POST",
+            body: {
+              label: "今次臨時班次",
+              company: dir.company,
+              route: dir.route,
+              direction: dir.direction,
+              serviceType: dir.serviceType || "1",
+              destName: dir.destName || "",
+              stopId: stopObj.stopId,
+              stopSeq: stopObj.seq || null,
+              stopName: stopObj.nameTc || stopObj.stopId,
+              walkMinutes: 0,
+            },
+          });
+          if (res.eta) busUi.quickEta = res.eta;
+          busUi.status = `已推播今次 ${dir.route}（${stopObj.nameTc}）實時班次去通知中心，唔會記住呢條線。`;
+        } catch (err) {
+          busUi.error = err.message || "今次推播失敗，請先確認已開啟通知中心提醒。";
+        } finally {
+          busUi.quickPushing = false;
+          refresh();
+        }
+      };
+    }
 
     const expandSchBtn = document.getElementById("busExpandScheduleBtn");
     if (expandSchBtn) {
@@ -2449,12 +2494,38 @@
     syncRemindersToServer().catch(() => {});
   });
 
+  function openQuickBusLookup(route, stopKeyword) {
+    const cleanRoute = String(route || "")
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "")
+      .slice(0, 8);
+    busUi.formOpen = true;
+    busUi.scheduleExpanded = false;
+    busUi.companyFilter = "ALL";
+    busUi.routeInput = cleanRoute;
+    busUi.stopFilter = String(stopKeyword || "").trim().slice(0, 30);
+    busUi.directions = [];
+    busUi.selectedDir = null;
+    busUi.stops = [];
+    busUi.selectedStopId = "";
+    busUi.quickEta = null;
+    busUi.error = "";
+    busUi.status = cleanRoute
+      ? `已交由 Nathan 幫你一次性即查 ${cleanRoute} 實時班次（唔會自動記線）。`
+      : "已打開 Nathan 即查巴士班次面板（唔會自動記線）。";
+    busUi.pendingAutoSearch = Boolean(cleanRoute);
+    if (typeof window.__onecorpOpenToolTab === "function") {
+      window.__onecorpOpenToolTab("trip");
+    }
+  }
+
   /* ---- Public Export ---- */
   window.OneCorpFeatures = {
     clairePlacesHtml,
     bindClairePlaces,
     nathanRouteHtml,
     bindNathanRoute,
+    openQuickBusLookup,
     calendarHtml,
     bindCalendar,
     openCalendarEventSheet,

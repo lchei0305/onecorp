@@ -3,9 +3,9 @@ const COLLEAGUES=[
 {id:"claire",name:"Claire",role:"幕僚長 COS",bg:"#e8c39a",duty:"每日簡報、餐廳搜尋",keys:["餐廳","簡報","總結","安排","計劃","排名","食飯","訂位","行事曆","提醒","提我","日程","約咗"]},
 {id:"marcus",name:"Marcus",role:"財務長 CFO",bg:"#b8c7d9",duty:"記帳、預算、風險",keys:["記帳","錢","預算","開支","付款","風險","對數","過數","蚊","回水","收咗","洗咗","使咗","買咗","食咗","畀咗","比咗","出糧","人工","轉帳","轉賬","payme","alipay","八達通","夾錢","fps","收入","帳本","數"]},
 {id:"evelyn",name:"Evelyn",role:"投資長 CIO",bg:"#d9b8c7",duty:"股票盯盤、解套追蹤、投資建議",keys:["股票","投資","股價","買入","賣出","盯盤","解套","持股","港股","美股","溝貨","止蝕","大市"]},
-{id:"alan",name:"Dr. Alan",role:"私人導師",bg:"#c7d9b8",duty:"教學、教材庫",keys:["教","學","解釋","功課","ppt","podcast","點解","原理"]},
+{id:"alan",name:"Dr. Alan",role:"私人導師",bg:"#c7d9b8",duty:"睇書列重點、教學、教材庫",keys:["睇書","書","重點","摘要","筆記","pdf","閱讀","讀書","教","學","解釋","功課","ppt","podcast","點解","原理"]},
 {id:"vance",name:"Master Vance",role:"風水師",bg:"#d9cfa8",duty:"風水、擇日",keys:["風水","擇日","運程","吉日","流年"]},
-{id:"nathan",name:"Nathan",role:"營運長 COO",bg:"#a8d0d9",duty:"交通、行程、營運",keys:["交通","巴士","地鐵","行程","去邊","營運","路線","點去","搭車","收工","塞車","港鐵"]},
+{id:"nathan",name:"Nathan",role:"營運長 COO",bg:"#a8d0d9",duty:"交通、行程、營運",keys:["交通","巴士","班次","下一班","到站","幾時有車","九巴","城巴","小巴","查車","地鐵","行程","去邊","營運","路線","點去","搭車","收工","塞車","港鐵"]},
 {id:"lucas",name:"Lucas",role:"編劇導演",bg:"#d9a8a8",duty:"AI 短劇工作室",keys:["短劇","劇本","拍片","故事","短片","分鏡","flow"]},
 {id:"victoria",name:"Victoria",role:"Career Coach",bg:"#e6d3a3",duty:"事業、面試",keys:["工作","事業","面試","履歷","cv","轉工","升職","加人工"]},
 {id:"harrison",name:"Dr. Harrison",role:"心理醫生",bg:"#b8b8d9",duty:"心理、情緒",keys:["心情","壓力","唔開心","焦慮","情緒","攰","失眠","煩"]},
@@ -312,6 +312,7 @@ async function askGemini(colleague,prompt,viaSophie){
 function assign(text){
   const low=String(text||"").toLowerCase();
   if(/(\d+(?:\.\d+)?\s*(?:蚊|元|港幣|hkd)|\$\s*\d)/i.test(low)&&/收|過數|回水|洗咗|使咗|買咗|食咗|飲咗|畀咗|比咗|付|出糧|記帳|入帳|開支|收入|夾錢|payme|alipay|八達通|轉帳|轉賬|fps/i.test(low))return byId("marcus");
+  if(/巴士|班次|幾時有車|下一班|九巴|城巴|小巴|查車|港鐵|地鐵|搭車/.test(low))return byId("nathan");
   let best=null,score=0;
   for(const c of COLLEAGUES){const s=c.keys.filter(k=>low.includes(k)).length;if(s>score){score=s;best=c}}
   return best||byId("claire")}
@@ -338,6 +339,7 @@ function isRedLineTask(c,text){
 function executeAgentActions(actions,rawText,colleagueId,viaSophie){
   const notes=[];
   let actionType=null;
+  let busLookup=null;
   let hasLedger=false;
   for(const act of (actions||[])){
     if(!act||typeof act!=="object")continue;
@@ -388,6 +390,10 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
         store.set("healthLogs",healthLogs);
       }
       notes.push(`✅ Ryan 已記錄今日健康${act.done?"（已打卡 ✓）":""}${act.steps?`・${act.steps} 步`:""}${act.weightKg?`・${act.weightKg} kg`:""}`);
+    }else if(act.type==="bus_lookup"){
+      actionType=actionType||"bus";
+      busLookup={route:String(act.route||"").toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,8),stopKeyword:String(act.stopKeyword||"").trim().slice(0,30)};
+      notes.push(`🚌 Nathan 已準備好一次性即查${busLookup.route?` ${busLookup.route} `:"巴士"}實時班次（唔會自動記線）。`);
     }
   }
   /* Local Cantonese fallback: if directed to Marcus (or clearly a bookkeeping phrase) and Gemini didn't emit a LEDGER tag */
@@ -411,7 +417,14 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
       notes.push(`✅ Marcus 已入帳：${k==="income"?"+":"-"}${money(item.amount)}「${item.merchant}」（可隨時去 Marcus 帳本改／刪）`);
     }
   }
-  return {notes,actionType};
+  /* Local Cantonese fallback: if directed to Nathan for bus schedules and Gemini didn't emit BUS_LOOKUP */
+  if(!busLookup&&colleagueId==="nathan"&&/巴士|班次|幾時有車|下一班|九巴|城巴|查車|到站/.test(String(rawText||""))){
+    const rm=String(rawText||"").toUpperCase().match(/\b([A-Z]{0,2}\d{1,3}[A-Z]{0,2})\b/);
+    actionType=actionType||"bus";
+    busLookup={route:rm?rm[1]:"",stopKeyword:""};
+    notes.push(`🚌 Nathan 已準備好一次性即查${busLookup.route?` ${busLookup.route} `:"巴士"}實時班次（唔會自動記線）。`);
+  }
+  return {notes,actionType,busLookup};
 }
 async function createTask(colleague,text,viaSophie){
   const task={id:Date.now(),colleague:colleague.id,text,at:Date.now(),status:"進行中",report:"",feedback:[],relay:relayFor(colleague,text),viaSophie:Boolean(viaSophie)};
@@ -428,6 +441,7 @@ async function createTask(colleague,text,viaSophie){
   }
   const exec=executeAgentActions(aiRes?.actions||[],text,colleague.id,viaSophie);
   if(exec.actionType)task.actionType=exec.actionType;
+  if(exec.busLookup)task.busLookup=exec.busLookup;
   const execNote=exec.notes.length?"\n"+exec.notes.join("\n"):"";
   const relayTxt=task.relay.length?`\n接力：${task.relay.map(id=>byId(id).name).join(" → ")} 會按需要協助。`:"";
   if(aiRes&&aiRes.text){
@@ -515,12 +529,137 @@ function bindExport(c,pages,title){
     if(b.dataset.export==="script")X.downloadScript(title,pages);
     if(b.dataset.export==="speak")X.speakCantonese(X.podcastScript(title,pages),
       document.querySelector("[data-tts-status]"))})}
+let peopleListBuilt=false;
+function renderPeopleRoster(){
+  const list=$("#peopleList");
+  if(!list)return;
+  if(!peopleListBuilt){
+    list.innerHTML=COLLEAGUES.map(x=>{const n=pendingBy(x.id);
+      return`<button data-id="${x.id}" class="${x.id===selectedId?"on":""}"><span class="roster-pic"><img src="${colleaguePortraitUrl(x.id)}" alt="${esc(x.name)}" referrerpolicy="no-referrer" decoding="async"></span><span class="roster-name">${esc(x.name)}</span>${n?`<span class="cnt">${n}</span>`:""}</button>`}).join("");
+    $$("#peopleList [data-id]").forEach(b=>b.onclick=()=>{selectedId=b.dataset.id;peopleTab="簡報";reportPage=0;renderPeople();window.scrollTo(0,0)});
+    peopleListBuilt=true;
+    return;
+  }
+  $$("#peopleList [data-id]").forEach(b=>{
+    const id=b.dataset.id,n=pendingBy(id);
+    b.classList.toggle("on",id===selectedId);
+    let badge=b.querySelector(".cnt");
+    if(n){
+      if(!badge){badge=document.createElement("span");badge.className="cnt";b.appendChild(badge)}
+      if(badge.textContent!==String(n))badge.textContent=String(n);
+    }else if(badge){
+      badge.remove();
+    }
+  });
+}
+function alanBookReaderHtml(){
+  return`<div class="card"><h3>Dr. Alan 幫你睇書列重點</h3>
+    <p class="hint">輸入書名、貼章節內容，或者直接上載 PDF／TXT／MD 電子書（上限 10 MB），我幫你讀完整理成核心重點、金句同可執行行動，仲可以一撳匯出 PPT／PDF 或廣東話播。</p>
+    <input id="alanBookTitle" placeholder="書名或主題（例：原子習慣 / 納瓦爾寶典）">
+    <label class="file-btn" style="display:flex;align-items:center;justify-content:center;min-height:44px;margin:6px 0;padding:10px 12px;text-align:center">
+      <span id="alanBookFileLabel">＋ 上載 PDF / TXT / MD 書檔（可選）</span>
+      <input id="alanBookFile" type="file" accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown" hidden>
+    </label>
+    <textarea id="alanBookNotes" rows="3" placeholder="想特別聚焦邊方面？或者直接貼書中章節／筆記（可留空）"></textarea>
+    <button class="primary" id="alanBookBtn" style="width:100%">交俾 Dr. Alan 睇書列重點</button>
+    <p class="hint" id="alanBookStatus" style="margin:8px 0 0"></p>
+  </div>`;
+}
+function bindAlanBookReader(){
+  const btn=$("#alanBookBtn"),fileInp=$("#alanBookFile"),fileLbl=$("#alanBookFileLabel"),st=$("#alanBookStatus");
+  if(!btn)return;
+  let pickedFile=null;
+  if(fileInp){
+    fileInp.onchange=()=>{
+      const f=fileInp.files&&fileInp.files[0];
+      if(!f){pickedFile=null;if(fileLbl)fileLbl.textContent="＋ 上載 PDF / TXT / MD 書檔（可選）";return}
+      if(f.size>10*1024*1024){
+        pickedFile=null;fileInp.value="";
+        if(st)st.textContent="檔案超過 10 MB，建議分章節上載或直接貼文字。";
+        return;
+      }
+      pickedFile=f;
+      if(fileLbl)fileLbl.textContent=`已揀：${f.name}（${(f.size/1024/1024).toFixed(2)} MB）`;
+      if($("#alanBookTitle")&&!$("#alanBookTitle").value.trim()){
+        $("#alanBookTitle").value=f.name.replace(/\.(pdf|txt|md)$/i,"");
+      }
+      if(st)st.textContent="";
+    };
+  }
+  btn.onclick=async()=>{
+    const title=($("#alanBookTitle")?.value||"").trim();
+    const notes=($("#alanBookNotes")?.value||"").trim();
+    if(!title&&!notes&&!pickedFile){
+      if(st)st.textContent="請輸入書名、貼內容，或者上載書檔。";
+      return;
+    }
+    btn.disabled=true;
+    btn.textContent="Dr. Alan 閱讀整理中…";
+    if(st)st.textContent=pickedFile?"正在上載並閱讀全書重點，請稍候…":"正在整理書本核心重點…";
+    try{
+      const payload={title,focus:notes,text:""};
+      if(pickedFile){
+        const isPdf=/\.pdf$/i.test(pickedFile.name)||pickedFile.type==="application/pdf";
+        if(isPdf){
+          const dataUrl=await new Promise((res,rej)=>{
+            const r=new FileReader();
+            r.onload=()=>res(String(r.result||""));
+            r.onerror=()=>rej(new Error("讀取檔案失敗"));
+            r.readAsDataURL(pickedFile);
+          });
+          payload.fileBase64=dataUrl;
+          payload.mimeType="application/pdf";
+          payload.fileName=pickedFile.name;
+        }else{
+          const txt=await pickedFile.text();
+          payload.text=txt.slice(0,120000);
+          payload.fileName=pickedFile.name;
+        }
+      }else if(notes.length>180){
+        payload.text=notes.slice(0,120000);
+        payload.focus="";
+      }
+      const headers={"Content-Type":"application/json"};
+      if(window.__onecorpIdToken){
+        try{const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}catch{}
+      }
+      const resp=await fetch("/api/alan/read-book",{method:"POST",headers,body:JSON.stringify(payload)});
+      const data=await resp.json().catch(()=>({}));
+      if(!resp.ok||!data.report)throw new Error(data.error||("HTTP "+resp.status));
+      const label=data.title||title||(pickedFile?pickedFile.name:"書本重點");
+      const task={
+        id:Date.now(),
+        colleague:"alan",
+        text:`睇書列重點：${label}`,
+        status:"已完成",
+        at:Date.now(),
+        relay:[],
+        report:data.report,
+        feedback:[],
+      };
+      tasks.unshift(task);
+      store.set("tasks",tasks);
+      if($("#alanBookTitle"))$("#alanBookTitle").value="";
+      if($("#alanBookNotes"))$("#alanBookNotes").value="";
+      pickedFile=null;
+      if(fileInp)fileInp.value="";
+      if(fileLbl)fileLbl.textContent="＋ 上載 PDF / TXT / MD 書檔（可選）";
+      if(st)st.textContent="已完成！重點筆記已存入 Dr. Alan 報告。";
+      renderAll();
+      reportPage=0;
+      openReport(task,"簡報");
+    }catch(e){
+      if(st)st.textContent="整理失敗："+(e?.message||"請確認已登入雲端帳號後再試。");
+    }finally{
+      btn.disabled=false;
+      btn.textContent="交俾 Dr. Alan 睇書列重點";
+    }
+  };
+}
 function renderPeople(){
   const c=byId(selectedId),last=tasks.find(t=>t.colleague===c.id),duty=duties.find(d=>d.id===c.id);
   const workN=tasks.filter(t=>t.colleague===c.id).length;
-  $("#peopleList").innerHTML=COLLEAGUES.map(x=>{const n=pendingBy(x.id);
-    return`<button data-id="${x.id}" class="${x.id===selectedId?"on":""}"><span class="roster-pic"><img src="${colleaguePortraitUrl(x.id)}" alt="${esc(x.name)}" referrerpolicy="no-referrer" loading="lazy"></span><span class="roster-name">${esc(x.name)}</span>${n?`<span class="cnt">${n}</span>`:""}</button>`}).join("");
-  $$("#peopleList [data-id]").forEach(b=>b.onclick=()=>{selectedId=b.dataset.id;peopleTab="簡報";reportPage=0;renderPeople();window.scrollTo(0,0)});
+  renderPeopleRoster();
   const tabs=`<div class="person-tabs">${["簡報","吩咐 "+c.name,"工作 ("+workN+")"].map(t=>{
     const key=t.startsWith("吩咐")?"吩咐":t.startsWith("工作")?"工作":"簡報";
     return`<button data-ptab="${key}" class="${peopleTab===key?"on":""}">${t}</button>`}).join("")}</div>`;
@@ -546,6 +685,7 @@ function renderPeople(){
     </div>`}
   else if(peopleTab==="吩咐")body=`<div class="present-wrap"><div class="present-stage" id="presentStage"></div>
       <div class="present-name">${c.name}<span>${c.role}</span></div></div>
+    ${c.id==="alan"?alanBookReaderHtml():""}
     <div class="card"><h3>吩咐 ${c.name}</h3><p class="hint">${c.duty}。日常事務會直接完成；只係涉及買賣、訂位或大額決策先會停低等你批准。</p>
     <textarea id="orderText" rows="3" placeholder="用平時講嘢方式吩咐 ${c.name} 即可…"></textarea>
     <button class="primary" id="orderBtn" style="width:100%">交俾 ${c.name}</button></div>`;
@@ -555,6 +695,7 @@ function renderPeople(){
   $$("[data-ptab]").forEach(b=>b.onclick=()=>{peopleTab=b.dataset.ptab;renderPeople()});
   if(peopleTab==="簡報"||peopleTab==="吩咐"){
     if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
+    if(peopleTab==="吩咐"&&c.id==="alan")bindAlanBookReader();
     $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
     const rp=$("#rpPrev"),rn=$("#rpNext"),nPages=reportPages(c,last).length;
     if(rp)rp.onclick=()=>{reportPage=Math.max(0,reportPage-1);renderPeople()};
@@ -1051,7 +1192,7 @@ function bindBreakeven(){
 }
 function moreHtml(c,duty){
   let extra="";
-  if(c.id==="alan")extra=`<div class="card"><h3>教材庫</h3>
+  if(c.id==="alan")extra=alanBookReaderHtml()+`<div class="card"><h3>教材庫</h3>
     <div class="slide"><small>第 ${slideIdx+1}／${SLIDES.length} 頁</small><b>${SLIDES[slideIdx][0]}</b><p>${SLIDES[slideIdx][1]}</p></div>
     <div class="row" style="margin-top:10px"><button id="slidePrev">上一頁</button><button id="slideNext">下一頁</button></div>
     <h4>Podcast（廣東話）</h4><p class="hint">有廣東話文字稿；錄音只經廣東話 TTS 接口生成，冇廣東話聲就唔出聲，唔用普通話扮廣東話。</p>${exportRowHtml()}</div>`;
@@ -1071,7 +1212,7 @@ function bindMore(c){
   $("#dutyToggle").onclick=()=>{duty.on=!duty.on;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderPeople();renderAll()};
   $("#dutySchedule").onchange=e=>{duty.schedule=e.target.value;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderAll()};
   $("#dutyRun").onclick=()=>runDuty(c);
-  if(c.id==="alan"){const slidePages=SLIDES.map(s=>({title:s[0],lines:[s[1]]}));bindExport(byId("alan"),slidePages,"Dr. Alan 教學");$("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderPeople()};
+  if(c.id==="alan"){bindAlanBookReader();const slidePages=SLIDES.map(s=>({title:s[0],lines:[s[1]]}));bindExport(byId("alan"),slidePages,"Dr. Alan 教學");$("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderPeople()};
     $("#slideNext").onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;renderPeople()}}
   if(c.id==="lucas"&&window.OneCorpFeatures)window.OneCorpFeatures.bindLucasStudio(episodes,v=>store.set("episodes",v),renderPeople);
   if(c.id==="ryan"&&window.OneCorpFeatures)window.OneCorpFeatures.bindRyanHealth(healthLogs,v=>store.set("healthLogs",v),()=>{fitness[todayKey()]=!fitness[todayKey()];store.set("fitness",fitness)},todayKey(),()=>{renderPeople();renderAll()});
@@ -1383,7 +1524,7 @@ function openReport(task,tab){
   let body="";
   if(reportTab==="簡報"){
     const pages=reportPages(c,task),pg=pages[Math.min(reportPage,pages.length-1)];
-    const actionShortcut=task.actionType==="ledger"?`<button class="primary" id="goActionTool">睇 Marcus 帳本</button>`:task.actionType==="calendar"?`<button class="primary" id="goActionTool">睇行事曆</button>`:task.actionType==="fitness"?`<button class="primary" id="goActionTool">睇 Ryan 健身</button>`:"";
+    const actionShortcut=task.actionType==="ledger"?`<button class="primary" id="goActionTool">睇 Marcus 帳本</button>`:task.actionType==="calendar"?`<button class="primary" id="goActionTool">睇行事曆</button>`:task.actionType==="fitness"?`<button class="primary" id="goActionTool">睇 Ryan 健身</button>`:task.actionType==="bus"?`<button class="primary" id="goActionTool">打開 Nathan 即查${task.busLookup?.route?` ${esc(task.busLookup.route)} `:"巴士"}班次</button>`:"";
     const primarySticky=task.status==="等你批准"?`<button class="approve" id="approveBtn">批准・叫佢繼續</button>`:(actionShortcut||`<button class="primary" id="doneCloseBtn">明白・關閉</button>`);
     const pendDelRow=task.status==="等你批准"?`<button class="danger-ghost task-del-full" id="rpDelBtn">刪除呢項待批准事項</button>`:"";
     body=`<div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
@@ -1422,7 +1563,7 @@ function openReport(task,tab){
     $("#rpNext").onclick=()=>{reportPage=Math.min(n-1,reportPage+1);openReport(task)};
     const ab=$("#approveBtn");if(ab)ab.onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderAll();openReport(task)};
     const dc=$("#doneCloseBtn");if(dc)dc.onclick=()=>$("#sheet").classList.add("hidden");
-    const ga=$("#goActionTool");if(ga)ga.onclick=()=>{$("#sheet").classList.add("hidden");window.__onecorpOpenToolTab(task.actionType==="ledger"?"money":task.actionType==="calendar"?"calendar":"fitness")};
+    const ga=$("#goActionTool");if(ga)ga.onclick=()=>{$("#sheet").classList.add("hidden");if(task.actionType==="bus"&&window.OneCorpFeatures?.openQuickBusLookup){window.OneCorpFeatures.openQuickBusLookup(task.busLookup?.route||"",task.busLookup?.stopKeyword||"");return}window.__onecorpOpenToolTab(task.actionType==="ledger"?"money":task.actionType==="calendar"?"calendar":task.actionType==="bus"?"trip":"fitness")};
     $("#toChat").onclick=()=>openReport(task,"對話");
     bindDeleteTaskBtn($("#rpDelBtn"),task.id,()=>$("#sheet").classList.add("hidden"));}
   if(reportTab==="表格"){bindTable(c,()=>openReport(task,"表格"));
@@ -1464,7 +1605,7 @@ function renderAll(){
    <div class="kv"><span>Ryan 健身與健康</span><b>${fitness[tDay]?"已打卡 ✓":"未打卡"}${hToday.steps?`｜${Number(hToday.steps).toLocaleString()} 步`:""}</b></div>`;}
   if(!officeStarted&&window.OneCorp3D){officeStarted=true;
     OneCorp3D.initOffice($("#office3d"),COLLEAGUES,id=>colleagueSheet(byId(id)),()=>openPrivateCinema())}
-  renderPeople();
+  if($("#view-people")?.classList.contains("active"))renderPeople();
   $("#taskFilter").innerHTML=["全部","等你批准","已完成","已批准","進行中"].map(f=>
     `<button class="chip ${f===taskFilter?"on":""}" data-filter="${f}">${f}</button>`).join("");
   $$("[data-filter]").forEach(b=>b.onclick=()=>{taskFilter=b.dataset.filter;renderAll()});

@@ -566,8 +566,9 @@ app.use((req, res, next) => {
   next();
 });
 
-// Larger JSON body limit ONLY for shortcut intake (optional receipt image OCR)
+// Larger JSON body limit ONLY for shortcut intake (optional receipt image OCR) and Dr. Alan PDF/book summaries
 app.use('/api/shortcut/intake', express.json({ limit: '4mb' }));
+app.use('/api/alan/read-book', express.json({ limit: '16mb' }));
 app.use('/api', express.json({ limit: '128kb' }));
 
 /* ---- 1. Gemini General Colleague API ---- */
@@ -619,10 +620,10 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     '- claire（幕僚長）：每日簡報、餐廳搜尋、行程總結、一般行政安排\n' +
     '- marcus（財務長）：一切記帳、收支、過數、回水、出糧、開支預算、財務風險\n' +
     '- evelyn（投資長）：股票盯盤、解套追蹤、持股分析、投資策略\n' +
-    '- nathan（營運長）：香港巴士／地鐵路線、交通、下班巴士、出行規劃\n' +
+    '- nathan（營運長）：香港巴士班次、查車、幾時有車、地鐵路線、交通、下班巴士、出行規劃\n' +
     '- ryan（健身教練）：運動訓練、跑步、健身打卡、步數／體重／睡眠健康\n' +
     '- lucas（編劇導演）：短劇劇本、分鏡、Google Flow Prompt\n' +
-    '- alan（私人導師）：學習解釋、教材、知識講解\n' +
+    '- alan（私人導師）：幫老闆睇書列重點、閱讀PDF／電子書摘要、學習解釋、教材、知識講解\n' +
     '- vance（風水師）：風水、擇日、運程\n' +
     '- victoria（Career Coach）：工作事業、轉工、面試、履歷\n' +
     '- harrison（心理醫生）：情緒壓力、心情傾訴、心理支援\n' +
@@ -631,7 +632,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   const systemInstruction =
     (viaSophie
       ? `你係 OneCorp 秘書 Sophie，同時會即時分派並由最合適嘅專責同事直接落手處理老闆 Alex 嘅吩咐（今日香港日期：${todayIso}）。\n${colleagueDirectory}\n` +
-        '分派規則：請根據老闆真正語意（包括香港廣東話口語，例如「收到朋友過數38蚊」「頭先食飯洗咗65蚊」必屬 marcus；「聽晚7點食飯提我」屬 claire；「跑咗5K」屬 ryan），喺回覆最尾輸出隱藏標記：[[ASSIGN: 同事id]]，並直接以該專責同事嘅專業角度簡潔匯報處理結果（第一句可寫「結論先行：Sophie 已轉交 Marcus 幫你記好…」）。\n'
+        '分派規則：請根據老闆真正語意（包括香港廣東話口語，例如「收到朋友過數38蚊」「頭先食飯洗咗65蚊」必屬 marcus；「查961班次」「幾時有車」「巴士點搭」必屬 nathan（營運長，唔係 marcus）；「聽晚7點食飯提我」屬 claire；「跑咗5K」屬 ryan），喺回覆最尾輸出隱藏標記：[[ASSIGN: 同事id]]，並直接以該專責同事嘅專業角度簡潔匯報處理結果（第一句可寫「結論先行：Sophie 已轉交 Nathan 幫你查車…」）。\n'
       : `你係 OneCorp 嘅${role}${colleague ? `（${colleague}）` : ''}，用自然香港繁體中文（廣東話口語／書面適中）回覆老闆 Alex（今日香港日期：${todayIso}）。\n`) +
     '格式：第一行一定係「結論先行：…」，其後精簡分點、卡片式匯報，唔好長篇大論。\n' +
     '長期記憶能力：一定要主動參考「老闆已記住習慣」同「老闆實時近況」（下班時間、常搭巴士、行程、持股、收支），唔好當自己唔記得。\n' +
@@ -645,12 +646,15 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     '   [[CALENDAR: YYYY-MM-DD | HH:MM | 行程標題 | 地點(無就留空)]]\n' +
     '3. 運動健康打卡動作（做完運動、跑步、打卡、報體重步數）：\n' +
     '   [[HEALTH: done或none | 步數(無就留空) | 體重kg(無就留空)]]\n' +
-    '4. 長期記憶動作（值得長期記住嘅習慣、喜好、作息、重要事項，每次最多 2 條，冇就唔好輸出）：\n' +
+    '4. 查巴士實時班次動作（老闆問香港巴士班次／幾時有車／下一班）：\n' +
+    '   [[BUS_LOOKUP: 路線號碼(如961、268X，冇講就留空) | 車站或地區關鍵字(冇就留空)]]\n' +
+    '   （注意：如果老闆只係一次性問班次，唔好輸出 MEMORY_ADD 記住呢條線，除非老闆明確叫記住常搭。）\n' +
+    '5. 長期記憶動作（值得長期記住嘅習慣、喜好、作息、重要事項，每次最多 2 條，冇就唔好輸出）：\n' +
     '   [[MEMORY_ADD: 類別 | 一句精簡內容]]（類別限選：習慣、通勤、喜好、日程、財務、健康、重要事項）\n' +
-    '5. 需唔需要老闆「批准」（非常重要！）：\n' +
+    '6. 需唔需要老闆「批准」（非常重要！）：\n' +
     '   只有真正涉及「紅線決策」（例如：買賣股票／加注建議、幫手訂餐廳／訂車、大額財務調動、要老闆拍板先可以繼續嘅方案）先輸出 [[NEEDS_APPROVAL: yes]]；\n' +
-    '   一般日常記帳、加行事曆、運動打卡、查資料、問答、建議整理，全部直接完成，輸出 [[NEEDS_APPROVAL: no]]，唔好無謂要求老闆批准！\n' +
-    '紅線：唔好虛構即時股價、空位或新聞；涉及股票買賣、餐廳訂位或大額郁錢，只能建議並標明等你批准。';
+    '   一般日常記帳、加行事曆、運動打卡、查巴士班次、查資料、問答、建議整理，全部直接完成，輸出 [[NEEDS_APPROVAL: no]]，唔好無謂要求老闆批准！\n' +
+    '紅線：唔好虛構即時股價、實時巴士分鐘、空位或新聞；查實時巴士請輸出 BUS_LOOKUP 讓老闆一撳打開 Nathan 官方實時班次。';
 
   const memoryLines = [];
   if (memory.avoid) memoryLines.push(`忌口／避開：${memory.avoid}`);
@@ -758,6 +762,18 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         });
       }
 
+      const busM = !matched && trimmed.match(/^\[\[BUS_LOOKUP:\s*([^|\]]*?)(?:\s*\|\s*([^\]]*))?\s*\]\]$/i);
+      if (busM) {
+        matched = true;
+        const route = sanitizeBusRoute(busM[1] || '');
+        const stopKeyword = String(busM[2] || '').trim().slice(0, 30);
+        actions.push({
+          type: 'bus_lookup',
+          route,
+          stopKeyword,
+        });
+      }
+
       if (!matched) cleanedLines.push(line);
     }
 
@@ -784,6 +800,91 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     }
     console.error('Gemini backend error:', status, msg);
     return res.status(502).json({ error: '呼叫 Gemini 後端失敗，請稍後再試。' });
+  }
+});
+
+/* ---- 1b. Dr. Alan Book / PDF Key-Points Reader ---- */
+app.post('/api/alan/read-book', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+  const focus = typeof body.focus === 'string' ? body.focus.trim().slice(0, 1200) : '';
+  const textContent = typeof body.text === 'string' ? body.text.trim().slice(0, 120000) : '';
+  const fileName = typeof body.fileName === 'string' ? body.fileName.trim().slice(0, 120) : '';
+  const fileBase64 = typeof body.fileBase64 === 'string' ? body.fileBase64.trim() : '';
+  const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
+
+  if (!title && !focus && !textContent && !fileBase64) {
+    return res.status(400).json({ error: '請輸入書名、貼內容，或上載 PDF／TXT 書檔。' });
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: '後端未設定 GEMINI_API_KEY，請先檢查伺服器設定。',
+    });
+  }
+
+  const bookLabel = title || (fileName ? fileName.replace(/\.(pdf|txt|md)$/i, '') : '書本摘要');
+  const systemInstruction =
+    '你係 OneCorp 私人導師 Dr. Alan，專門幫老闆 Alex 高效睇書、拆解架構同列出實用重點。\n' +
+    '語言：自然香港繁體中文（書面語帶輕微香港慣用語，清晰精煉）。\n' +
+    '輸出格式（嚴格遵守，方便卡片閱讀、匯出 PPT/PDF 同廣東話播）：\n' +
+    '第 1 行必為「結論先行：一句話講清楚本書最核心價值或最大啟發。」\n' +
+    '之後分以下段落（每段 2–5 條精簡重點，唔好堆長文）：\n' +
+    '【核心架構】\n' +
+    '【5 大必讀重點】\n' +
+    '【金句／關鍵概念】\n' +
+    '【老闆 Alex 即刻用得著嘅 3 個行動】\n' +
+    '紅線：如果有提供 PDF 或書本原文，必須以原文內容為主，唔好亂作章節或虛構書中冇寫嘅數據；如只提供書名而唔確定細節，要誠實標註。';
+
+  let inputPayload;
+  if (fileBase64) {
+    if (mimeType && mimeType !== 'application/pdf') {
+      return res.status(400).json({ error: '目前上載檔案支援 PDF、TXT 或 MD 格式。' });
+    }
+    const cleanB64 = fileBase64.replace(/^data:application\/pdf(?:;[^;,]+)*;base64,/i, '');
+    if (!cleanB64 || cleanB64.length > 14_500_000) {
+      return res.status(400).json({ error: 'PDF 檔案過大（上限約 10 MB），建議拆章節上載。' });
+    }
+    const promptParts = [
+      `請閱讀呢份書檔《${bookLabel}》並幫老闆 Alex 整理重點筆記。`,
+      focus ? `老闆特別想聚焦：${focus}` : '',
+    ].filter(Boolean).join('\n');
+    inputPayload = [
+      { type: 'text', text: promptParts },
+      { type: 'document', data: cleanB64, mime_type: 'application/pdf' },
+    ];
+  } else {
+    const sections = [`書名／主題：《${bookLabel}》`];
+    if (focus) sections.push(`老闆特別想聚焦：${focus}`);
+    if (textContent) {
+      sections.push(`以下係書本原文／章節內容：\n${textContent}`);
+    } else {
+      sections.push('老闆未有上載書檔，請根據你對呢本書嘅知識整理核心重點（如有版本差異或不確定處請簡短說明）。');
+    }
+    inputPayload = sections.join('\n\n');
+  }
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction: systemInstruction,
+      input: inputPayload,
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    });
+    const report = (interaction?.output_text || '').trim();
+    if (!report) {
+      return res.status(502).json({ error: 'Dr. Alan 暫時未能整理出內容，請稍後再試。' });
+    }
+    return res.json({ ok: true, title: bookLabel, report });
+  } catch (err) {
+    const status = Number(err?.status || err?.statusCode) || 502;
+    console.error('Alan read-book error:', status, err?.message || err);
+    if (status === 429) {
+      return res.status(429).json({ error: 'Gemini API 暫時達到配額上限，請稍後再試。' });
+    }
+    return res.status(502).json({ error: '讀取書本失敗（如 PDF 過大或含加密保護，可試貼文字或分章節）。' });
   }
 });
 
@@ -1430,18 +1531,40 @@ app.post('/api/health/sync', requireShortcutToken, (req, res) => {
     ? body.date.trim()
     : defaultDate;
 
-  const numField = (v, max) => {
-    const n = Number(String(v ?? '').replace(/[^\d.]/g, ''));
-    return Number.isFinite(n) && n >= 0 && n <= max ? Math.round(n * 10) / 10 : null;
+  const parseHealthNums = (v) => {
+    if (v === null || v === undefined || v === '') return [];
+    const rawList = Array.isArray(v)
+      ? v
+      : String(v).split(/[\r\n,;，；|]+/);
+    const nums = [];
+    for (const part of rawList) {
+      const cleaned = String(part ?? '').replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+      if (!cleaned) continue;
+      const n = Number(cleaned[0]);
+      if (Number.isFinite(n) && n >= 0) nums.push(n);
+    }
+    return nums;
+  };
+  const sumField = (v, max) => {
+    const nums = parseHealthNums(v);
+    if (!nums.length) return null;
+    const total = nums.reduce((a, b) => a + b, 0);
+    return Number.isFinite(total) && total >= 0 && total <= max ? Math.round(total * 10) / 10 : null;
+  };
+  const latestField = (v, max) => {
+    const nums = parseHealthNums(v);
+    if (!nums.length) return null;
+    const val = nums[nums.length - 1];
+    return Number.isFinite(val) && val >= 0 && val <= max ? Math.round(val * 10) / 10 : null;
   };
 
   const entry = {
     date: dateStr,
-    steps: numField(body.steps, 200000),
-    activeKcal: numField(body.activeKcal ?? body.kcal, 20000),
-    weightKg: numField(body.weightKg ?? body.weight, 300),
-    sleepHours: numField(body.sleepHours ?? body.sleep, 24),
-    workoutMinutes: numField(body.workoutMinutes ?? body.workout, 1440),
+    steps: sumField(body.steps, 200000),
+    activeKcal: sumField(body.activeKcal ?? body.kcal, 20000),
+    weightKg: latestField(body.weightKg ?? body.weight, 300),
+    sleepHours: latestField(body.sleepHours ?? body.sleep, 24),
+    workoutMinutes: sumField(body.workoutMinutes ?? body.workout, 1440),
     workoutType: typeof body.workoutType === 'string' ? body.workoutType.trim().slice(0, 40) : '',
     syncedAt: new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' }),
   };

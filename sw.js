@@ -1,4 +1,4 @@
-const CACHE = "onecorp-v72";
+const CACHE = "onecorp-v74";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -13,6 +13,14 @@ self.addEventListener("activate", (e) => {
   self.clients.claim();
 });
 
+function isStaticMediaOrVendor(pathname) {
+  return (
+    pathname.startsWith("/assets/") ||
+    pathname === "/three.min.js" ||
+    /\.(?:png|jpe?g|webp|svg|woff2?)$/i.test(pathname)
+  );
+}
+
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
   const u = new URL(e.request.url);
@@ -21,6 +29,20 @@ self.addEventListener("fetch", (e) => {
     u.pathname.startsWith("/api/") ||
     u.pathname === "/firebase-applet-config.json"
   ) {
+    return;
+  }
+  if (isStaticMediaOrVendor(u.pathname)) {
+    e.respondWith(
+      caches.open(CACHE).then((cache) =>
+        cache.match(e.request).then((hit) => {
+          if (hit) return hit;
+          return fetch(e.request).then((r) => {
+            if (r && r.ok) cache.put(e.request, r.clone());
+            return r;
+          });
+        })
+      )
+    );
     return;
   }
   e.respondWith(
