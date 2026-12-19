@@ -119,7 +119,7 @@ function cleanPayMerchant(raw,fallback){
 function extractPayAmount(t,allowLoose){
   const labeled=t.match(/(?:轉賬金額|轉帳金額|交易金額|付款金額|扣款金額|扣賬金額|入帳金額|收款金額|消費金額|實付金額|總金額|金額|Amount|Total\s*Amount|Total|Transferred|Debited|Paid(?:\s+amount)?)(?:[：:\s]|為){0,6}(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
   if(labeled){const v=+labeled[1].replace(/,/g,"");if(v>0)return v;}
-  const verb=t.match(/(?:已轉賬|轉賬|轉帳|已過數|過數|已付款|付款|支付|扣除|扣賬|簽帳|消費|存入|收到)\s*(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i)
+  const verb=t.match(/(?:已轉賬|轉賬|轉帳|已過數|過數|已付款|付款|支付|扣除|扣賬|簽帳|消費|存入|收到)[\s\-—–:：]{0,4}(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i)
     ||t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)\s*(?:至|予|給)/i);
   if(verb){const v=+verb[1].replace(/,/g,"");if(v>0)return v;}
   const promoRe=/優惠|推薦|回贈|禮券|賺取|現金券|最高|高達|可獲|送您|迎新|獎賞|promo|reward|cashback|rebate|referral|up\s*to/i;
@@ -138,7 +138,8 @@ function parsePayment(text){
   if(/退款|退回|refund/i.test(t)){const v=extractPayAmount(t,true);
     if(v)return{amount:v,merchant:"退款（唔當開支）",source:"退款通知",kind:"refund",raw:t,refund:true}}
   if(/八達通|Octopus/i.test(t)&&/沒有收費|no\s*charge/i.test(t))return{amount:0,merchant:"八達通（沒有收費）",source:"八達通",raw:t,ignore:true,ignoreReason:"呢筆沒有收費，唔使記帳。"};
-  if(/PayMe/i.test(t)&&/增值|top[\s-]*up|已從.*戶口轉入|從.*銀行轉入|自動增值/i.test(t))return{amount:0,merchant:"PayMe 增值",source:"PayMe",raw:t,ignore:true,ignoreReason:"PayMe 增值屬內部轉帳（左手交右手），唔計重複開支。"};
+  const isPayMeSpend=/你已向.{1,45}過數|你已(?:透過\s*PayMe\s*)?付款給|you(?:'ve| have)?\s+paid/i.test(t);
+  if(/PayMe/i.test(t)&&!isPayMeSpend&&/增值|top[\s-]*up|已從.*戶口轉入|從.*銀行轉入|自動增值/i.test(t))return{amount:0,merchant:"PayMe 增值",source:"PayMe",raw:t,ignore:true,ignoreReason:"PayMe 增值屬內部轉帳（左手交右手），唔計重複開支。"};
   if(/AlipayHK|支付寶香港/i.test(t)&&/增值|top[\s-]*up|充值/i.test(t))return{amount:0,merchant:"AlipayHK 增值",source:"AlipayHK",raw:t,ignore:true,ignoreReason:"AlipayHK 增值屬內部轉帳，唔計重複開支。"};
   if(/八達通|Octopus/i.test(t)&&/自動增值|auto[\s-]*add|top[\s-]*up|增值/i.test(t))return{amount:0,merchant:"八達通增值",source:"八達通",raw:t,ignore:true,ignoreReason:"八達通增值屬內部轉帳，待拍卡消費時再計。"};
   const isIncoming=/你已收到|收到.*(?:款項|轉賬|轉帳|轉數快|過數|錢|回水|薪金|人工)|收咗|回水|已存入|已收款|已向你過數|向你過數|已過數給你|paid you|sent you|credited to your|incoming\s*fps|轉數快收款|出糧|薪金|月薪|salary|payroll/i.test(t)
@@ -1343,6 +1344,36 @@ function bindWatch(refresh){
     watch.unshift({code,buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"});
     store.set("watch",watch);renderAll();refresh()};
   $$("[data-delstock]").forEach(b=>b.onclick=()=>{watch.splice(+b.dataset.delstock,1);store.set("watch",watch);refresh()})}
+let _armedDelId=null,_armedDelTimer=null;
+function bindDeleteTaskBtn(btn,taskId,onDeleted){
+  if(!btn)return;
+  const tid=String(taskId);
+  if(_armedDelId===tid){btn.classList.add("armed");btn.textContent="再撳確認刪除";}
+  btn.onclick=()=>{
+    if(_armedDelId!==tid){
+      if(_armedDelTimer)clearTimeout(_armedDelTimer);
+      document.querySelectorAll(".armed[data-pend-del],.armed[data-task-del],#delTask.armed,#rpDelBtn.armed").forEach(el=>{
+        el.classList.remove("armed");
+        el.textContent=el.dataset.origLabel||"刪除";
+      });
+      _armedDelId=tid;
+      btn.dataset.origLabel=btn.dataset.origLabel||btn.textContent;
+      btn.classList.add("armed");
+      btn.textContent="再撳確認刪除";
+      _armedDelTimer=setTimeout(()=>{
+        _armedDelId=null;
+        if(btn.isConnected){btn.classList.remove("armed");btn.textContent=btn.dataset.origLabel||"刪除";}
+      },3500);
+      return;
+    }
+    if(_armedDelTimer)clearTimeout(_armedDelTimer);
+    _armedDelId=null;
+    tasks=tasks.filter(t=>String(t.id)!==tid);
+    store.set("tasks",tasks);
+    if(onDeleted)onDeleted();
+    renderAll();
+  };
+}
 function openReport(task,tab){
   if(tab)reportTab=tab;
   const c=byId(task.colleague)||COLLEAGUES[0];
@@ -1354,6 +1385,7 @@ function openReport(task,tab){
     const pages=reportPages(c,task),pg=pages[Math.min(reportPage,pages.length-1)];
     const actionShortcut=task.actionType==="ledger"?`<button class="primary" id="goActionTool">睇 Marcus 帳本</button>`:task.actionType==="calendar"?`<button class="primary" id="goActionTool">睇行事曆</button>`:task.actionType==="fitness"?`<button class="primary" id="goActionTool">睇 Ryan 健身</button>`:"";
     const primarySticky=task.status==="等你批准"?`<button class="approve" id="approveBtn">批准・叫佢繼續</button>`:(actionShortcut||`<button class="primary" id="doneCloseBtn">明白・關閉</button>`);
+    const pendDelRow=task.status==="等你批准"?`<button class="danger-ghost task-del-full" id="rpDelBtn">刪除呢項待批准事項</button>`:"";
     body=`<div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
     <div class="present-name">${c.name}<span>${c.role}</span></div></div>
     <div class="conclusion">${esc(task.report.split("\n")[0])}</div>
@@ -1361,7 +1393,7 @@ function openReport(task,tab){
     <div class="board">${pg.lines.map(esc).join("<br>")}</div>
     <div class="pager"><button id="rpPrev">← 上一頁</button><span class="pager-n">${Math.min(reportPage,pages.length-1)+1}／${pages.length}</span><button class="primary" id="rpNext">下一頁 →</button></div>
     ${exportRowHtml()}</div>
-    <div class="btn-grid-2 sticky-actions">${primarySticky}<button id="toChat">俾意見</button></div>`}
+    <div class="sticky-actions"><div class="btn-grid-2">${primarySticky}<button id="toChat">俾意見</button></div>${pendDelRow}</div>`}
   else if(reportTab==="表格")body=`<h3>${c.name} 表格</h3><div id="sheetTable">${tableHtml(c)}</div>${exportRowHtml()}`;
   else if(reportTab==="對話")body=`
     <div class="card conv"><b>老闆：</b>${esc(task.text)}<br><small>${new Date(task.at).toLocaleString("zh-HK")}</small></div>
@@ -1378,7 +1410,7 @@ function openReport(task,tab){
     <h4>完整報告</h4><div class="board long-text">${esc(task.report).replace(/\n/g,"<br>")}</div>
     ${exportRowHtml()}
     <button class="danger" id="delTask" style="width:100%">刪除呢件工作</button>
-    <p class="hint">刪除前會再問你確認，唔會誤刪。</p></div>`;
+    <p class="hint">連撳兩次確認刪除，唔會誤刪。</p></div>`;
   openSheet(`<p class="hint" style="margin:0 34px 6px 0">← ${c.name}・${c.role}｜${esc(task.status)}</p>
   <h2 class="task-title">${esc(task.text)}</h2>${tabs}${body}`);
   $$("[data-rtab]").forEach(b=>b.onclick=()=>openReport(task,b.dataset.rtab));
@@ -1391,16 +1423,15 @@ function openReport(task,tab){
     const ab=$("#approveBtn");if(ab)ab.onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderAll();openReport(task)};
     const dc=$("#doneCloseBtn");if(dc)dc.onclick=()=>$("#sheet").classList.add("hidden");
     const ga=$("#goActionTool");if(ga)ga.onclick=()=>{$("#sheet").classList.add("hidden");window.__onecorpOpenToolTab(task.actionType==="ledger"?"money":task.actionType==="calendar"?"calendar":"fitness")};
-    $("#toChat").onclick=()=>openReport(task,"對話")}
+    $("#toChat").onclick=()=>openReport(task,"對話");
+    bindDeleteTaskBtn($("#rpDelBtn"),task.id,()=>$("#sheet").classList.add("hidden"));}
   if(reportTab==="表格"){bindTable(c,()=>openReport(task,"表格"));
     if(c.id==="evelyn")bindWatch(()=>openReport(task,"表格"))}
   if(reportTab==="對話"){
     $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
     $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;$("#fbText").value="";reviseTaskWithFeedback(task,v,()=>openReport(task,"對話"))}}
-  if(reportTab==="更多"){$("#delTask").onclick=()=>{
-    if(!confirm("真係刪除「"+task.text+"」？刪咗冇得復原。"))return;
-    tasks=tasks.filter(t=>t.id!==task.id);store.set("tasks",tasks);
-    $("#sheet").classList.add("hidden");renderAll()}}}
+  if(reportTab==="更多"){
+    bindDeleteTaskBtn($("#delTask"),task.id,()=>$("#sheet").classList.add("hidden"));}}
 
 /* ---- 主畫面渲染 ---- */
 let officeStarted=false;
@@ -1417,11 +1448,13 @@ function renderAll(){
   $("#pendingBox").innerHTML=pend.length?`<h3 style="margin-top:16px">等你批准</h3>`+pend.map(t=>{const c=byId(t.colleague);
    return`<div class="task attention"><div class="task-who">${c?`<img class="mini-avatar" src="${colleaguePortraitUrl(c.id)}" alt="${esc(c.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}<b>${c?esc(c.name)+"・"+esc(c.role):""}</b></div>${esc(t.text)}
    <br><small>${esc(t.report.split("\n")[0])}</small>
-   <div class="row" style="margin-top:10px"><button class="approve" data-pend-approve="${t.id}">批准・叫佢繼續</button>
-   <button data-pend-view="${t.id}">先睇報告</button></div></div>`}).join(""):"";
+   <div class="row task-actions" style="margin-top:10px"><button class="approve" data-pend-approve="${t.id}">批准・叫佢繼續</button>
+   <button data-pend-view="${t.id}">先睇報告</button>
+   <button class="danger-ghost task-del-btn" data-pend-del="${t.id}">刪除</button></div></div>`}).join(""):"";
   $$("[data-pend-view]").forEach(b=>b.onclick=()=>{reportPage=0;openReport(tasks.find(t=>t.id==b.dataset.pendView),"簡報")});
   $$("[data-pend-approve]").forEach(b=>b.onclick=()=>{const t=tasks.find(t=>t.id==b.dataset.pendApprove);
-   t.status="已批准";store.set("tasks",tasks);renderAll()})}
+   t.status="已批准";store.set("tasks",tasks);renderAll()});
+  $$("[data-pend-del]").forEach(b=>bindDeleteTaskBtn(b,b.dataset.pendDel))}
   {const tDay=todayKey(),todayEvs=calendarEvents.filter(e=>e.date===tDay),hToday=healthLogs[tDay]||{};
   $("#todayBox").innerHTML=`
    <div class="kv"><span>今日行事曆</span><b>${todayEvs.length?esc(todayEvs.map(e=>`${e.time} ${e.title}`).slice(0,2).join("、")):"暫無行程"}</b></div>
@@ -1444,13 +1477,15 @@ function renderAll(){
     return`<div class="task ${t.status==="等你批准"?"attention":""}"><div class="task-who">${c?`<img class="mini-avatar" src="${colleaguePortraitUrl(c.id)}" alt="${esc(c.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}<b>${c?esc(c.name):""}</b><span class="task-st-sep">｜</span><span>${esc(t.status)}</span></div>
     <b class="task-name">${esc(t.text)}</b><br><small>${esc(t.report.split("\n")[0])}</small>
     <br><small>${new Date(t.at).toLocaleString("zh-HK")}</small>
-    <div class="row" style="margin-top:10px">${t.status==="等你批准"?`<button class="approve" data-task-approve="${t.id}">批准・叫佢繼續</button>`:""}
-    <button data-task="${t.id}">先睇報告</button></div></div>`}).join("")
+    <div class="row task-actions" style="margin-top:10px">${t.status==="等你批准"?`<button class="approve" data-task-approve="${t.id}">批准・叫佢繼續</button>`:""}
+    <button data-task="${t.id}">先睇報告</button>
+    <button class="danger-ghost task-del-btn" data-task-del="${t.id}">刪除</button></div></div>`}).join("")
     :`<div class="card empty"><p>呢個篩選之下未有工作。</p><button class="primary" id="emptyGo">去吩咐同事做新工作</button></div>`;
   const eg=$("#emptyGo");if(eg)eg.onclick=()=>$("#sophieBtn").click();
   $$("[data-task-approve]").forEach(b=>b.onclick=()=>{const t=tasks.find(t=>t.id==b.dataset.taskApprove);
     t.status="已批准";store.set("tasks",tasks);renderAll()});
   $$("[data-task]").forEach(b=>b.onclick=()=>{reportPage=0;openReport(tasks.find(t=>t.id==b.dataset.task),"簡報")});
+  $$("[data-task-del]").forEach(b=>bindDeleteTaskBtn(b,b.dataset.taskDel));
   renderTools();
   if($("#view-settings")?.classList.contains("active"))renderSettings()}
 function renderTools(){

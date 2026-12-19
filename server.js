@@ -300,9 +300,27 @@ function isoDateOffset(daysOffset) {
 
 /* ---- HK Payment Parser (Server-side for Shortcuts Background Intake) ---- */
 function normalizePaymentText(rawText) {
-  return String(rawText || '')
+  let s = String(rawText || '');
+  if (/<[a-z][\s\S]*>/i.test(s)) {
+    s = s
+      .replace(/<head[\s\S]*?<\/head>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h[1-6])\b[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'");
+  }
+  return s
     .replace(/\r\n?/g, '\n')
     .replace(/[\u2028\u2029]/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
@@ -326,8 +344,8 @@ function extractHkAmount(t, opts) {
     const val = Number(labeled[1].replace(/,/g, ''));
     if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: true };
   }
-  // 2) Transaction verb right before currency amount (e.g. "轉賬 HKD60.00 至 LAM, C*** H**")
-  const verbAmt = t.match(/(?:已轉賬|轉賬|轉帳|已過數|過數|已付款|付款|支付|扣除|扣賬|簽帳|消費|存入|收到)\s*(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i)
+  // 2) Transaction verb right before currency amount (e.g. "轉賬 HKD60.00 至..." or "過數 - 港幣 76.00")
+  const verbAmt = t.match(/(?:已轉賬|轉賬|轉帳|已過數|過數|已付款|付款|支付|扣除|扣賬|簽帳|消費|存入|收到)[\s\-—–:：]{0,4}(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i)
     || t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)\s*(?:至|予|給)/i);
   if (verbAmt) {
     const val = Number(verbAmt[1].replace(/,/g, ''));
@@ -380,11 +398,12 @@ function parseHkPaymentText(rawText, explicitSource) {
     return { amount: 0, merchant: '八達通（沒有收費）', source: '八達通', raw: t.slice(0, 600), ignore: true, ignoreReason: '沒有收費，已略過。' };
   }
 
-  // Internal wallet top-ups (左手交右手 — ignore to prevent double-counting when spending)
-  if (/PayMe/i.test(t) && /增值|top[\s-]*up|已從.*戶口轉入|從.*銀行轉入|自動增值/i.test(t)) {
+  // Internal wallet top-ups (左手交右手 — ignore ONLY when not also a real PayMe spending/transfer email)
+  const isPayMeSpend = /你已向.{1,45}過數|你已(?:透過\s*PayMe\s*)?付款給|you(?:'ve| have)?\s+paid/i.test(t);
+  if (/PayMe/i.test(t) && !isPayMeSpend && /增值|top[\s-]*up|已從.*戶口轉入|從.*銀行轉入|自動增值/i.test(t)) {
     return { amount: 0, merchant: 'PayMe 增值（內部轉帳）', source: 'PayMe 增值', raw: t.slice(0, 600), ignore: true, ignoreReason: 'PayMe 增值屬內部轉帳，唔當開支。' };
   }
-  if (/AlipayHK|支付寶香港/i.test(t) && /增值|top[\s-]*up|充值/i.test(t)) {
+  if (/AlipayHK|支付寶香港/i.test(t) && !/向.{1,40}(?:支付|付款)|通過.{1,40}授權/.test(t) && /增值|top[\s-]*up|充值/i.test(t)) {
     return { amount: 0, merchant: 'AlipayHK 增值（內部轉帳）', source: 'AlipayHK 增值', raw: t.slice(0, 600), ignore: true, ignoreReason: 'AlipayHK 增值屬內部轉帳，唔當開支。' };
   }
   if (/八達通|Octopus/i.test(t) && /自動增值|auto[\s-]*add|top[\s-]*up|增值/i.test(t)) {
@@ -1174,9 +1193,30 @@ app.post('/api/shortcut/token/rotate', requireFirebaseAuth, (req, res) => {
   });
 });
 
+function extractIntakeCandidates(body) {
+  const rawField = body.text ?? body.content ?? body.body ?? body.message ?? body.email ?? '';
+  const list = [];
+  const pushVal = (v) => {
+    if (typeof v === 'string' && v.trim()) {
+      list.push(normalizePaymentText(v.slice(0, 60000)).slice(0, 4000));
+    } else if (Array.isArray(v)) {
+      v.forEach(pushVal);
+    } else if (v && typeof v === 'object') {
+      const joined = [v.subject, v.title, v.content, v.body, v.text].filter((x) => typeof x === 'string' && x.trim()).join('\n');
+      if (joined) list.push(normalizePaymentText(joined.slice(0, 60000)).slice(0, 4000));
+    }
+  };
+  pushVal(rawField);
+  if (!list.length && typeof body.subject === 'string' && body.subject.trim()) {
+    list.push(normalizePaymentText(body.subject.slice(0, 4000)));
+  }
+  return list.filter(Boolean);
+}
+
 app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
-  const text = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
+  const textCandidates = extractIntakeCandidates(body);
+  const text = textCandidates.join('\n\n').slice(0, 4000);
   const source = typeof body.source === 'string' ? body.source.trim().slice(0, 50) : '';
   const merchantInput = typeof body.merchant === 'string' ? body.merchant.trim().slice(0, 80) : '';
   const amountRaw = body.amount !== undefined && body.amount !== null && body.amount !== ''
@@ -1189,7 +1229,16 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
 
   let parsed = null;
   let textParsed = null;
-  if (text) {
+  // When Shortcuts sends multiple emails at once (e.g. PayMe top-up + PayMe payment), prefer the real payment over ignored top-up
+  for (const cand of textCandidates) {
+    const p = parseHkPaymentText(cand, source);
+    if (p && !p.ignore) {
+      textParsed = p;
+      break;
+    }
+    if (p && !textParsed) textParsed = p;
+  }
+  if (!textParsed && textCandidates.length > 1 && text) {
     textParsed = parseHkPaymentText(text, source);
   }
   const hasAmountRaw = Number.isFinite(amountRaw) && amountRaw > 0;
@@ -1225,6 +1274,8 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
       amountExplicit: Boolean(parsed.amountExplicit),
       overrideReason: overrideReason || 'none',
     });
+  } else if (!parsed && text) {
+    console.warn('[shortcut/intake] unparsed text preview:', text.slice(0, 160));
   }
 
   // Priority 3: Optional receipt/notification screenshot OCR via Gemini

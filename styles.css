@@ -236,6 +236,11 @@ a.btn{display:block;text-align:center;background:var(--card2);color:#5eead4;bord
 .fb-line{color:var(--gold-soft)}
 .long-text{white-space:normal;line-height:1.7}
 button.danger{background:#3a1712;color:#ff9d8f;border-color:#7a352a;font-weight:800}
+button.danger-ghost{background:rgba(248,113,113,.1);color:#fca5a5;border-color:rgba(248,113,113,.35);font-weight:700}
+button.danger-ghost.armed,button.danger.armed{background:#7f1d1d;color:#fee2e2;border-color:#f87171;font-weight:800}
+.task-actions{flex-wrap:wrap;gap:8px}
+.task-actions .task-del-btn{flex:0 0 auto;min-width:64px;padding-left:12px;padding-right:12px;white-space:nowrap}
+.task-del-full{width:100%;margin-top:8px;padding:10px 12px;font-size:14px}
 .empty{text-align:center;padding:26px 16px}
 .duty{flex-wrap:wrap}.duty>div:first-child{flex:1;min-width:170px;overflow-wrap:anywhere}
 .kv b{overflow-wrap:anywhere;min-width:0}
@@ -1042,37 +1047,38 @@ body{
   position:absolute;
   top:calc(-66px - env(safe-area-inset-top));
   left:calc(-14px - env(safe-area-inset-left));
-  bottom:calc(-108px - env(safe-area-inset-bottom));
   width:calc(100% + 28px + env(safe-area-inset-left) + env(safe-area-inset-right));
   height:calc(100% + 174px + env(safe-area-inset-top) + env(safe-area-inset-bottom));
-  min-height:100dvh;
+  min-height:100svh;
   max-width:none;
   display:block;
   pointer-events:none;
   z-index:0;
 }
 
-/* Main homepage hero composition:
-   Left: towering OneCorp skyscraper seated inside the city (ALL letters of ONECORP 100% visible)
-   Middle: soft feathered teal holographic beam shooting rightward from O of CORP
-   Right: frameless straight-on front-facing floating 3D wooden office platform (scrolls with page, never a separate moving layer) */
+/* Unified full-bleed Three.js 3D hero scene:
+   Top: 3D starry sky, constellations & monumental 3D OneCorp skyscraper
+   Center: volumetric 3D holographic teal cone illuminating the floating 3D wooden office platform
+   Bottom: 3D fluted pedestal descending into dense 3D miniature night city with floating low-poly clouds */
 .hq-scene{
   position:relative;
   z-index:1;
   margin:0 -14px;
-  min-height:438px;
+  min-height:660px;
   overflow:visible;
 }
 
-/* Minimal floating view controls in upper-right starry sky (zero hints) */
+/* Minimal floating view controls overlaid cleanly in upper-right starry sky */
 .hq-top-controls{
-  position:relative;
-  z-index:6;
+  position:absolute;
+  top:6px;
+  right:12px;
+  z-index:8;
   display:flex;
   align-items:center;
   justify-content:flex-end;
   gap:6px;
-  padding:4px 12px 0;
+  padding:0;
 }
 .hq-plate-btn{
   position:static;
@@ -1107,89 +1113,83 @@ body{
   font-weight:800;
 }
 
-/* Transparent accessible click target positioned dynamically over OneCorp Tower */
+/* Kept in DOM for app.js click binding; 3D raycaster on OneCorp Tower triggers it directly */
 .hq-tower-hit{
   position:absolute;
-  left:8px;
-  top:12px;
-  width:92px;
-  height:340px;
-  z-index:3;
+  left:0;
+  top:0;
+  width:0;
+  height:0;
+  overflow:hidden;
+  opacity:0;
+  pointer-events:none;
+  z-index:1;
   min-height:0;
   padding:0;
   margin:0;
-  background:transparent;
   border:0;
-  border-radius:0;
-  cursor:pointer;
 }
 
-/* Frameless straight-on front-facing 3D office platform projected cleanly on the RIGHT with full clearance for ONECORP */
+/* Full-bleed unified Three.js 3D hero viewport */
 .office-wrap.hq-projected{
   position:relative;
   z-index:4;
-  width:74%;
-  margin:34px 2px 0 auto;
+  width:100%;
+  max-width:none;
+  margin:0 auto;
   border:0;
   border-radius:0;
   background:transparent;
 }
 .office.hq-office-canvas{
-  height:352px;
-  min-height:330px;
+  height:clamp(650px, 84svh, 880px);
+  min-height:640px;
   background:transparent;
   border:0;
   border-radius:0;
   box-shadow:none;
-  overflow:visible;
+  overflow:hidden;
 }
 .hq-projected #nameplates,
 .hq-projected #chatBubbles{
   border-radius:0;
-  overflow:visible;
+  overflow:hidden;
 }
 
-/* Main lower section: Pending Approvals floating crisply above the continuing dense cityscape */
+/* Main lower section: Pending Approvals floating crisply at the bottom of the 3D night city */
 .hq-pending-section{
   position:relative;
   z-index:6;
-  margin-top:26px;
+  margin-top:-28px;
 }
 .hq-pending-section .card{
-  background:rgba(12,16,24,.90);
-  backdrop-filter:blur(8px);
-  -webkit-backdrop-filter:blur(8px);
+  background:rgba(8,12,20,.94);
   border-color:rgba(255,255,255,.14);
 }
 #view-office{
   position:relative;
-  min-height:calc(100dvh - 120px);
+  min-height:calc(100svh - 120px);
 }
 nav{
-  background:rgba(8,10,16,.88);
-  backdrop-filter:blur(10px);
-  -webkit-backdrop-filter:blur(10px);
+  background:rgba(6,9,15,.95);
 }
 
 @media(min-width:768px){
-  .hq-scene{min-height:462px}
-  .office-wrap.hq-projected{
-    width:74%;
-    margin:36px 4px 0 auto;
-  }
+  .hq-scene{min-height:740px}
   .office.hq-office-canvas{
-    height:388px;
-    min-height:364px;
+    height:clamp(740px, 86svh, 960px);
+    min-height:740px;
   }
+  .hq-pending-section{margin-top:-20px}
 }
 
 @media(max-width:420px){
   .app-header{padding:5px 7px 5px 10px;min-height:40px}
   .app-header #greet{font-size:14.5px}
   .app-header #dateLine{font-size:12px}
-  .hq-scene{min-height:408px}
-  .office-wrap.hq-projected{width:71%;margin:34px 0 0 auto}
-  .office.hq-office-canvas{height:330px;min-height:312px}
+  .hq-scene{min-height:610px}
+  .office.hq-office-canvas{height:clamp(600px, 83svh, 760px);min-height:600px}
+  .hq-pending-section{margin-top:-26px}
 }
 
 
