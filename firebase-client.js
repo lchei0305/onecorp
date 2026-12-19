@@ -420,9 +420,9 @@ async function bootFirebase() {
 
   testConnection();
 
-  window.__onecorpIdToken = async () => {
+  window.__onecorpIdToken = async (forceRefresh = false) => {
     if (!auth?.currentUser) return '';
-    return auth.currentUser.getIdToken();
+    return auth.currentUser.getIdToken(Boolean(forceRefresh));
   };
 
   window.__onecorpFirestoreSync = (key, value) => scheduleFirestoreSync(key, value);

@@ -299,16 +299,74 @@ function isoDateOffset(daysOffset) {
 }
 
 /* ---- HK Payment Parser (Server-side for Shortcuts Background Intake) ---- */
+function normalizePaymentText(rawText) {
+  return String(rawText || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u2028\u2029]/g, '\n')
+    .trim();
+}
+
+function cleanHkMerchant(raw, fallback) {
+  let s = String(raw || '')
+    .replace(/\r\n?|\n|[\u2028\u2029]/g, ' ')
+    .replace(/\s*(?:詳情請登入|按此前往|請登入|如有任何查詢|如需查詢|For details|Please log ?in|Please visit).*$/i, '')
+    .replace(/\s*[—–]\s*$/, '')
+    .replace(/[。.,;:\s]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return fallback || '未識別商戶';
+  return s.slice(0, 60);
+}
+
+function extractHkAmount(t, opts) {
+  const allowLooseDollar = Boolean(opts && opts.allowLooseDollar);
+  // 1) Explicit labeled transaction amount (highest priority)
+  const labeled = t.match(/(?:轉賬金額|轉帳金額|交易金額|付款金額|扣款金額|扣賬金額|入帳金額|收款金額|消費金額|實付金額|總金額|金額|Amount|Total\s*Amount|Total|Transferred|Debited|Paid(?:\s+amount)?)(?:[：:\s]|為){0,6}(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+  if (labeled) {
+    const val = Number(labeled[1].replace(/,/g, ''));
+    if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: true };
+  }
+  // 2) Transaction verb right before currency amount (e.g. "轉賬 HKD60.00 至 LAM, C*** H**")
+  const verbAmt = t.match(/(?:已轉賬|轉賬|轉帳|已過數|過數|已付款|付款|支付|扣除|扣賬|簽帳|消費|存入|收到)\s*(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i)
+    || t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)\s*(?:至|予|給)/i);
+  if (verbAmt) {
+    const val = Number(verbAmt[1].replace(/,/g, ''));
+    if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: true };
+  }
+  // 3) First currency match on a non-promo line (skipping rewards/cashback/referral banners)
+  const promoLineRe = /優惠|推薦|回贈|禮券|賺取|現金券|最高|高達|可獲|送您|迎新|獎賞|promo|reward|cashback|rebate|referral|up\s*to/i;
+  const currencyRe = allowLooseDollar
+    ? /(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i
+    : /(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i;
+  const lines = t.split('\n');
+  for (const line of lines) {
+    if (!line.trim() || promoLineRe.test(line)) continue;
+    const m = line.match(currencyRe) || (!allowLooseDollar && line.match(/\$\s*([\d,]+\.\d{2})/));
+    if (m) {
+      const val = Number(m[1].replace(/,/g, ''));
+      if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: false };
+    }
+  }
+  // 4) Final fallback across entire text
+  const fallback = t.match(currencyRe) || (!allowLooseDollar && t.match(/\$\s*([\d,]+\.\d{2})/));
+  if (fallback) {
+    const val = Number(fallback[1].replace(/,/g, ''));
+    if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: false };
+  }
+  return null;
+}
+
 function parseHkPaymentText(rawText, explicitSource) {
-  const t = String(rawText || '').trim();
+  const t = normalizePaymentText(rawText);
   if (!t) return null;
   const srcHint = String(explicitSource || '').trim().slice(0, 40);
 
   if (/退款|退回|refund/i.test(t)) {
-    const m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
-    if (m) {
+    const amt = extractHkAmount(t, { allowLooseDollar: true });
+    if (amt) {
       return {
-        amount: Number(m[1].replace(/,/g, '')),
+        amount: amt.amount,
+        amountExplicit: amt.explicit,
         merchant: '退款（唔當開支）',
         source: srcHint || '退款通知',
         kind: 'refund',
@@ -337,8 +395,8 @@ function parseHkPaymentText(rawText, explicitSource) {
   const isIncoming = /你已收到|收到.*(?:款項|轉賬|轉帳|轉數快|過數)|已存入|已收款|已向你過數|向你過數|已過數給你|paid you|sent you|credited to your|incoming\s*fps|轉數快收款|出糧|薪金|月薪|salary|payroll/i.test(t)
     && !/你已付款|你已向.{1,40}過數|付款給|已支付|已轉賬|已轉帳|直接付款授權|you paid|you have paid|debited/i.test(t);
   if (isIncoming) {
-    const amtM = t.match(/(?:港幣|HKD|HK\$|\$)\s*([\d,]+\.?\d*)/i);
-    if (amtM) {
+    const amt = extractHkAmount(t, { allowLooseDollar: true });
+    if (amt) {
       const isSalary = /出糧|薪金|月薪|salary|payroll/i.test(t);
       const isPayMe = /PayMe|過數/i.test(t);
       const isFps = /轉數快|\bFPS\b|Faster Payment/i.test(t);
@@ -354,9 +412,10 @@ function parseHkPaymentText(rawText, explicitSource) {
             || [])[1] || '';
         sender = sender.replace(/^(?:PayMe\s*by\s*HSBC|交易|通知)\s*/i, '').trim();
       }
-      const label = sender || (isPayMe ? 'PayMe 收款' : isFps ? '轉數快收款' : '銀行入帳');
+      const label = cleanHkMerchant(sender, isPayMe ? 'PayMe 收款' : isFps ? '轉數快收款' : '銀行入帳');
       return {
-        amount: Number(amtM[1].replace(/,/g, '')),
+        amount: amt.amount,
+        amountExplicit: amt.explicit,
         merchant: isSalary ? label : `${label}${isPayMe && !/PayMe/i.test(label) ? '（PayMe 回水／收款）' : ''}`.slice(0, 60),
         source: srcHint || (isSalary ? '出糧入帳' : isPayMe ? 'PayMe 收款' : isFps ? '轉數快收款' : '銀行入帳'),
         kind: 'income',
@@ -368,14 +427,15 @@ function parseHkPaymentText(rawText, explicitSource) {
 
   // Octopus spending
   if (/八達通|Octopus/i.test(t)) {
-    const m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
-    if (m) {
+    const amt = extractHkAmount(t, { allowLooseDollar: true });
+    if (amt) {
       const merch =
         (t.match(/(?:於|在|商戶[：:\s]*|at\s+)([^\n,，。()]{2,40})/i) || [])[1] ||
         '八達通消費';
       return {
-        amount: Number(m[1].replace(/,/g, '')),
-        merchant: merch.trim().slice(0, 60),
+        amount: amt.amount,
+        amountExplicit: amt.explicit,
+        merchant: cleanHkMerchant(merch, '八達通消費'),
         source: srcHint || '八達通',
         kind: 'expense',
         raw: t.slice(0, 600),
@@ -385,8 +445,8 @@ function parseHkPaymentText(rawText, explicitSource) {
 
   // AlipayHK (SMS & Gmail, Chinese & English)
   if (/AlipayHK|支付寶香港/i.test(t)) {
-    const m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
-    if (m) {
+    const amt = extractHkAmount(t, { allowLooseDollar: true });
+    if (amt) {
       const merch =
         (t.match(/通過\s*([^\n,，。()]{2,40}?)\s*授權/)
           || t.match(/向\s*([^\n,，。()]{2,40}?)\s*(?:支付|付款)/)
@@ -395,8 +455,9 @@ function parseHkPaymentText(rawText, explicitSource) {
           || t.match(/(?:at|to)\s+([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,40})/i)
           || [])[1] || 'AlipayHK 消費';
       return {
-        amount: Number(m[1].replace(/,/g, '')),
-        merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
+        amount: amt.amount,
+        amountExplicit: amt.explicit,
+        merchant: cleanHkMerchant(merch, 'AlipayHK 消費'),
         source: srcHint || 'AlipayHK',
         kind: 'expense',
         raw: t.slice(0, 600),
@@ -406,8 +467,8 @@ function parseHkPaymentText(rawText, explicitSource) {
 
   // PayMe (SMS & Gmail, Merchant + P2P "你已向 XXX 過數", Chinese & English)
   if (/PayMe/i.test(t) || /你已付款給|你已向.{1,40}過數/.test(t)) {
-    const amtM = t.match(/(?:港幣|HKD|HK\$|\$)\s*([\d,]+\.?\d*)/i);
-    if (amtM) {
+    const amt = extractHkAmount(t, { allowLooseDollar: true });
+    if (amt) {
       const merch =
         (t.match(/你已向\s*([^\n。\-]{1,45}?)\s*過數/)
           || t.match(/你已(?:透過\s*PayMe\s*)?付款給\s*([^\n。\-]{1,50}?)(?:\s+via\s+PayMe|\s*[-。]|\n|$)/i)
@@ -417,8 +478,9 @@ function parseHkPaymentText(rawText, explicitSource) {
           || t.match(/(?:商戶|收款人)[：:\s]+([^\n,，。()]{1,40})/)
           || [])[1] || 'PayMe 消費';
       return {
-        amount: Number(amtM[1].replace(/,/g, '')),
-        merchant: merch.trim().replace(/\s*via\s*PayMe$/i, '').replace(/[。.,;\-]+$/, '').trim().slice(0, 60),
+        amount: amt.amount,
+        amountExplicit: amt.explicit,
+        merchant: cleanHkMerchant(String(merch).replace(/\s*via\s*PayMe$/i, ''), 'PayMe 消費'),
         source: srcHint || 'PayMe',
         kind: 'expense',
         raw: t.slice(0, 600),
@@ -428,16 +490,18 @@ function parseHkPaymentText(rawText, explicitSource) {
 
   // FPS / 轉數快 (SMS & Gmail, Chinese & English)
   if (/轉數快|\bFPS\b|Faster Payment/i.test(t)) {
-    const m = t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
-    if (m) {
+    const amt = extractHkAmount(t, { allowLooseDollar: true });
+    if (amt) {
       const merch =
         (t.match(/(?:受款人|收款人)[名稱戶口]*[：:\s]+([^\n。()]{1,45})/)
+          || t.match(/(?:HKD|HK\$|港幣|\$)\s*[\d,.]+\s*至\s*([^\n。()]{1,45})/i)
           || t.match(/(?:轉賬|轉帳|付款)(?:予|給|至)\s*([^\n,，。()]{1,40})/)
           || t.match(/(?:to|payee|beneficiary)[:\s]+([A-Za-z0-9\u4e00-\u9fff &.,'*\-/]{2,45})/i)
           || [])[1] || '轉數快付款';
       return {
-        amount: Number(m[1].replace(/,/g, '')),
-        merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
+        amount: amt.amount,
+        amountExplicit: amt.explicit,
+        merchant: cleanHkMerchant(merch, '轉數快付款'),
         source: srcHint || '轉數快 (FPS)',
         kind: 'expense',
         raw: t.slice(0, 600),
@@ -447,18 +511,21 @@ function parseHkPaymentText(rawText, explicitSource) {
 
   // HK Banks (HSBC / Hang Seng / BOC / SCB / Mox / ZA / Citi / DBS / BEA / AE)
   const bankMatch = t.match(/(HSBC|滙豐|恒生|Hang Seng|中銀|BOCHK|渣打|SCB|Standard Chartered|Mox|ZA Bank|Citibank|花旗|DBS|星展|東亞|BEA|AE|Amex)/i);
-  const m = t.match(/(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i) || t.match(/\$\s*([\d,]+\.\d{2})/);
-  if (m) {
+  const amt = extractHkAmount(t, { allowLooseDollar: false });
+  if (amt) {
     const isTransfer = /直接付款授權|轉賬|轉帳|transfer|direct debit/i.test(t);
     const merch =
       (t.match(/(?:受款人|收款人)[名稱戶口]*[：:\s]+([^\n。()]{1,45})/)
+        || t.match(/(?:HKD|HK\$|港幣|\$)\s*[\d,.]+\s*至\s*([^\n。()]{1,45})/i)
         || t.match(/(?:商戶[名稱]*|payee|merchant)[：:\s]+([^\n。()]{1,45})/i)
-        || t.match(/(?:at|於|在|to\s+)([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)
+        || t.match(/(?:at|to\s+)([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)
+        || t.match(/(?:於|在)\s*(?!\d{4}[-/年])([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)
         || [])[1] ||
       (bankMatch ? `${bankMatch[1]} ${isTransfer ? '轉賬' : '簽帳'}` : isTransfer ? '銀行轉賬' : '未識別商戶');
     return {
-      amount: Number(m[1].replace(/,/g, '')),
-      merchant: merch.trim().replace(/[。.,;]+$/, '').slice(0, 60),
+      amount: amt.amount,
+      amountExplicit: amt.explicit,
+      merchant: cleanHkMerchant(merch, bankMatch ? `${bankMatch[1]} ${isTransfer ? '轉賬' : '簽帳'}` : '銀行轉賬'),
       source: srcHint || (bankMatch ? `${bankMatch[1]} ${isTransfer ? '轉賬通知' : '通知'}` : '捷徑背景通知'),
       kind: 'expense',
       raw: t.slice(0, 600),
@@ -1121,21 +1188,43 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
     : 'image/jpeg';
 
   let parsed = null;
+  let textParsed = null;
+  if (text) {
+    textParsed = parseHkPaymentText(text, source);
+  }
+  const hasAmountRaw = Number.isFinite(amountRaw) && amountRaw > 0;
+  let overrideReason = '';
 
-  // Priority 1: Direct structured Apple Pay / Octopus Transaction fields from iOS Shortcuts!
-  if (Number.isFinite(amountRaw) && amountRaw > 0) {
-    parsed = {
-      amount: Math.round(amountRaw * 100) / 100,
-      merchant: merchantInput || 'Apple Pay / 八達通消費',
-      source: source || 'iOS 捷徑（Apple Pay／八達通）',
-      raw: text || `${merchantInput || '消費'} HK$${amountRaw}`,
-      refund: false,
-    };
+  // Priority 1: Direct structured Apple Pay / Octopus fields — unless text contains an explicit contradicting amount
+  if (hasAmountRaw) {
+    const roundedRaw = Math.round(amountRaw * 100) / 100;
+    if (textParsed && !textParsed.ignore && textParsed.amountExplicit && textParsed.amount > 0 && Math.abs(textParsed.amount - roundedRaw) >= 0.01) {
+      parsed = textParsed;
+      overrideReason = `text_explicit_overrode_amount(${roundedRaw}->${textParsed.amount})`;
+    } else {
+      parsed = {
+        amount: roundedRaw,
+        merchant: cleanHkMerchant(merchantInput, 'Apple Pay / 八達通消費'),
+        source: source || 'iOS 捷徑（Apple Pay／八達通）',
+        raw: text || `${merchantInput || '消費'} HK$${roundedRaw}`,
+        refund: false,
+      };
+    }
   }
 
   // Priority 2: Text parsing (Bank SMS / Apple Mail / Octopus / AlipayHK / PayMe)
-  if (!parsed && text) {
-    parsed = parseHkPaymentText(text, source);
+  if (!parsed && textParsed) {
+    parsed = textParsed;
+  }
+
+  if (parsed && !parsed.ignore) {
+    console.log('[shortcut/intake]', {
+      source: parsed.source,
+      amount: parsed.amount,
+      hasAmountRaw,
+      amountExplicit: Boolean(parsed.amountExplicit),
+      overrideReason: overrideReason || 'none',
+    });
   }
 
   // Priority 3: Optional receipt/notification screenshot OCR via Gemini

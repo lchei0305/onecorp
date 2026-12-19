@@ -109,10 +109,34 @@ function maybeQueueMonthlySalaryDraft(){
   store.set("drafts",drafts);
   return true;
 }
+function normalizePayText(raw){
+  return String(raw||"").replace(/\r\n?/g,"\n").replace(/[\u2028\u2029]/g,"\n").trim();
+}
+function cleanPayMerchant(raw,fallback){
+  const s=String(raw||"").replace(/\r\n?|\n|[\u2028\u2029]/g," ").replace(/\s*(?:詳情請登入|按此前往|請登入|如有任何查詢|如需查詢|For details|Please log ?in|Please visit).*$/i,"").replace(/\s*[—–]\s*$/,"").replace(/[。.,;:\s]+$/,"").replace(/\s+/g," ").trim();
+  return s?s.slice(0,60):(fallback||"日常開支");
+}
+function extractPayAmount(t,allowLoose){
+  const labeled=t.match(/(?:轉賬金額|轉帳金額|交易金額|付款金額|扣款金額|扣賬金額|入帳金額|收款金額|消費金額|實付金額|總金額|金額|Amount|Total\s*Amount|Total|Transferred|Debited|Paid(?:\s+amount)?)(?:[：:\s]|為){0,6}(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+  if(labeled){const v=+labeled[1].replace(/,/g,"");if(v>0)return v;}
+  const verb=t.match(/(?:已轉賬|轉賬|轉帳|已過數|過數|已付款|付款|支付|扣除|扣賬|簽帳|消費|存入|收到)\s*(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i)
+    ||t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)\s*(?:至|予|給)/i);
+  if(verb){const v=+verb[1].replace(/,/g,"");if(v>0)return v;}
+  const promoRe=/優惠|推薦|回贈|禮券|賺取|現金券|最高|高達|可獲|送您|迎新|獎賞|promo|reward|cashback|rebate|referral|up\s*to/i;
+  const curRe=allowLoose?(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i):(/(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i);
+  for(const line of t.split("\n")){
+    if(!line.trim()||promoRe.test(line))continue;
+    const m=line.match(curRe)||(!allowLoose&&line.match(/\$\s*([\d,]+\.\d{2})/))||(allowLoose&&line.match(/([\d,]+\.?\d*)\s*(?:蚊|元|蚊雞|港幣|HKD)/i));
+    if(m){const v=+m[1].replace(/,/g,"");if(v>0)return v;}
+  }
+  const fb=t.match(curRe)||t.match(/\$\s*([\d,]+\.?\d*)/)||t.match(/([\d,]+\.?\d*)\s*(?:蚊|元|蚊雞)/);
+  if(fb){const v=+fb[1].replace(/,/g,"");if(v>0)return v;}
+  return null;
+}
 function parsePayment(text){
-  const t=String(text||"").trim();if(!t)return null;
-  if(/退款|退回|refund/i.test(t)){const m=t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
-    if(m)return{amount:+m[1].replace(/,/g,""),merchant:"退款（唔當開支）",source:"退款通知",kind:"refund",raw:t,refund:true}}
+  const t=normalizePayText(text);if(!t)return null;
+  if(/退款|退回|refund/i.test(t)){const v=extractPayAmount(t,true);
+    if(v)return{amount:v,merchant:"退款（唔當開支）",source:"退款通知",kind:"refund",raw:t,refund:true}}
   if(/八達通|Octopus/i.test(t)&&/沒有收費|no\s*charge/i.test(t))return{amount:0,merchant:"八達通（沒有收費）",source:"八達通",raw:t,ignore:true,ignoreReason:"呢筆沒有收費，唔使記帳。"};
   if(/PayMe/i.test(t)&&/增值|top[\s-]*up|已從.*戶口轉入|從.*銀行轉入|自動增值/i.test(t))return{amount:0,merchant:"PayMe 增值",source:"PayMe",raw:t,ignore:true,ignoreReason:"PayMe 增值屬內部轉帳（左手交右手），唔計重複開支。"};
   if(/AlipayHK|支付寶香港/i.test(t)&&/增值|top[\s-]*up|充值/i.test(t))return{amount:0,merchant:"AlipayHK 增值",source:"AlipayHK",raw:t,ignore:true,ignoreReason:"AlipayHK 增值屬內部轉帳，唔計重複開支。"};
@@ -120,38 +144,38 @@ function parsePayment(text){
   const isIncoming=/你已收到|收到.*(?:款項|轉賬|轉帳|轉數快|過數|錢|回水|薪金|人工)|收咗|回水|已存入|已收款|已向你過數|向你過數|已過數給你|paid you|sent you|credited to your|incoming\s*fps|轉數快收款|出糧|薪金|月薪|salary|payroll/i.test(t)
     &&!/你已付款|你已向.{1,40}過數|過數[畀比給]|轉帳[畀比給]|轉賬[畀比給]|付款給|已支付|已轉賬|已轉帳|直接付款授權|you paid|you have paid|debited/i.test(t);
   if(isIncoming){
-    const amtM=t.match(/(?:港幣|HKD|HK\$|\$)\s*([\d,]+\.?\d*)/i)||t.match(/([\d,]+\.?\d*)\s*(?:蚊|元|蚊雞|港幣|HKD)/i);
-    if(amtM){
+    const v=extractPayAmount(t,true);
+    if(v){
       const isSalary=/出糧|薪金|月薪|人工|salary|payroll/i.test(t);
       const isPayMe=/PayMe|過數/i.test(t);
       const isFps=/轉數快|\bFPS\b|Faster Payment/i.test(t);
       let sender=isSalary?"出糧／薪金":((t.match(/(?:^|\n|交易\s+)([^\n。\-:：]{1,40}?)\s*(?:已向你過數|向你過數|已過數給你)/)||t.match(/收到\s*([^\n,，。()]{1,30}?)\s*(?:過數|轉賬|轉帳|轉數快|回水|付款)/)||t.match(/([A-Za-z0-9\u4e00-\u9fff &.'\-]{2,40}?)\s+(?:paid|sent)\s+you/i)||[])[1]||"").replace(/^(?:PayMe\s*by\s*HSBC|交易|通知|啱啱|剛剛|頭先)\s*/i,"").trim();
-      const label=sender||(isPayMe?"朋友過數":isFps?"轉數快收款":"收入／回水");
-      return{amount:+amtM[1].replace(/,/g,""),merchant:label,source:isSalary?"出糧入帳":isPayMe?"收款／回水":isFps?"轉數快收款":"收入入帳",kind:"income",raw:t};
+      const label=cleanPayMerchant(sender,isPayMe?"朋友過數":isFps?"轉數快收款":"收入／回水");
+      return{amount:v,merchant:label,source:isSalary?"出糧入帳":isPayMe?"收款／回水":isFps?"轉數快收款":"收入入帳",kind:"income",raw:t};
     }
   }
   if(/AlipayHK|支付寶香港/i.test(t)){
-    const m=t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i)||t.match(/([\d,]+\.?\d*)\s*(?:蚊|元)/);
-    if(m)return{amount:+m[1].replace(/,/g,""),merchant:((t.match(/通過\s*([^\n,，。()]{2,40}?)\s*授權/)||t.match(/向\s*([^\n,，。()]{2,40}?)\s*(?:支付|付款)/)||t.match(/商戶[名稱]*[：:\s]+([^\n,，。()]{2,40})/)||[])[1]||"AlipayHK 消費").trim(),source:"AlipayHK",kind:"expense",raw:t};
+    const v=extractPayAmount(t,true);
+    if(v)return{amount:v,merchant:cleanPayMerchant((t.match(/通過\s*([^\n,，。()]{2,40}?)\s*授權/)||t.match(/向\s*([^\n,，。()]{2,40}?)\s*(?:支付|付款)/)||t.match(/商戶[名稱]*[：:\s]+([^\n,，。()]{2,40})/)||[])[1],"AlipayHK 消費"),source:"AlipayHK",kind:"expense",raw:t};
   }
   if(/PayMe/i.test(t)||/你已付款給|你已向.{1,40}過數/.test(t)){
-    const amtM=t.match(/(?:港幣|HKD|HK\$|\$)\s*([\d,]+\.?\d*)/i)||t.match(/([\d,]+\.?\d*)\s*(?:蚊|元)/);
-    if(amtM){
+    const v=extractPayAmount(t,true);
+    if(v){
       const merch=((t.match(/你已向\s*([^\n。\-]{1,45}?)\s*過數/)||t.match(/你已(?:透過\s*PayMe\s*)?付款給\s*([^\n。\-]{1,50}?)(?:\s+via\s+PayMe|\s*[-。]|\n|$)/i)||[])[1]||"PayMe 消費").trim().replace(/\s*via\s*PayMe$/i,"");
-      return{amount:+amtM[1].replace(/,/g,""),merchant:merch,source:"PayMe",kind:"expense",raw:t};
+      return{amount:v,merchant:cleanPayMerchant(merch,"PayMe 消費"),source:"PayMe",kind:"expense",raw:t};
     }
   }
   if(/八達通|Octopus/i.test(t)){
-    const m=t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i)||t.match(/([\d,]+\.?\d*)\s*(?:蚊|元)/);
-    if(m)return{amount:+m[1].replace(/,/g,""),merchant:((t.match(/(?:於|在|商戶[：:\s]*|at\s+)([^\n,，。()]{2,40})/i)||[])[1]||"八達通消費").trim(),source:"八達通",kind:"expense",raw:t};
+    const v=extractPayAmount(t,true);
+    if(v)return{amount:v,merchant:cleanPayMerchant((t.match(/(?:於|在|商戶[：:\s]*|at\s+)([^\n,，。()]{2,40})/i)||[])[1],"八達通消費"),source:"八達通",kind:"expense",raw:t};
   }
   const bank=t.match(/(HSBC|滙豐|恒生|Hang Seng|中銀|BOCHK|渣打|SCB|Standard Chartered|Mox|ZA Bank|Citibank|花旗|DBS|星展|東亞|BEA|AE|Amex|FPS|轉數快)/i);
-  const m=t.match(/(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i)||t.match(/\$\s*([\d,]+\.?\d*)/)||t.match(/([\d,]+\.?\d*)\s*(?:蚊|元|蚊雞)/);
-  if(m){
+  const v=extractPayAmount(t,true);
+  if(v){
     const isTransfer=/直接付款授權|轉賬|轉帳|過數|transfer|direct debit/i.test(t);
     const cleanedDesc=t.replace(/(?:啱啱|剛剛|頭先|今日|尋日|幫我|記低|記帳|入帳|洗咗|使咗|用咗|畀咗|比咗|買咗|食咗|飲咗|過數[畀比給]?|HKD|HK\$|港幣|\$|\d+(?:,\d+)*(?:\.\d+)?\s*(?:蚊|元|蚊雞)?)/gi," ").replace(/\s+/g," ").trim().slice(0,30);
-    const merch=((t.match(/(?:受款人|收款人)[名稱戶口]*[：:\s]+([^\n。()]{1,45})/)||t.match(/(?:at|於|在|商戶[：:\s]*|to\s+)([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)||[])[1]||cleanedDesc||(bank?bank[1]+(isTransfer?" 轉賬":" 簽帳"):isTransfer?"過數／轉賬":"日常開支")).trim().replace(/[。.,;]+$/,"");
-    return{amount:+m[1].replace(/,/g,""),merchant:merch,source:bank?bank[1]+(isTransfer?" 轉賬通知":" 通知"):"口語記帳",kind:"expense",raw:t};
+    const merch=(t.match(/(?:受款人|收款人)[名稱戶口]*[：:\s]+([^\n。()]{1,45})/)||t.match(/(?:HKD|HK\$|港幣|\$)\s*[\d,.]+\s*至\s*([^\n。()]{1,45})/i)||t.match(/(?:商戶[名稱]*|payee|merchant)[：:\s]+([^\n。()]{1,45})/i)||t.match(/(?:at|to\s+)([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)||t.match(/(?:於|在)\s*(?!\d{4}[-/年])([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)||[])[1]||cleanedDesc||(bank?bank[1]+(isTransfer?" 轉賬":" 簽帳"):isTransfer?"過數／轉賬":"日常開支");
+    return{amount:v,merchant:cleanPayMerchant(merch,"日常開支"),source:bank?bank[1]+(isTransfer?" 轉賬通知":" 通知"):"口語記帳",kind:"expense",raw:t};
   }
   return null}
 function addDraft(text,silent){
@@ -218,21 +242,72 @@ function buildAgentContext(){
   return parts.join("\n").slice(0,1500);
 }
 
+/* ---- 後端喚醒（減低 Render 休眠導致 iOS Safari Load failed）---- */
+let _lastWarmAt=0;
+function warmBackend(force){
+  const now=Date.now();
+  if(!force&&now-_lastWarmAt<60000)return Promise.resolve();
+  _lastWarmAt=now;
+  return fetch("/healthz",{cache:"no-store"}).catch(()=>{});
+}
+warmBackend(true);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)warmBackend(false)});
+
 /* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
 async function askGemini(colleague,prompt,viaSophie){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
-  const headers={"Content-Type":"application/json"};
-  if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken();if(tok)headers.Authorization="Bearer "+tok}
-  const r=await fetch(ep,{method:"POST",headers,body:JSON.stringify({colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext()})});
-  const data=await r.json().catch(()=>({}));
-  if(!r.ok){const err=new Error(data.error||("Gemini endpoint "+r.status));err.status=r.status;throw err}
-  return {
-    text:data.text||"",
-    learnedMemories:Array.isArray(data.learnedMemories)?data.learnedMemories:[],
-    routedColleague:data.routedColleague||null,
-    needsApproval:typeof data.needsApproval==="boolean"?data.needsApproval:null,
-    actions:Array.isArray(data.actions)?data.actions:[],
-  }}
+  const payload=JSON.stringify({colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext()});
+  let lastErr=null;
+  for(let attempt=0;attempt<2;attempt++){
+    const headers={"Content-Type":"application/json"};
+    if(window.__onecorpIdToken){
+      try{
+        const tok=await window.__onecorpIdToken(attempt>0);
+        if(tok)headers.Authorization="Bearer "+tok;
+      }catch{}
+    }
+    const ctrl=typeof AbortController==="function"?new AbortController():null;
+    const timer=ctrl?setTimeout(()=>ctrl.abort(),35000):null;
+    try{
+      const r=await fetch(ep,{method:"POST",headers,body:payload,signal:ctrl?ctrl.signal:undefined});
+      if(timer)clearTimeout(timer);
+      const data=await r.json().catch(()=>({}));
+      if(!r.ok){
+        if((r.status===502||r.status===503||r.status===504||r.status===401)&&attempt===0){
+          lastErr=new Error(data.error||("HTTP "+r.status));
+          await warmBackend(true);
+          await new Promise(res=>setTimeout(res,1200));
+          continue;
+        }
+        const err=new Error(data.error||("Gemini endpoint "+r.status));err.status=r.status;throw err;
+      }
+      return {
+        text:data.text||"",
+        learnedMemories:Array.isArray(data.learnedMemories)?data.learnedMemories:[],
+        routedColleague:data.routedColleague||null,
+        needsApproval:typeof data.needsApproval==="boolean"?data.needsApproval:null,
+        actions:Array.isArray(data.actions)?data.actions:[],
+      };
+    }catch(e){
+      if(timer)clearTimeout(timer);
+      const msg=String(e?.message||"");
+      const isNetFail=e?.name==="AbortError"||/load failed|failed to fetch|networkerror|network request failed/i.test(msg);
+      if(isNetFail&&attempt===0){
+        lastErr=e;
+        await warmBackend(true);
+        await new Promise(res=>setTimeout(res,1500));
+        continue;
+      }
+      if(isNetFail){
+        const friendly=new Error("連線逾時或後端剛喚醒中，請確認 4G／Wi-Fi 後等幾秒再試。");
+        friendly.cause=e;
+        throw friendly;
+      }
+      throw e;
+    }
+  }
+  throw lastErr||new Error("連線失敗，請稍後再試。");
+}
 function assign(text){
   const low=String(text||"").toLowerCase();
   if(/(\d+(?:\.\d+)?\s*(?:蚊|元|港幣|hkd)|\$\s*\d)/i.test(low)&&/收|過數|回水|洗咗|使咗|買咗|食咗|飲咗|畀咗|比咗|付|出糧|記帳|入帳|開支|收入|夾錢|payme|alipay|八達通|轉帳|轉賬|fps/i.test(low))return byId("marcus");
