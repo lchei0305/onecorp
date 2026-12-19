@@ -503,61 +503,73 @@ function deskUnit(c){
  g.traverse(o=>o.userData.colleagueId=c.id);
  return g}
 function eveningLights(scene,present){
- scene.add(new THREE.AmbientLight(0xffe2bc,present?.42:.29));
- const key=new THREE.DirectionalLight(0xffe4ba,present?.5:.39);
- key.position.set(4,8,7);key.castShadow=true;
+ scene.add(new THREE.AmbientLight(0xffe2bc,present?.42:.36));
+ const key=new THREE.DirectionalLight(0xffe4ba,present?.5:.46);
+ key.position.set(4,9,7);key.castShadow=true;
  key.shadow.mapSize.set(1024,1024);scene.add(key);
- const warm=new THREE.PointLight(0xffc98a,present?.4:.31,22);
- warm.position.set(0,3.8,1.5);scene.add(warm);
- const teal=new THREE.PointLight(0x7fd8c8,present?.14:.09,16);
- teal.position.set(0,3.2,-3);scene.add(teal);
+ const warm=new THREE.PointLight(0xffc98a,present?.4:.36,24);
+ warm.position.set(0,4.2,1.5);scene.add(warm);
+ const teal=new THREE.PointLight(0x52f0da,present?.14:.34,20);
+ teal.position.set(-7.6,2.8,2.2);scene.add(teal);
  if(present){const face=new THREE.PointLight(0xffe8cc,.3,9);
   face.position.set(0,2.1,2.6);scene.add(face)}}
 function room(scene){
  const fc=document.createElement("canvas");fc.width=512;fc.height=512;const fg=fc.getContext("2d");
- fg.fillStyle="#9c6c36";fg.fillRect(0,0,512,512);
- for(let j=0;j<8;j++){fg.fillStyle=j%2?"#a5733d":"#8f6130";fg.fillRect(0,j*64,512,64);
-   fg.fillStyle="rgba(90,55,22,.28)";fg.fillRect(0,j*64,512,2);
+ fg.fillStyle="#a87439";fg.fillRect(0,0,512,512);
+ for(let j=0;j<8;j++){fg.fillStyle=j%2?"#b47e42":"#9b6932";fg.fillRect(0,j*64,512,64);
+   fg.fillStyle="rgba(76,46,18,.30)";fg.fillRect(0,j*64,512,2);
    fg.fillRect((j*173)%512,j*64,2,64);
-   for(let k=0;k<26;k++){fg.fillStyle=`rgba(150,102,52,${.08+Math.random()*.12})`;
-     fg.fillRect(Math.random()*512,j*64+6+Math.random()*52,30+Math.random()*90,1.4)}}
+   for(let k=0;k<28;k++){fg.fillStyle=`rgba(165,112,56,${.09+Math.random()*.12})`;
+     fg.fillRect(Math.random()*512,j*64+6+Math.random()*52,32+Math.random()*90,1.4)}}
  const ftex=new THREE.CanvasTexture(fc);ftex.colorSpace=THREE.SRGBColorSpace;
  ftex.wrapS=ftex.wrapT=THREE.RepeatWrapping;ftex.repeat.set(2.4,1.9);
  const floor=new THREE.Mesh(new THREE.PlaneGeometry(13.8,17.6),
-   new THREE.MeshStandardMaterial({map:ftex,roughness:.78}));
+   new THREE.MeshStandardMaterial({map:ftex,roughness:.76}));
  floor.rotation.x=-Math.PI/2;floor.position.set(0,0,1.0);floor.receiveShadow=true;scene.add(floor);
- /* subtle dark-walnut cutaway slab + glowing mint-teal holographic projection rim under the floating floor */
- scene.add(box(14.08,.34,17.88,0x1d1209,0,-.19,1.0,.82));
- const holoRim=new THREE.MeshBasicMaterial({color:0x34e0c8,transparent:true,opacity:.48});
- const rimF=new THREE.Mesh(new THREE.BoxGeometry(14.12,.045,.045),holoRim);rimF.position.set(0,-.02,9.94);scene.add(rimF);
- const rimL=new THREE.Mesh(new THREE.BoxGeometry(.045,.045,17.9),holoRim);rimL.position.set(-7.04,-.02,1.0);scene.add(rimL);
- const rimR=new THREE.Mesh(new THREE.BoxGeometry(.045,.045,17.9),holoRim);rimR.position.set(7.04,-.02,1.0);scene.add(rimR);
- for(let i=0;i<3;i++){scene.add(box(1.55,.035,3.35,0x5c2019,0,.02,-2.35+i*3.45,.95));
-   scene.add(box(1.69,.02,3.49,0x8f6f38,0,.005,-2.35+i*3.45,.8))}
- scene.add(box(13.8,5.2,.25,0x45301e,0,2.6,-6.85));
- scene.add(box(.25,5.2,17.6,0x3c2a1a,-6.9,2.6,1.0));
- scene.add(box(.25,5.2,17.6,0x3c2a1a,6.9,2.6,1.0));
- /* crisp top edge trim along cutaway walls */
- scene.add(box(14.05,.09,.32,0x2a1c11,0,5.22,-6.85,.72));
- scene.add(box(.32,.09,17.85,0x2a1c11,-6.9,5.22,1.0,.72));
- scene.add(box(.32,.09,17.85,0x2a1c11,6.9,5.22,1.0,.72));
- for(let i=0;i<4;i++){const x=-4.05+i*2.7;
-   const win=new THREE.Mesh(new THREE.PlaneGeometry(2.5,1.95),
-     new THREE.MeshBasicMaterial({color:0x0a1626}));
-   win.position.set(x,2.22,-6.7);scene.add(win);
-   scene.add(box(2.65,.07,.06,0x241809,x,3.63,-6.68));
-   scene.add(box(2.65,.07,.06,0x241809,x,1.62,-6.68));
-   for(let k=0;k<130;k++){const dot=new THREE.Mesh(new THREE.PlaneGeometry(.035,.05),
-     new THREE.MeshBasicMaterial({color:k%4?0xe8c47c:0x9fd8e8}));
-     dot.position.set(x-1.18+Math.random()*2.36,1.72+Math.random()*1.8,-6.68);scene.add(dot)}}
- const sign=new THREE.Mesh(new THREE.PlaneGeometry(3.3,.62),
-   new THREE.MeshBasicMaterial({map:signTexture(),transparent:true}));
- sign.position.set(-.3,2.72,-6.66);scene.add(sign);
- [-5.55,5.55].forEach(x=>{scene.add(cyl(.2,.26,.42,0x6e3c22,x,.21,-5.8));
-   scene.add(sph(.42,0x1e9a6a,x,1.0,-5.8));scene.add(sph(.3,0x17b978,x+.28,.78,-5.65))});
- [-5.35,5.35].forEach(x=>{scene.add(box(.75,1.15,1.9,0x5a5f65,x,.6,.7,.7));
-   for(let i=0;i<3;i++)scene.add(box(.06,.05,.55,0x33373d,x-Math.sign(x)*.4,.36+i*.36,.2))});
- /* front rest area, kept simple: small sofa on the left, coffee machine on the right, nothing else */
+ /* Thick dark navy-slate floating architectural platform slab matching nocturnal hologram look */
+ scene.add(box(13.86,.40,17.66,0x6e4a24,0,-.20,1.0,.82));
+ scene.add(box(13.86,1.08,17.66,0x0f1a28,0,-.94,1.0,.88));
+ /* Continuous soft mint-teal holographic sheen kissing the beam-facing left edge */
+ const edgeGlowTex=canvasTex(256,64,g=>{
+   const gr=g.createLinearGradient(0,0,0,64);
+   gr.addColorStop(0,"rgba(78,245,222,.56)");
+   gr.addColorStop(0.32,"rgba(45,212,191,.18)");
+   gr.addColorStop(1,"rgba(45,212,191,0)");
+   g.fillStyle=gr;g.fillRect(0,0,256,64);
+ });
+ const edgeStripL=new THREE.Mesh(new THREE.PlaneGeometry(17.6,2.2),
+   new THREE.MeshBasicMaterial({map:edgeGlowTex,transparent:true,depthWrite:false}));
+ edgeStripL.rotation.x=-Math.PI/2;edgeStripL.rotation.z=-Math.PI/2;
+ edgeStripL.position.set(-5.82,.022,1.0);scene.add(edgeStripL);
+ /* Complete continuous glowing holographic rim wrapping ALL 4 edges (no abrupt half-line cutoff!) */
+ const holoRimL=new THREE.MeshBasicMaterial({color:0x58f5df,transparent:true,opacity:.72});
+ const holoRimAll=new THREE.MeshBasicMaterial({color:0x34e0c8,transparent:true,opacity:.32});
+ const rimL=new THREE.Mesh(new THREE.BoxGeometry(.07,.06,17.74),holoRimL);rimL.position.set(-6.93,-.015,1.0);scene.add(rimL);
+ const rimR=new THREE.Mesh(new THREE.BoxGeometry(.055,.045,17.74),holoRimAll);rimR.position.set(6.93,-.015,1.0);scene.add(rimR);
+ const rimF=new THREE.Mesh(new THREE.BoxGeometry(13.92,.05,0.06),holoRimAll);rimF.position.set(0,-.015,9.84);scene.add(rimF);
+ const rimB=new THREE.Mesh(new THREE.BoxGeometry(13.92,.045,0.055),holoRimAll);rimB.position.set(0,-.015,-7.84);scene.add(rimB);
+ /* Lower floating base halo so the office hovers seamlessly in projected light instead of looking pasted on */
+ const underGlowTex=canvasTex(256,256,g=>{
+   const rg=g.createRadialGradient(128,128,18,128,128,124);
+   rg.addColorStop(0,"rgba(52,224,200,.24)");
+   rg.addColorStop(0.55,"rgba(28,184,166,.08)");
+   rg.addColorStop(1,"rgba(0,0,0,0)");
+   g.fillStyle=rg;g.fillRect(0,0,256,256);
+ });
+ const underGlow=new THREE.Mesh(new THREE.PlaneGeometry(17.8,21.6),
+   new THREE.MeshBasicMaterial({map:underGlowTex,transparent:true,depthWrite:false,side:THREE.DoubleSide}));
+ underGlow.rotation.x=-Math.PI/2;
+ underGlow.position.set(0,-1.55,1.0);scene.add(underGlow);
+ const baseRimF=new THREE.Mesh(new THREE.BoxGeometry(13.90,.035,0.04),
+   new THREE.MeshBasicMaterial({color:0x34e0c8,transparent:true,opacity:.26}));
+ baseRimF.position.set(0,-1.47,9.83);scene.add(baseRimF);
+ /* Classic gold-trimmed red aisle carpets down the center */
+ for(let i=0;i<3;i++){scene.add(box(1.55,.035,3.35,0x6e1e18,0,.02,-2.35+i*3.45,.95));
+   scene.add(box(1.69,.02,3.49,0xa37f40,0,.005,-2.35+i*3.45,.8))}
+ /* Open-air floating diorama (no tall enclosing walls blocking the beam/starry sky) — keep side cabinets */
+ [-5.35,5.35].forEach(x=>{scene.add(box(.75,1.15,2.1,x<0?0x66747e:0x4f555d,x,.58,.2,.7));
+   for(let i=0;i<3;i++)scene.add(box(.06,.05,.55,0x2c323a,x-Math.sign(x)*.4,.36+i*.36,-.2))});
+ /* front rest area: olive sofa on left, coffee machine on right */
  const sofa=new THREE.Group();sofa.position.set(-2.15,0,8.15);sofa.rotation.y=Math.PI;scene.add(sofa);
  sofa.add(box(2.05,.36,.82,0x3d4c30,0,.28,0,.9));
  sofa.add(box(2.05,.62,.22,0x35452a,0,.72,.32,.9));
@@ -625,7 +637,8 @@ function makeRenderer(el,transparent){
  if(transparent)renderer.setClearColor(0x000000,0);
  el.appendChild(renderer.domElement);return renderer}
 
-/* Dynamic Starry Night Sky + Dense Twinkling Miniature Houses + Holographic Beam Particles */
+/* Single Stationary Full-Viewport Canvas:
+   Starry Sky + Low-Poly Clouds + OneCorp Tower Seated Inside Dense Miniature City + Feathered Teal Beam */
 let hqSkyStarted=false;
 function initHqSkyline(cv){
  if(!cv||hqSkyStarted)return;
@@ -633,145 +646,657 @@ function initHqSkyline(cv){
  hqSkyStarted=true;
  const reduceMotion=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;
  let W=1,H=1,dpr=1;
- const stars=[],motes=[],layers=[],meteors=[];
+ const stars=[],motes=[],cityRows=[],clouds=[],lowClouds=[],meteors=[];
  let nextMeteor=performance.now()+2800;
+ const winColors=["#ffd782","#f6b856","#ffe9b8","#e69847","#7ff0de","#9ed8ff","#fff0cc"];
+
+ function makeLowPolyCloud(x,y,scale,tone){
+   const shade=tone==="light"?["#546275","#404c5d","#6a788b"]:["#1f2937","#171f2b","#2b3647"];
+   return {x,y,scale,speed:(Math.random()>.5?1:-1)*(3.5+Math.random()*5.0),alpha:tone==="light"?.52:.62,shade};
+ }
+
+ function drawLowPolyCloud(targetCtx,cl,sec){
+   const w=cl.scale;
+   const span=W+w*2.6;
+   const cx=((cl.x+sec*cl.speed)%span+span)%span-w*1.3;
+   const cy=cl.y+Math.sin(sec*.38+cl.x*.05)*2.0;
+   targetCtx.save();
+   targetCtx.translate(cx,cy);
+   targetCtx.globalAlpha=cl.alpha;
+   const tris=[
+     [[-.85,.28],[-.48,-.12],[-.12,.30],cl.shade[1]],
+     [[-.48,-.12],[0,-.46],[.26,.04],cl.shade[2]],
+     [[-.48,-.12],[-.12,.30],[.26,.04],cl.shade[0]],
+     [[0,-.46],[.46,-.16],[.26,.04],cl.shade[0]],
+     [[.46,-.16],[.88,.24],[.26,.04],cl.shade[1]],
+     [[-.12,.30],[.26,.04],[.56,.30],cl.shade[1]],
+     [[.26,.04],[.88,.24],[.56,.30],cl.shade[0]]
+   ];
+   for(let i=0;i<tris.length;i++){
+     const [p1,p2,p3,col]=tris[i];
+     targetCtx.fillStyle=col;
+     targetCtx.beginPath();
+     targetCtx.moveTo(p1[0]*w,p1[1]*w*.58);
+     targetCtx.lineTo(p2[0]*w,p2[1]*w*.58);
+     targetCtx.lineTo(p3[0]*w,p3[1]*w*.58);
+     targetCtx.closePath();targetCtx.fill();
+   }
+   targetCtx.restore();
+ }
+
+ function makeCityLayer(width,yBase,sp,towerZone){
+   const items=[];
+   let x=-14;
+   /* Always generate well past right edge so zero black strip can ever appear */
+   const fillRight=Math.max(width,window.innerWidth||width)+48;
+   while(x<fillRight){
+     const isHigh=Math.random()<sp.towerProb;
+     const bw=isHigh?(sp.minW*1.32+Math.random()*(sp.maxW*1.32-sp.minW)):(sp.minW+Math.random()*(sp.maxW-sp.minW));
+     let bh=isHigh?(sp.minH*1.42+Math.random()*(sp.maxH*1.38-sp.minH)):(sp.minH+Math.random()*(sp.maxH-sp.minH));
+     /* Keep buildings strictly in front of the ONECORP lettering low enough that ALL letters stay 100% visible */
+     if(towerZone&&x+bw>towerZone.x0&&x<towerZone.x1){
+       const maxAllowedH=yBase-towerZone.clearY;
+       if(maxAllowedH<12){x+=bw-(sp.overlap+Math.random()*sp.overlap*.8);continue}
+       if(bh>maxAllowedH)bh=Math.max(12,maxAllowedH-Math.random()*4);
+     }
+     const sideW=Math.max(4,bw*.42);
+     const pitch=!isHigh&&Math.random()>.32?(3.5+Math.random()*5.5):0;
+     if(towerZone&&x+bw>towerZone.x0&&x<towerZone.x1&&yBase-bh-pitch<towerZone.clearY){
+       bh=Math.max(10,bh-(pitch+2));
+     }
+     const hasTree=!isHigh&&Math.random()<.22;
+     const wins=[];
+     const cols=Math.max(1,Math.floor((bw-3)/4.2));
+     const rows=Math.max(1,Math.floor((bh-5)/5.2));
+     for(let r=0;r<rows;r++){
+       for(let c=0;c<cols;c++){
+         if(Math.random()>sp.litChance)continue;
+         wins.push({
+           ox:2+c*4.1,oy:4+r*5.1,w:2.2,h:2.7,
+           color:winColors[Math.floor(Math.random()*winColors.length)],
+           phase:Math.random()*Math.PI*2,
+           speed:.32+Math.random()*1.3,
+           steady:Math.random()>.22
+         });
+       }
+     }
+     const sWins=[];
+     const sCols=Math.max(1,Math.floor((sideW-2)/4.0));
+     for(let r=0;r<rows;r++){
+       for(let c=0;c<sCols;c++){
+         if(Math.random()>sp.litChance*.8)continue;
+         sWins.push({
+           ox:1.4+c*3.8,oy:4+r*5.1,w:1.8,h:2.6,
+           color:winColors[Math.floor(Math.random()*winColors.length)],
+           phase:Math.random()*Math.PI*2,
+           speed:.32+Math.random()*1.3,
+           steady:Math.random()>.22
+         });
+       }
+     }
+     items.push({x,yBase,bw,bh,sideW,pitch,hasTree,wins,sWins,sp});
+     x+=bw-(sp.overlap+Math.random()*sp.overlap*.8);
+   }
+   return items;
+ }
+
+ function drawCityBlock(targetCtx,b,sec){
+   const {sp}=b;
+   const topY=b.yBase-b.bh;
+   targetCtx.fillStyle=sp.front;
+   targetCtx.fillRect(b.x,topY,b.bw,b.bh+44);
+   targetCtx.fillStyle=sp.side;
+   targetCtx.fillRect(b.x+b.bw-1,topY+2,b.sideW,b.bh+42);
+   if(b.pitch>0){
+     targetCtx.fillStyle=sp.roof;
+     targetCtx.beginPath();
+     targetCtx.moveTo(b.x-1,topY+.5);
+     targetCtx.lineTo(b.x+b.bw*.5,topY-b.pitch);
+     targetCtx.lineTo(b.x+b.bw+1,topY+.5);
+     targetCtx.closePath();targetCtx.fill();
+   }else{
+     targetCtx.fillStyle=sp.roof;
+     targetCtx.beginPath();
+     targetCtx.moveTo(b.x,topY);
+     targetCtx.lineTo(b.x+b.sideW*.65,topY-3.2);
+     targetCtx.lineTo(b.x+b.bw+b.sideW,topY-1.2);
+     targetCtx.lineTo(b.x+b.bw+b.sideW-1,topY+2.4);
+     targetCtx.lineTo(b.x+b.bw,topY+.5);
+     targetCtx.closePath();targetCtx.fill();
+   }
+   for(let i=0;i<b.wins.length;i++){
+     const w=b.wins[i];
+     const f=w.steady?(.74+.26*Math.sin(sec*w.speed+w.phase)):(Math.sin(sec*w.speed+w.phase)>-.25?.9:.12);
+     targetCtx.globalAlpha=sp.winAlpha*f;
+     targetCtx.fillStyle=w.color;
+     targetCtx.fillRect(b.x+w.ox,topY+w.oy,w.w,w.h);
+   }
+   for(let i=0;i<b.sWins.length;i++){
+     const w=b.sWins[i];
+     const f=w.steady?(.70+.30*Math.sin(sec*w.speed+w.phase)):(Math.sin(sec*w.speed+w.phase)>-.2?.82:.1);
+     targetCtx.globalAlpha=sp.winAlpha*.78*f;
+     targetCtx.fillStyle=w.color;
+     targetCtx.fillRect(b.x+b.bw+w.ox,topY+w.oy+1.5,w.w,w.h);
+   }
+   targetCtx.globalAlpha=1;
+   if(b.hasTree){
+     const tx=b.x+b.bw+2,ty=topY+b.bh-2;
+     targetCtx.fillStyle="#182e24";
+     targetCtx.beginPath();targetCtx.moveTo(tx-4,ty);targetCtx.lineTo(tx,ty-11);targetCtx.lineTo(tx+4,ty);targetCtx.closePath();targetCtx.fill();
+     targetCtx.fillStyle="#224032";
+     targetCtx.beginPath();targetCtx.moveTo(tx-3,ty-4);targetCtx.lineTo(tx,ty-13);targetCtx.lineTo(tx+3,ty-4);targetCtx.closePath();targetCtx.fill();
+   }
+ }
+
+ function getTowerGeom(){
+   const cRect=cv.getBoundingClientRect();
+   const officeEl=document.getElementById("office3d");
+   const oRect=officeEl?officeEl.getBoundingClientRect():null;
+   const headerEl=document.getElementById("appHeader");
+   const hBottom=headerEl?headerEl.getBoundingClientRect().bottom-cRect.top:54;
+   const sceneEl=document.querySelector(".hq-scene");
+   const sceneBottom=sceneEl?sceneEl.getBoundingClientRect().bottom-cRect.top:460;
+   const officeLeft=oRect&&oRect.width>80?oRect.left-cRect.left:W*.27;
+   const officeTop=oRect&&oRect.width>80?oRect.top-cRect.top:hBottom+36;
+   const officeH=oRect&&oRect.width>80?oRect.height:336;
+   const officeW=oRect&&oRect.width>80?oRect.width:W*.72;
+
+   /* Move tower inward from the left edge so city buildings frame BOTH its left and right flanks */
+   const tx=Math.max(22,Math.min(40,Math.round(W*.072)));
+   const maxFitTw=Math.max(66,officeLeft-tx-8);
+   const tw=Math.max(66,Math.min(90,maxFitTw,W*.205));
+   const halfW=tw*.5,roofH=tw*.21;
+   const topY=Math.max(58,hBottom+10);
+   const centerTopY=topY+roofH*2;
+
+   /* Keep ALL letters of ONECORP (O/N/E & C/O/R/P) cleanly readable above foreground rooftops */
+   const lettersEndY=Math.max(centerTopY+236,Math.min(sceneBottom-30,topY+356));
+   const faceH=lettersEndY-centerTopY;
+   return {tx,topY,tw,faceH,halfW,roofH,lettersEndY,sceneBottom,officeLeft,officeTop,officeW,officeH};
+ }
+
+ function syncTowerHitbox(g){
+   const btn=document.getElementById("brandMarkBtn");
+   const sc=btn?btn.parentElement:null;
+   if(!btn||!sc)return;
+   const cRect=cv.getBoundingClientRect();
+   const sr=sc.getBoundingClientRect();
+   const offX=cRect.left-sr.left,offY=cRect.top-sr.top;
+   btn.style.left=Math.round(g.tx+offX)+"px";
+   btn.style.top=Math.round(g.topY+offY)+"px";
+   btn.style.width=Math.round(g.tw)+"px";
+   btn.style.height=Math.round(g.lettersEndY-g.topY)+"px";
+ }
+
+ /* Draw ONE iconic tall OneCorp Tower rising out of the middle of the urban skyline:
+    - ALL letters of O/N/E & C/O/R/P stay 100% readable above the foreground rooftops
+    - NO floating V-collar or flat horizontal step bar
+    - Lower shaft matches surrounding city palette & sinks seamlessly behind foreground houses */
+ function drawOneCorpTower(targetCtx,g,sec){
+   const {tx,topY,tw,faceH,halfW,roofH,lettersEndY}=g;
+   const cx=tx+halfW;
+   const sideTopY=topY+roofH;
+   const centerTopY=topY+roofH*2;
+   const skew=roofH/halfW;
+   const deepY=H+80;
+   const pulse=.5+.5*Math.sin(sec*1.85);
+   const aperturePulse=.5+.5*Math.sin(sec*2.35);
+
+   /* Continuous skyscraper body descending deep into the ground behind the foreground city */
+   targetCtx.fillStyle="#070c15";
+   targetCtx.beginPath();
+   targetCtx.moveTo(cx,topY);
+   targetCtx.lineTo(tx+tw,sideTopY);
+   targetCtx.lineTo(tx+tw,deepY);
+   targetCtx.lineTo(tx,deepY);
+   targetCtx.lineTo(tx,sideTopY);
+   targetCtx.closePath();
+   targetCtx.fill();
+
+   /* Shaded architectural right flank descending smoothly into the city */
+   targetCtx.fillStyle="#0c1522";
+   targetCtx.fillRect(cx,lettersEndY-roofH,halfW,deepY-(lettersEndY-roofH));
+   /* Subtle lighter left flank matching surrounding isometric house lighting */
+   targetCtx.fillStyle="#09111c";
+   targetCtx.fillRect(tx,lettersEndY-roofH,halfW,deepY-(lettersEndY-roofH));
+
+   /* Tiny scattered night windows directly below the lettering so the shaft melts naturally into the city */
+   const cols=4;
+   const cw=(halfW-8)/cols;
+   for(let r=0;r<16;r++){
+     const wy=lettersEndY+4+r*8.5;
+     if(wy>H)break;
+     const fade=Math.max(.08,1-r*.055);
+     for(let c=0;c<cols;c++){
+       if(((r*11+c*7)%4)===0)continue;
+       const warm=((r+c*2)%3)!==0;
+       targetCtx.fillStyle=warm?`rgba(255,212,130,${.44*fade})`:`rgba(127,245,227,${.40*fade})`;
+       targetCtx.fillRect(tx+4+c*cw,wy,Math.max(2.2,cw-2.6),2.8);
+       if(((r*5+c*3)%3)!==0){
+         targetCtx.fillRect(cx+4+c*cw,wy+1,Math.max(2.0,cw-2.8),2.6);
+       }
+     }
+   }
+
+   /* Isometric Roof Rim + Dark Courtyard + Glowing Mint-Teal Nested Square Crown */
+   const roofGrad=targetCtx.createLinearGradient(tx,topY,tx+tw,centerTopY);
+   roofGrad.addColorStop(0,"#f4f8fd");
+   roofGrad.addColorStop(1,"#a5b2c4");
+   targetCtx.fillStyle=roofGrad;
+   targetCtx.beginPath();
+   targetCtx.moveTo(cx,topY);
+   targetCtx.lineTo(tx+tw,sideTopY);
+   targetCtx.lineTo(cx,centerTopY);
+   targetCtx.lineTo(tx,sideTopY);
+   targetCtx.closePath();
+   targetCtx.fill();
+
+   const inset=(p)=>{
+     const k=1-p;
+     targetCtx.beginPath();
+     targetCtx.moveTo(cx,sideTopY-roofH*k);
+     targetCtx.lineTo(cx+halfW*k,sideTopY);
+     targetCtx.lineTo(cx,sideTopY+roofH*k);
+     targetCtx.lineTo(cx-halfW*k,sideTopY);
+     targetCtx.closePath();
+   };
+   inset(.22);
+   targetCtx.fillStyle="#06090f";
+   targetCtx.fill();
+
+   targetCtx.save();
+   targetCtx.shadowColor="#34e0c8";
+   targetCtx.shadowBlur=10+pulse*9;
+   inset(.42);
+   targetCtx.fillStyle="#091517";
+   targetCtx.fill();
+   targetCtx.strokeStyle=`rgba(62,235,212,${.80+.20*pulse})`;
+   targetCtx.lineWidth=Math.max(2.0,tw*.028);
+   targetCtx.stroke();
+   targetCtx.restore();
+
+   /* Left Facade: ONE single tall elongated O / N / E wrapping the full visible height */
+   const lw=halfW;
+   const gap=faceH*.022;
+   const lh=(faceH-gap*2)/3;
+   const px=lw*.07;
+   const py=lh*.04;
+   const bar=Math.max(lw*.25,1);
+
+   targetCtx.save();
+   targetCtx.transform(1,skew,0,1,tx,sideTopY);
+   const lg=targetCtx.createLinearGradient(0,0,lw,faceH);
+   lg.addColorStop(0,"#f9fcff");
+   lg.addColorStop(.56,"#e1e9f4");
+   lg.addColorStop(1,"#b5c3d6");
+   targetCtx.fillStyle=lg;
+
+   // O
+   const o0=py,oH=lh-py*2;
+   targetCtx.beginPath();
+   targetCtx.rect(px,o0,lw-px*2,oH);
+   targetCtx.rect(px+bar,o0+bar*.82,lw-px*2-bar*2,oH-bar*1.64);
+   targetCtx.fill("evenodd");
+
+   // N
+   const n0=lh+gap+py,nH=lh-py*2;
+   targetCtx.fillRect(px,n0,bar*.92,nH);
+   targetCtx.fillRect(lw-px-bar*.92,n0,bar*.92,nH);
+   targetCtx.beginPath();
+   targetCtx.moveTo(px+bar*.42,n0);
+   targetCtx.lineTo(px+bar*1.28,n0);
+   targetCtx.lineTo(lw-px-bar*.42,n0+nH);
+   targetCtx.lineTo(lw-px-bar*1.28,n0+nH);
+   targetCtx.closePath();
+   targetCtx.fill();
+
+   // E
+   const e0=(lh+gap)*2+py,eH=lh-py*2;
+   const eBar=Math.max(eH*.20,8);
+   targetCtx.fillRect(px,e0,bar*.96,eH);
+   targetCtx.fillRect(px,e0,lw-px*2,eBar);
+   targetCtx.fillRect(px,e0+(eH-eBar)*.5,lw-px*2-bar*.3,eBar);
+   targetCtx.fillRect(px,e0+eH-eBar,lw-px*2,eBar);
+   targetCtx.restore();
+
+   /* Right Facade: ONE single tall elongated C / O / R / P wrapping the full visible height */
+   const rgGap=faceH*.020;
+   const rh=(faceH-rgGap*3)/4;
+   const rpy=rh*.05;
+   const rbar=Math.max(lw*.25,1);
+
+   let oWorldX=cx+lw*.52,oWorldY=centerTopY+rh*1.5;
+
+   targetCtx.save();
+   targetCtx.transform(1,-skew,0,1,cx,centerTopY);
+   const rg=targetCtx.createLinearGradient(0,0,lw,faceH);
+   rg.addColorStop(0,"#c0cbd9");
+   rg.addColorStop(.55,"#94a3b7");
+   rg.addColorStop(1,"#6e7f96");
+   targetCtx.fillStyle=rg;
+
+   // C
+   const c0=rpy,cH=rh-rpy*2,cBar=Math.max(cH*.24,8);
+   targetCtx.fillRect(px,c0,lw-px*2,cBar);
+   targetCtx.fillRect(px,c0,rbar*.96,cH);
+   targetCtx.fillRect(px,c0+cH-cBar,lw-px*2,cBar);
+
+   // O (illuminated mint-teal projection aperture!)
+   const ro0=rh+rgGap+rpy,roH=rh-rpy*2;
+   const apX=px+rbar,apY=ro0+cBar*.9,apW=lw-px*2-rbar*2,apH=roH-cBar*1.8;
+   targetCtx.beginPath();
+   targetCtx.rect(px,ro0,lw-px*2,roH);
+   targetCtx.rect(apX,apY,apW,apH);
+   targetCtx.fill("evenodd");
+
+   /* Glowing teal projector core inside the O aperture */
+   targetCtx.save();
+   targetCtx.shadowColor="#34e0c8";
+   targetCtx.shadowBlur=12+aperturePulse*10;
+   const apGrad=targetCtx.createLinearGradient(apX,apY,apX+apW,apY+apH);
+   apGrad.addColorStop(0,`rgba(195,255,246,${.78+.22*aperturePulse})`);
+   apGrad.addColorStop(1,`rgba(45,212,191,${.48+.30*aperturePulse})`);
+   targetCtx.fillStyle=apGrad;
+   targetCtx.fillRect(apX,apY,apW,apH);
+   targetCtx.strokeStyle="#a9fff3";
+   targetCtx.lineWidth=1.2;
+   targetCtx.strokeRect(apX,apY,apW,apH);
+   targetCtx.restore();
+
+   /* Exact canvas-local coordinates of the O aperture center */
+   const apLocalX=apX+apW*.5,apLocalY=apY+apH*.5;
+   oWorldX=cx+apLocalX;
+   oWorldY=centerTopY+apLocalY-skew*apLocalX;
+
+   // R
+   targetCtx.fillStyle=rg;
+   const r0=(rh+rgGap)*2+rpy,rH=rh-rpy*2,rHalf=rH*.56,rBar=Math.max(rH*.20,7);
+   targetCtx.beginPath();
+   targetCtx.rect(px,r0,lw-px*2,rHalf);
+   targetCtx.rect(px+rbar*.9,r0+rBar*.8,lw-px*2-rbar*1.8,rHalf-rBar*1.6);
+   targetCtx.fill("evenodd");
+   targetCtx.fillRect(px,r0+rHalf-1,rbar*.96,rH-rHalf+1);
+   targetCtx.beginPath();
+   targetCtx.moveTo(px+rbar*1.15,r0+rHalf-1);
+   targetCtx.lineTo(lw-px-rbar*.92,r0+rHalf-1);
+   targetCtx.lineTo(lw-px,r0+rH);
+   targetCtx.lineTo(lw-px-rbar*1.18,r0+rH);
+   targetCtx.closePath();
+   targetCtx.fill();
+
+   // P
+   const p0=(rh+rgGap)*3+rpy,pH=rh-rpy*2,pHalf=pH*.58,pBar=Math.max(pH*.20,7);
+   targetCtx.beginPath();
+   targetCtx.rect(px,p0,lw-px*2,pHalf);
+   targetCtx.rect(px+rbar*.9,p0+pBar*.8,lw-px*2-rbar*1.8,pHalf-pBar*1.6);
+   targetCtx.fill("evenodd");
+   targetCtx.fillRect(px,p0+pHalf-1,rbar*.96,pH-pHalf+1);
+   targetCtx.restore();
+
+   /* Crisp central architectural spine dividing O/N/E and C/O/R/P */
+   targetCtx.strokeStyle="#04060a";
+   targetCtx.lineWidth=1.8;
+   targetCtx.beginPath();
+   targetCtx.moveTo(cx,centerTopY);
+   targetCtx.lineTo(cx,deepY);
+   targetCtx.stroke();
+
+   targetCtx.strokeStyle="rgba(255,255,255,.08)";
+   targetCtx.lineWidth=.8;
+   targetCtx.beginPath();
+   targetCtx.moveTo(tx,sideTopY);
+   targetCtx.lineTo(cx,topY);
+   targetCtx.lineTo(tx+tw,sideTopY);
+   targetCtx.stroke();
+
+   return {ox:oWorldX,oy:oWorldY};
+ }
+
+ /* Soft volumetric teal projection beam + atmospheric ambient haze behind the floating 3D office
+    so the office blends naturally into the hologram instead of looking pasted onto pure black. */
+ function drawProjectionBeam(targetCtx,origin,g,sec){
+   const {ox,oy}=origin;
+   const endX=Math.min(W-8,g.officeLeft+g.officeW*.24);
+   const endTopY=Math.max(oy-18,g.officeTop+g.officeH*.14);
+   const endBotY=Math.max(endTopY+40,g.officeTop+g.officeH*.82);
+   const breath=.82+.18*Math.sin(sec*1.65);
+
+   targetCtx.save();
+   /* Atmospheric ambient hologram halo enveloping the whole floating 3D office */
+   const haloCx=g.officeLeft+g.officeW*.50;
+   const haloCy=g.officeTop+g.officeH*.52;
+   const haloR=Math.max(g.officeW,g.officeH)*.72;
+   const officeAura=targetCtx.createRadialGradient(haloCx,haloCy,12,haloCx,haloCy,haloR);
+   officeAura.addColorStop(0,`rgba(52,224,200,${.14*breath})`);
+   officeAura.addColorStop(.48,`rgba(26,160,152,${.06*breath})`);
+   officeAura.addColorStop(1,"rgba(0,0,0,0)");
+   targetCtx.fillStyle=officeAura;
+   targetCtx.fillRect(Math.max(0,haloCx-haloR),Math.max(0,haloCy-haloR),haloR*2,haloR*2);
+
+   const coneGrad=targetCtx.createLinearGradient(ox,oy,endX+76,(endTopY+endBotY)*.5);
+   coneGrad.addColorStop(0,`rgba(92,250,228,${.42*breath})`);
+   coneGrad.addColorStop(.28,`rgba(45,212,191,${.22*breath})`);
+   coneGrad.addColorStop(.68,`rgba(26,184,166,${.08*breath})`);
+   coneGrad.addColorStop(1,"rgba(20,184,166,0)");
+   targetCtx.fillStyle=coneGrad;
+   targetCtx.beginPath();
+   targetCtx.moveTo(ox,oy-5);
+   targetCtx.quadraticCurveTo((ox+endX)*.46,oy-8,endX+44,endTopY);
+   targetCtx.lineTo(endX+44,endBotY);
+   targetCtx.quadraticCurveTo((ox+endX)*.38,(oy+endBotY)*.56,ox,oy+6);
+   targetCtx.closePath();
+   targetCtx.fill();
+
+   const coreGrad=targetCtx.createLinearGradient(ox,oy,endX+16,(endTopY+endBotY)*.48);
+   coreGrad.addColorStop(0,`rgba(218,255,249,${.56*breath})`);
+   coreGrad.addColorStop(.34,`rgba(52,224,200,${.20*breath})`);
+   coreGrad.addColorStop(1,"rgba(45,212,191,0)");
+   targetCtx.fillStyle=coreGrad;
+   targetCtx.beginPath();
+   targetCtx.moveTo(ox,oy-2);
+   targetCtx.lineTo(endX+12,endTopY+(endBotY-endTopY)*.18);
+   targetCtx.lineTo(endX+12,endBotY-(endBotY-endTopY)*.26);
+   targetCtx.lineTo(ox,oy+3);
+   targetCtx.closePath();
+   targetCtx.fill();
+
+   const topRay=targetCtx.createLinearGradient(ox,oy-4,endX+18,endTopY);
+   topRay.addColorStop(0,`rgba(210,255,248,${.74*breath})`);
+   topRay.addColorStop(.52,`rgba(52,224,200,${.30*breath})`);
+   topRay.addColorStop(1,"rgba(52,224,200,0)");
+   targetCtx.strokeStyle=topRay;
+   targetCtx.lineWidth=1.2;
+   targetCtx.beginPath();
+   targetCtx.moveTo(ox,oy-4);
+   targetCtx.quadraticCurveTo((ox+endX)*.5,oy-6,endX+18,endTopY);
+   targetCtx.stroke();
+
+   const botRay=targetCtx.createLinearGradient(ox,oy+5,endX+2,endBotY);
+   botRay.addColorStop(0,`rgba(210,255,248,${.62*breath})`);
+   botRay.addColorStop(.48,`rgba(52,224,200,${.24*breath})`);
+   botRay.addColorStop(1,"rgba(52,224,200,0)");
+   targetCtx.strokeStyle=botRay;
+   targetCtx.lineWidth=1.05;
+   targetCtx.beginPath();
+   targetCtx.moveTo(ox,oy+5);
+   targetCtx.quadraticCurveTo((ox+endX)*.4,(oy+endBotY)*.55,endX+2,endBotY);
+   targetCtx.stroke();
+
+   for(let k=0;k<2;k++){
+     const p=(.24+.32*k+sec*.09)%1;
+     const ax=ox+(endX-ox)*p;
+     const aTop=oy-4+(endTopY-(oy-4))*p;
+     const aBot=oy+5+(endBotY-(oy+5))*p;
+     const fade=Math.sin(p*Math.PI)*.32*breath;
+     if(fade>0.01){
+       targetCtx.strokeStyle=`rgba(165,255,242,${fade})`;
+       targetCtx.lineWidth=.95;
+       targetCtx.beginPath();
+       targetCtx.moveTo(ax,aTop+8*p);
+       targetCtx.quadraticCurveTo(ax+16*p,(aTop+aBot)*.5,ax,aBot-10*p);
+       targetCtx.stroke();
+     }
+   }
+
+   for(let i=0;i<motes.length;i++){
+     const m=motes[i];
+     const prog=(m.t+sec*m.speed)%1;
+     const mx=ox+(endX+26-ox)*prog;
+     const yTop=oy-4+(endTopY-(oy-4))*prog;
+     const yBot=oy+5+(endBotY-(oy+5))*prog;
+     const my=yTop+(yBot-yTop)*m.lane;
+     const fade=Math.sin(prog*Math.PI)*.65*breath;
+     targetCtx.fillStyle=`rgba(150,255,240,${fade})`;
+     targetCtx.beginPath();targetCtx.arc(mx,my,m.size,0,Math.PI*2);targetCtx.fill();
+   }
+
+   const flare=targetCtx.createRadialGradient(ox,oy,1,ox,oy,18);
+   flare.addColorStop(0,`rgba(240,255,253,${.95*breath})`);
+   flare.addColorStop(.32,`rgba(52,224,200,${.54*breath})`);
+   flare.addColorStop(1,"rgba(52,224,200,0)");
+   targetCtx.fillStyle=flare;
+   targetCtx.beginPath();targetCtx.arc(ox,oy,18,0,Math.PI*2);targetCtx.fill();
+   targetCtx.restore();
+ }
 
  function seedScene(){
-   stars.length=0;motes.length=0;layers.length=0;
-   const starCount=Math.max(110,Math.min(180,Math.floor((W*H)/2200)));
+   stars.length=0;motes.length=0;cityRows.length=0;clouds.length=0;lowClouds.length=0;
+   const g=getTowerGeom();
+   const skyH=Math.max(460,g.lettersEndY+80);
+   const starCount=Math.max(150,Math.min(260,Math.floor((W*skyH)/1900)));
    for(let i=0;i<starCount;i++){
      const r=Math.random();
      stars.push({
        x:Math.random()*W,
-       y:Math.random()*(H*.88),
-       size:r>.92?1.85:(r>.68?1.25:.75),
-       base:0.25+Math.random()*0.65,
+       y:Math.random()*skyH,
+       size:r>.92?1.85:(r>.68?1.2:.72),
+       base:.26+Math.random()*.68,
        phase:Math.random()*Math.PI*2,
-       speed:0.7+Math.random()*2.3,
-       drift:(Math.random()-.5)*1.4,
+       speed:.65+Math.random()*2.2,
+       drift:(Math.random()-.5)*1.2,
        tint:r>.86?"#9ef7ea":(r>.72?"#ffe6b5":"#f3f7ff")
      });
    }
-   /* Drifting optical dust motes inside the tower projection cone */
+   clouds.push(makeLowPolyCloud(W*.52,g.topY+66,44,"dark"));
+   clouds.push(makeLowPolyCloud(W*.86,g.topY+148,38,"dark"));
+   clouds.push(makeLowPolyCloud(W*.14,g.topY+245,36,"dark"));
+   clouds.push(makeLowPolyCloud(W*.44,g.topY+192,28,"light"));
+   /* Subtle lower mist clouds wrapping gently across the seam where tower meets rooftops */
+   lowClouds.push(makeLowPolyCloud(g.tx+g.halfW-6,g.lettersEndY+18,28,"light"));
+   lowClouds.push(makeLowPolyCloud(W*.78,g.lettersEndY+36,34,"light"));
    for(let i=0;i<24;i++){
      motes.push({
        t:Math.random(),
-       spread:(Math.random()-.5)*1.15,
-       speed:0.055+Math.random()*0.075,
-       size:0.8+Math.random()*1.35,
-       warm:Math.random()>.55
+       lane:.12+Math.random()*.76,
+       speed:.065+Math.random()*.075,
+       size:.75+Math.random()*1.25
      });
    }
-   /* 3 packed depth layers of tiny dense miniature houses (細小密密麻麻的屋仔) along bottom horizon */
-   const specs=[
-     {shade:"#070c14",roof:"#0a111c",minW:7,maxW:15,minH:26,maxH:58,winAlpha:.42,yOff:26},
-     {shade:"#0a0f18",roof:"#0e1522",minW:6,maxW:13,minH:16,maxH:40,winAlpha:.68,yOff:12},
-     {shade:"#0d121b",roof:"#121926",minW:5,maxW:11,minH:10,maxH:26,winAlpha:.92,yOff:0}
-   ];
-   const winColors=["#ffd782","#f6b856","#ffe9b8","#e69847","#7ff0de","#fff0cc"];
-   specs.forEach((sp,li)=>{
-     const houses=[];
-     let x=-4;
-     while(x<W+8){
-       const bw=sp.minW+Math.random()*(sp.maxW-sp.minW);
-       const bh=sp.minH+Math.random()*(sp.maxH-sp.minH);
-       const pitch=Math.random()>.42?(3+Math.random()*4.5):0;
-       const slant=!pitch&&Math.random()>.72?(2.5+Math.random()*2.5):0;
-       const wins=[];
-       const cols=Math.max(1,Math.floor((bw-2.2)/3.2));
-       const rows=Math.max(1,Math.floor((bh-4)/4.2));
-       for(let r=0;r<rows;r++){
-         for(let c=0;c<cols;c++){
-           if(Math.random()>.52)continue;
-           const col=winColors[Math.floor(Math.random()*winColors.length)];
-           wins.push({
-             ox:1.6+c*3.1,
-             oy:3+r*4.1,
-             w:1.7,
-             h:2.1,
-             color:col,
-             phase:Math.random()*Math.PI*2,
-             speed:0.35+Math.random()*1.4,
-             steady:Math.random()>.25
-           });
-         }
-       }
-       houses.push({x,bw,bh,pitch,slant,wins});
-       x+=bw-(0.6+Math.random()*1.6);
-     }
-     layers.push({sp,houses,li});
-   });
+   /* Back skyline rising behind the LEFT & RIGHT flanks of the OneCorp Tower so it sits INSIDE the district */
+   const backHorizon=g.lettersEndY-24;
+   const bgSp={
+     front:"#060b13",side:"#0a1220",roof:"#0e1829",
+     minW:12,maxW:22,minH:48,maxH:92,
+     towerProb:.45,litChance:.26,winAlpha:.38,overlap:4
+   };
+   cityRows.push(makeCityLayer(W,backHorizon+52,bgSp,null));
+
+   /* Dense urban district wrapping tightly around the OneCorp Tower shaft all the way to the bottom edge.
+      Only the central face directly over E/P stays clear; buildings immediately beside & below interlock naturally! */
+   const startY=g.lettersEndY+10;
+   const rowCount=Math.max(8,Math.min(22,Math.ceil((H-startY+44)/38)));
+   const stepY=(H-startY+44)/rowCount;
+   const towerZone={x0:g.tx+3,x1:g.tx+g.tw-3,clearY:g.lettersEndY-2};
+   for(let r=0;r<rowCount;r++){
+     const depth=Math.min(1,r/Math.max(1,rowCount-1));
+     const yBase=startY+r*stepY;
+     const sp={
+       front:depth>.55?"#0e1522":(depth>.28?"#0a101b":"#070c14"),
+       side:depth>.55?"#172235":(depth>.28?"#111928":"#0b121d"),
+       roof:depth>.55?"#1c273a":(depth>.28?"#141e2e":"#0e1623"),
+       minW:9+depth*10,
+       maxW:17+depth*16,
+       minH:26+depth*22,
+       maxH:54+depth*34,
+       towerProb:.24+depth*.24,
+       litChance:.38+depth*.22,
+       winAlpha:.48+depth*.50,
+       overlap:3+depth*3
+     };
+     cityRows.push(makeCityLayer(W,yBase,sp,towerZone));
+   }
  }
 
  function resize(){
    const r=cv.getBoundingClientRect();
-   W=Math.max(1,Math.round(r.width));
-   H=Math.max(1,Math.round(r.height));
+   const nextW=Math.max(1,Math.ceil(r.width||window.innerWidth));
+   const nextH=Math.max(1,Math.ceil(r.height||window.innerHeight));
+   W=nextW;H=nextH;
    dpr=Math.min(window.devicePixelRatio||1,2);
    cv.width=Math.round(W*dpr);
    cv.height=Math.round(H*dpr);
    ctx.setTransform(dpr,0,0,dpr,0,0);
    seedScene();
+   syncTowerHitbox(getTowerGeom());
    if(reduceMotion)draw(0,performance.now());
  }
 
  function spawnMeteor(now){
-   const startX=W*(0.28+Math.random()*0.62);
-   const startY=H*(0.03+Math.random()*0.18);
-   meteors.push({
-     x:startX,y:startY,
-     vx:-220-Math.random()*140,
-     vy:75+Math.random()*65,
-     born:now,life:680+Math.random()*360
-   });
-   nextMeteor=now+4200+Math.random()*5400;
+   const startX=W*(.35+Math.random()*.6);
+   const startY=Math.max(12,Math.random()*130);
+   meteors.push({x:startX,y:startY,vx:-210-Math.random()*130,vy:70+Math.random()*60,born:now,life:680+Math.random()*340});
+   nextMeteor=now+4500+Math.random()*5200;
  }
 
  function draw(sec,now){
-   /* Pure black starry night cosmos with ultra-subtle horizon atmosphere */
+   /* Self-heal if viewport/canvas expanded after initial layout so no right-side black strip can ever appear */
+   const cr=cv.getBoundingClientRect();
+   if(Math.abs(Math.ceil(cr.width)-W)>1||Math.abs(Math.ceil(cr.height)-H)>1){resize()}
+   const g=getTowerGeom();
+
+   /* 1. Pure black starry night sky fading smoothly into nocturnal city horizon */
    const bg=ctx.createLinearGradient(0,0,0,H);
    bg.addColorStop(0,"#000000");
-   bg.addColorStop(0.68,"#010308");
-   bg.addColorStop(0.9,"#050c15");
-   bg.addColorStop(1,"#09121c");
+   bg.addColorStop(Math.min(.60,(g.lettersEndY-20)/Math.max(1,H)),"#010307");
+   bg.addColorStop(Math.min(.82,(g.lettersEndY+110)/Math.max(1,H)),"#070f1d");
+   bg.addColorStop(1,"#091322");
    ctx.fillStyle=bg;
    ctx.fillRect(0,0,W,H);
 
-   /* Subtle ambient teal nebula behind OneCorp Tower + warm glow behind floating office */
-   const towerGlow=ctx.createRadialGradient(W*0.16,H*0.16,4,W*0.16,H*0.16,W*0.42);
-   towerGlow.addColorStop(0,"rgba(45,212,191,0.11)");
-   towerGlow.addColorStop(0.55,"rgba(20,184,166,0.03)");
-   towerGlow.addColorStop(1,"rgba(0,0,0,0)");
-   ctx.fillStyle=towerGlow;
-   ctx.fillRect(0,0,W,H*0.55);
+   /* Subtle city-horizon ambient glow anchoring the OneCorp Tower inside the urban district */
+   const cityGlow=ctx.createLinearGradient(0,g.lettersEndY-56,0,g.lettersEndY+88);
+   cityGlow.addColorStop(0,"rgba(0,0,0,0)");
+   cityGlow.addColorStop(.52,"rgba(28,48,74,.28)");
+   cityGlow.addColorStop(1,"rgba(12,24,38,0)");
+   ctx.fillStyle=cityGlow;
+   ctx.fillRect(0,g.lettersEndY-56,W,144);
 
-   const officeAura=ctx.createRadialGradient(W*0.52,H*0.56,12,W*0.52,H*0.56,W*0.56);
-   officeAura.addColorStop(0,"rgba(227,180,92,0.09)");
-   officeAura.addColorStop(0.45,"rgba(45,212,191,0.05)");
-   officeAura.addColorStop(1,"rgba(0,0,0,0)");
-   ctx.fillStyle=officeAura;
-   ctx.fillRect(0,H*0.2,W,H*0.7);
+   /* Subtle mint-teal halo behind upper-left OneCorp Tower */
+   const haloCx=g.tx+g.halfW,haloCy=g.topY+g.tw*.4;
+   const towerHalo=ctx.createRadialGradient(haloCx,haloCy,8,haloCx,haloCy,W*.42);
+   towerHalo.addColorStop(0,"rgba(52,224,200,.11)");
+   towerHalo.addColorStop(0.5,"rgba(20,184,166,.028)");
+   towerHalo.addColorStop(1,"rgba(0,0,0,0)");
+   ctx.fillStyle=towerHalo;
+   ctx.fillRect(0,0,W,g.lettersEndY+60);
 
-   /* Twinkling starfield */
+   /* 2. Twinkling starfield + occasional shooting stars */
    for(let i=0;i<stars.length;i++){
      const s=stars[i];
-     const tw=0.52+0.48*Math.sin(sec*s.speed+s.phase);
+     const tw=.52+.48*Math.sin(sec*s.speed+s.phase);
      const alpha=Math.min(1,s.base*tw);
      const sx=(s.x+sec*s.drift+W)%W;
      ctx.globalAlpha=alpha;
      ctx.fillStyle=s.tint;
-     ctx.beginPath();
-     ctx.arc(sx,s.y,s.size,0,Math.PI*2);
-     ctx.fill();
-     if(s.size>1.6&&tw>0.82){
-       ctx.globalAlpha=alpha*0.32;
+     ctx.beginPath();ctx.arc(sx,s.y,s.size,0,Math.PI*2);ctx.fill();
+     if(s.size>1.6&&tw>.82){
+       ctx.globalAlpha=alpha*.30;
        ctx.fillRect(sx-s.size*2.2,s.y-.35,s.size*4.4,.7);
        ctx.fillRect(sx-.35,s.y-s.size*2.2,.7,s.size*4.4);
      }
    }
    ctx.globalAlpha=1;
 
-   /* Shooting stars */
    if(!reduceMotion&&now>=nextMeteor)spawnMeteor(now);
    for(let i=meteors.length-1;i>=0;i--){
      const m=meteors[i];
@@ -779,87 +1304,49 @@ function initHqSkyline(cv){
      if(p>=1){meteors.splice(i,1);continue}
      const dt=(now-m.born)/1000;
      const mx=m.x+m.vx*dt,my=m.y+m.vy*dt;
-     const tx=mx-m.vx*0.14,ty=my-m.vy*0.14;
+     const tx=mx-m.vx*.14,ty=my-m.vy*.14;
      const fade=Math.sin(p*Math.PI);
      const mg=ctx.createLinearGradient(mx,my,tx,ty);
-     mg.addColorStop(0,`rgba(216,255,248,${0.85*fade})`);
+     mg.addColorStop(0,`rgba(216,255,248,${.85*fade})`);
      mg.addColorStop(1,"rgba(52,224,200,0)");
-     ctx.strokeStyle=mg;
-     ctx.lineWidth=1.35;
+     ctx.strokeStyle=mg;ctx.lineWidth=1.3;
      ctx.beginPath();ctx.moveTo(mx,my);ctx.lineTo(tx,ty);ctx.stroke();
    }
 
-   /* Optical dust motes floating down the projection beam from the O of CORP */
-   const ox=W*0.215,oy=Math.min(110,H*0.16);
-   for(let i=0;i<motes.length;i++){
-     const m=motes[i];
-     const prog=(m.t+sec*m.speed)%1;
-     const mx=ox+(W*0.32+m.spread*W*0.36)*prog;
-     const my=oy+(H*0.28)*prog;
-     const fade=Math.sin(prog*Math.PI)*0.62;
-     ctx.fillStyle=m.warm?`rgba(245,198,107,${fade})`:`rgba(127,245,227,${fade})`;
-     ctx.beginPath();ctx.arc(mx,my,m.size,0,Math.PI*2);ctx.fill();
+   /* 3. Upper drifting low-poly clouds */
+   for(let i=0;i<clouds.length;i++)drawLowPolyCloud(ctx,clouds[i],sec);
+
+   /* 4. Back skyline rows (behind OneCorp Tower, rising closely along its left & right flanks!) */
+   const splitRow=2;
+   for(let r=0;r<splitRow&&r<cityRows.length;r++){
+     const row=cityRows[r];
+     for(let i=0;i<row.length;i++)drawCityBlock(ctx,row[i],sec);
    }
 
-   /* Warm nocturnal horizon glow behind dense miniature houses */
-   const hGlow=ctx.createLinearGradient(0,H-96,0,H);
-   hGlow.addColorStop(0,"rgba(227,180,92,0)");
-   hGlow.addColorStop(0.65,"rgba(227,180,92,0.06)");
-   hGlow.addColorStop(1,"rgba(20,30,44,0.22)");
-   ctx.fillStyle=hGlow;
-   ctx.fillRect(0,H-96,W,96);
+   /* 5. Tall OneCorp Tower — inset cleanly from left edge, ALL letters readable, shaft embedded inside city */
+   const origin=drawOneCorpTower(ctx,g,sec);
 
-   /* Dense miniature neighborhood silhouette layers + twinkling windows */
-   layers.forEach(({sp,houses})=>{
-     const baseY=H-sp.yOff*0.35;
-     for(let i=0;i<houses.length;i++){
-       const h=houses[i];
-       const topY=baseY-h.bh;
-       ctx.fillStyle=sp.shade;
-       ctx.fillRect(h.x,topY,h.bw,h.bh+16);
-       if(h.pitch>0){
-         ctx.fillStyle=sp.roof;
-         ctx.beginPath();
-         ctx.moveTo(h.x-0.6,topY+0.4);
-         ctx.lineTo(h.x+h.bw*0.5,topY-h.pitch);
-         ctx.lineTo(h.x+h.bw+0.6,topY+0.4);
-         ctx.closePath();ctx.fill();
-       }else if(h.slant>0){
-         ctx.fillStyle=sp.roof;
-         ctx.beginPath();
-         ctx.moveTo(h.x,topY+0.4);
-         ctx.lineTo(h.x+h.bw,topY-h.slant);
-         ctx.lineTo(h.x+h.bw,topY+0.4);
-         ctx.closePath();ctx.fill();
-       }
-       for(let w=0;w<h.wins.length;w++){
-         const win=h.wins[w];
-         const flick=win.steady
-           ?(0.72+0.28*Math.sin(sec*win.speed+win.phase))
-           :(Math.sin(sec*win.speed+win.phase)>-0.25?0.88:0.12);
-         ctx.globalAlpha=sp.winAlpha*flick;
-         ctx.fillStyle=win.color;
-         ctx.fillRect(h.x+win.ox,topY+win.oy,win.w,win.h);
-       }
-     }
-     ctx.globalAlpha=1;
-   });
+   /* 6. Soft mist & dense foreground city rows overlapping directly across the tower's lower shaft */
+   for(let i=0;i<lowClouds.length;i++)drawLowPolyCloud(ctx,lowClouds[i],sec);
+   for(let r=splitRow;r<cityRows.length;r++){
+     const row=cityRows[r];
+     for(let i=0;i<row.length;i++)drawCityBlock(ctx,row[i],sec);
+   }
 
-   /* Seamless dark ground fade at very bottom so Pending Approvals emerges cleanly */
-   const foot=ctx.createLinearGradient(0,H-16,0,H);
-   foot.addColorStop(0,"rgba(0,0,0,0)");
-   foot.addColorStop(1,"rgba(0,0,0,0.88)");
-   ctx.fillStyle=foot;
-   ctx.fillRect(0,H-16,W,16);
+   /* 7. Soft feathered teal holographic beam + ambient office aura radiating from the exact O aperture */
+   drawProjectionBeam(ctx,origin,g,sec);
  }
 
+ const officeView=document.getElementById("view-office");
  new ResizeObserver(resize).observe(cv);
+ if(officeView)new ResizeObserver(resize).observe(officeView);
+ window.addEventListener("resize",resize);
  resize();
  if(reduceMotion)return;
  const t0=performance.now();
  (function skyLoop(now){
    requestAnimationFrame(skyLoop);
-   if(officePaused||!cv.offsetParent)return;
+   if(officePaused||(officeView&&!officeView.classList.contains("active")))return;
    draw((now-t0)/1000,now);
  })(t0);
 }
@@ -884,8 +1371,9 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
  const renderer=makeRenderer(el,true);
  renderer.domElement.addEventListener("webglcontextlost",e=>{e.preventDefault()});
  const scene=new THREE.Scene();
- const camera=new THREE.PerspectiveCamera(57,1,.1,90);
- const HOME={pos:new THREE.Vector3(0,8.7,14.2),look:new THREE.Vector3(0,.05,1.05)}; // floating projected cutaway diorama
+ const camera=new THREE.PerspectiveCamera(46,1,.1,110);
+ /* Straight-on front-facing symmetrical view with exact corner-fit distance so NO slab edge is ever clipped */
+ const HOME={pos:new THREE.Vector3(0,11.8,22.8),look:new THREE.Vector3(0,-.25,1.0)};
  camera.position.copy(HOME.pos);camera.lookAt(HOME.look);
  room(scene);
  const coffeeObj=scene.getObjectByName("coffeeMachine");
@@ -905,11 +1393,19 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    d.innerHTML=`<i class="st ${wait?"wait":""}">${wait?"等你批准・"+wait:"待命"}</i><b>${c.name}</b><span>${c.role}</span>`;
    d.onclick=()=>onTap(id);plateBox.appendChild(d);
    plates[id]={id,el:d,side,homeSide:side,pos:new THREE.Vector3()}})}
+ function fitHomeCamera(){
+   const asp=Math.max(0.55,camera.aspect||1);
+   /* Exact horizontal FOV fit guaranteeing even the front-most bottom corners (±6.93, -1.5, 9.8) stay fully visible */
+   const tanHalfV=Math.tan(THREE.MathUtils.degToRad(camera.fov*.5));
+   const d=Math.max(24.8,7.0+7.55/(tanHalfV*asp));
+   camera.position.set(0,d*.48,1.0+d*.875);
+   camera.lookAt(HOME.look);
+ }
  document.querySelectorAll(".office-seg button").forEach(b=>b.onclick=()=>{
    document.querySelectorAll(".office-seg button").forEach(x=>x.classList.toggle("on",x===b));
    if(b.dataset.seg==="團隊")document.querySelector('[data-view="people"]')?.click();
-   else if(b.dataset.seg==="休息區"){camera.position.set(0,4.4,13.4);camera.lookAt(0,.45,8.15)}
-   else{camera.position.copy(HOME.pos);camera.lookAt(HOME.look)}});
+   else if(b.dataset.seg==="休息區"){camera.position.set(0,4.9,14.4);camera.lookAt(0,.35,8.15)}
+   else{fitHomeCamera()}});
  const ray=new THREE.Raycaster(),ptr=new THREE.Vector2();
  let downAt=0,downX=0,downY=0,coffeeHold=null,coffeeHoldTimer=0,coffeeGlow=0,coffeeSteamUntil=0;
  function setPtrXY(cx,cy){
@@ -996,7 +1492,8 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    }
  });
  function resize(){const w=el.clientWidth,h=el.clientHeight;
-   renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()}
+   renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
+   if(!document.querySelector('.office-seg [data-seg="休息區"].on'))fitHomeCamera()}
  new ResizeObserver(resize).observe(el);resize();
  let bubbleBox=document.getElementById("chatBubbles");
  if(!bubbleBox&&el.parentElement){
@@ -1015,7 +1512,7 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    "nathan+sophie":["聽日朝早九點有冇撞期？","冇撞，已經留咗 08:30 俾老闆睇日報。"],
    "alan+ryan":["十頁教材整好啦，陣間去唔去操下？","好呀 Dr. Alan，記得飲夠水先！"],
    "harrison+vance":["新功能權限規則核對咗未？","核對好，只准用戶讀寫自己資料。"],
-   "claire+nathan":["下星期餐廳訂位時間夾好未？","夾好咗，等 Lam 批准我就落實。"],
+   "claire+nathan":["下星期餐廳訂位時間夾好未？","夾好咗，等 Alex 批准我就落實。"],
    "evelyn+harrison":["行情數據接口延遲正唔正常？","正常，未核實嘅位都會自動標明。"],
    "marcus+vance":["呢筆退款記帳分類有冇問題？","冇問題，唔計開支最穩陣。"],
    "evelyn+sophie":["今日大市重點準備好未？","整理好結論啦，一陣可以匯報。"],
@@ -1026,11 +1523,11 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    ["你嗰邊進度點呀？","差不多啦，執好結論就交俾老闆批。"],
    ["份報告表格數據核對咗未？","核對晒，隨時可以匯出 PPT 同 PDF。"],
    ["呢單任務使唔使一齊接力跟？","好呀，你整理完我即刻接手下一步！"],
-   ["老闆交代嘅嘢清楚晒未？","清楚，郁錢同落單都會先等 Lam 批。"],
+   ["老闆交代嘅嘢清楚晒未？","清楚，郁錢同落單都會先等 Alex 批。"],
    ["陣間日報要唔要加多句重點？","好提議，我補多條建議落去。"]
  ];
  const SOFA_CHATS=[
-   ["唞陣飲杯咖啡先～","係呀，充完電再幫 Lam 跟進工作。"],
+   ["唞陣飲杯咖啡先～","係呀，充完電再幫 Alex 跟進工作。"],
    ["今日公司運作幾順喎。","係呀，各部門接力快咗好多！"],
    ["杯咖啡幾香，一陣繼續衝。","好！有咩新任務即刻叫我幫手。"]
  ];
