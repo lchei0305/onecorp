@@ -4,7 +4,7 @@ const COLLEAGUES=[
 {id:"marcus",name:"Marcus",role:"財務長 CFO",bg:"#b8c7d9",duty:"記帳、預算、風險",keys:["記帳","錢","預算","開支","付款","風險","對數","過數","蚊","回水","收咗","洗咗","使咗","買咗","食咗","畀咗","比咗","出糧","人工","轉帳","轉賬","payme","alipay","八達通","夾錢","fps","收入","帳本","數"]},
 {id:"evelyn",name:"Evelyn",role:"投資長 CIO",bg:"#d9b8c7",duty:"股票盯盤、解套追蹤、投資建議",keys:["股票","投資","股價","買入","賣出","盯盤","解套","持股","港股","美股","溝貨","止蝕","大市"]},
 {id:"alan",name:"Dr. Alan",role:"私人導師",bg:"#c7d9b8",duty:"睇書列重點、教學、教材庫",keys:["睇書","書","重點","摘要","筆記","pdf","閱讀","讀書","教","學","解釋","功課","ppt","podcast","點解","原理"]},
-{id:"vance",name:"Master Vance",role:"風水師",bg:"#d9cfa8",duty:"風水、擇日",keys:["風水","擇日","運程","吉日","流年"]},
+{id:"vance",name:"Master Vance",role:"風水師",bg:"#d9cfa8",duty:"風水、擇日、時辰八字、每日運程",keys:["風水","擇日","運程","吉日","流年","八字","算命","命理","每日運程","五行","時辰八字"]},
 {id:"nathan",name:"Nathan",role:"營運長 COO",bg:"#a8d0d9",duty:"交通、行程、營運",keys:["交通","巴士","班次","下一班","到站","幾時有車","九巴","城巴","小巴","查車","地鐵","行程","去邊","營運","路線","點去","搭車","收工","塞車","港鐵"]},
 {id:"lucas",name:"Lucas",role:"編劇導演",bg:"#d9a8a8",duty:"AI 短劇工作室",keys:["短劇","劇本","拍片","故事","短片","分鏡","flow"]},
 {id:"victoria",name:"Victoria",role:"Career Coach",bg:"#e6d3a3",duty:"事業、面試",keys:["工作","事業","面試","履歷","cv","轉工","升職","加人工"]},
@@ -16,9 +16,14 @@ const SLIDES=[["OneCorp 點用","11 位同事坐喺辦公室，撳邊位就吩�
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))??d}catch{return d}},
  set(k,v){localStorage.setItem("onecorp:"+k,JSON.stringify(v));if(window.__onecorpFirestoreSync)window.__onecorpFirestoreSync(k,v).catch(()=>{})}};
+const defaultPaperPortfolio=()=>({enabled:false,newsPush:true,initialCash:0,cash:0,currency:"USD",style:"平衡",positions:[],trades:[],dailyHistory:[],lastRunDate:"",lastRunAt:"",lastSummary:""});
+const defaultBaziProfile=()=>({birthDate:"",birthHour:"",gender:"男",question:"",lastChart:null,lastDaily:null,lastDailyDate:"",lastTodayPillar:""});
 let tasks=store.get("tasks",[]),drafts=store.get("drafts",[]),expenses=store.get("expenses",[]),
  watch=store.get("watch",[]),
  holdings=store.get("holdings",[]),expandedHoldingId=null,
+ paperPortfolio=Object.assign(defaultPaperPortfolio(),store.get("paperPortfolio",{})||{}),
+ baziProfile=Object.assign(defaultBaziProfile(),store.get("baziProfile",{})||{}),
+ evelynNewsCache={news:[],digest:"",fetchedAt:""},
  calendarEvents=store.get("calendar",[]),commuteAlerts=store.get("commuteAlerts",[]),healthLogs=store.get("healthLogs",{}),pushPrefs=store.get("pushPrefs",{}),agentMemories=store.get("agentMemories",[]),
  duties=store.get("duties",null),fitness=store.get("fitness",{}),episodes=store.get("episodes",[]),
  memorySeed=store.get("memory",null),toolTab="calendar",taskFilter="全部",taskColleague="全部",reportTab="簡報",tablePage=0,slideIdx=0,moneyFilter="本月",manualTxnKind="expense",manualTxnDate="",editingDraftId=null,editingExpId=null,editKindBuf="expense",lastNonSettingsView="office";
@@ -493,15 +498,21 @@ function runDuty(c){
   createTask(c,map[c.id]||`${c.name} 自動工作：${c.duty}`)}
 
 /* ---- 匯報場景 + 分頁 ---- */
-function openSheet(html){$("#sheetBody").innerHTML=html;$("#sheet").classList.remove("hidden");$("#sheetCardScroll")?.scrollTo(0,0)}
-let selectedId="evelyn",peopleTab="簡報";
+function openSheet(html,isReportFs){
+  const card=$("#sheet .sheet-card");
+  if(card)card.classList.toggle("report-fs",Boolean(isReportFs));
+  $("#sheetBody").innerHTML=html;
+  $("#sheet").classList.remove("hidden");
+  if(card)card.scrollTop=0;
+}
+let selectedId="evelyn",peopleTab="簡報",workToolsOpen=false;
 function pendingBy(id){return tasks.filter(t=>t.colleague===id&&t.status==="等你批准").length}
 function colleagueSheet(c,tab){
   selectedId=c.id;if(tab)peopleTab=["簡報","表格","對話","更多"].includes(tab)?(tab==="簡報"?"簡報":"工作"):tab;
   document.querySelector('[data-view="people"]')?.click();
   renderPeople()}
 
-/* ---- 研究報告分頁（簡報/表格）+ PPT/PDF/podcast 匯出 ---- */
+/* ---- 圖像主導簡報系統（視覺圖表 + 寬闊白底對話框 + 逐頁重點卡片 + 視覺表格卡片）---- */
 let reportPage=0;
 function reportPages(c,task){
   const lines=task?task.report.split("\n").filter(Boolean):["未有報告"];
@@ -517,6 +528,277 @@ function reportPages(c,task){
     if(holdings.length)pages.push({title:"持股成本與真回本（Marcus 風控）",lines:holdings.map(h=>{const m=calcHolding(h);return`${h.code}｜成本 ${fmtCur(h.avgCost,h.currency)}｜真回本 ${fmtCur(m.trueBreakeven,h.currency)}｜股息 ${fmtCur(h.dividends||0,h.currency)}`})});
   }
   return pages}
+function extractMetricSnippet(text){
+  const s=String(text||"");
+  const m=s.match(/([+\-]?\d+(?:\.\d+)?%\s*(?:→|->|至|vs|VS)\s*[+\-]?\d+(?:\.\d+)?%|(?:HK\$|US\$|CN¥|\$)\s*[\d,]+(?:\.\d+)?|[+\-]?\d+(?:\.\d+)?%|\d+\s*(?:分鐘|小時|日|步|分|隻|筆|港元|蚊))/);
+  return m?m[1].trim():"";
+}
+function extractUrlFromText(text){
+  const m=String(text||"").match(/https?:\/\/[^\s)）\]】]+/i);
+  return m?safeExternalUrl(m[0]):"";
+}
+function colleagueMotto(c){
+  const map={
+    claire:"今日大事已經幫你排好先後次序。",
+    marcus:"帳目同現金流已經對清，每筆有數得計。",
+    evelyn:"盯緊關注股走勢同模擬倉戰績，有異動即刻報。",
+    alan:"重點拆解好晒，用最易記嘅方式幫你吸收。",
+    vance:"四柱流日已排好，順勢而行最穩妥。",
+    nathan:"路線同班次已經查清，收工即刻出發。",
+    lucas:"分鏡同場次已就位，準備開拍下一集。",
+    victoria:"事業下一步，沿住呢條路行。",
+    harrison:"放慢少少呼吸，我陪你一步一步整理。",
+    sophie:"有咩想交低，直接講，我即刻分派同事做。",
+    ryan:"一步一步累積，狀態越嚟越好。"
+  };
+  return map[c?.id]||`${c?.name||"同事"} 隨時準備好為你匯報。`;
+}
+function renderColleagueVisualSvg(c,task){
+  const cid=c?.id||"claire";
+  if(cid==="victoria"){
+    return`<div class="vis-box"><div class="vis-head"><b>事業路徑</b><span>一步步進</span></div>
+      <svg class="vis-svg" viewBox="0 0 360 128" role="img" aria-label="事業路徑階梯圖">
+        <defs><linearGradient id="vgStep" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34e0c8"/><stop offset="100%" stop-color="#14b8a6" stop-opacity="0.35"/></linearGradient></defs>
+        <line x1="12" y1="118" x2="348" y2="118" stroke="#2c3035" stroke-width="1"/>
+        <rect x="18" y="96" width="68" height="22" rx="7" fill="url(#vgStep)" fill-opacity="0.42"/>
+        <rect x="102" y="76" width="68" height="42" rx="7" fill="url(#vgStep)" fill-opacity="0.62"/>
+        <rect x="186" y="54" width="68" height="64" rx="7" fill="url(#vgStep)" fill-opacity="0.80"/>
+        <rect x="270" y="30" width="72" height="88" rx="7" fill="url(#vgStep)"/>
+        <text x="52" y="88" text-anchor="middle" fill="#e5e7eb" font-size="11.5" font-weight="700">履歷強化</text>
+        <text x="136" y="68" text-anchor="middle" fill="#e5e7eb" font-size="11.5" font-weight="700">面試準備</text>
+        <text x="220" y="46" text-anchor="middle" fill="#e5e7eb" font-size="11.5" font-weight="700">職涯規劃</text>
+        <text x="306" y="22" text-anchor="middle" fill="#7ff0d4" font-size="11.5" font-weight="800">溝通拓展</text>
+      </svg></div>`;
+  }
+  if(cid==="marcus"){
+    const curMonth=hkMonthKey(Date.now()),cf=calcCashflow(expenses,curMonth);
+    const maxV=Math.max(100,cf.income,cf.expense,Math.abs(cf.net));
+    const hIn=Math.max(16,Math.round((cf.income/maxV)*76));
+    const hOut=Math.max(16,Math.round((cf.expense/maxV)*76));
+    const hNet=Math.max(16,Math.round((Math.abs(cf.net)/maxV)*76));
+    return`<div class="vis-box"><div class="vis-head"><b>${Number(curMonth.slice(5))} 月收支視覺圖</b><span>草稿 ${drafts.length} 筆</span></div>
+      <svg class="vis-svg" viewBox="0 0 360 128" role="img" aria-label="本月收支對比圖">
+        <line x1="16" y1="108" x2="344" y2="108" stroke="#2c3035" stroke-width="1"/>
+        <rect x="34" y="${108-hIn}" width="72" height="${hIn}" rx="8" fill="#34e0c8"/>
+        <rect x="144" y="${108-hOut}" width="72" height="${hOut}" rx="8" fill="#ff8a7a" fill-opacity="0.85"/>
+        <rect x="254" y="${108-hNet}" width="72" height="${hNet}" rx="8" fill="${cf.net>=0?"#e3b45c":"#f87171"}"/>
+        <text x="70" y="${102-hIn}" text-anchor="middle" fill="#7ff0d4" font-size="11" font-weight="800">+$${Math.round(cf.income).toLocaleString()}</text>
+        <text x="180" y="${102-hOut}" text-anchor="middle" fill="#fca5a5" font-size="11" font-weight="800">-$${Math.round(cf.expense).toLocaleString()}</text>
+        <text x="290" y="${102-hNet}" text-anchor="middle" fill="#f5c66b" font-size="11" font-weight="800">${cf.net>=0?"+":"-"}$${Math.round(Math.abs(cf.net)).toLocaleString()}</text>
+        <text x="70" y="123" text-anchor="middle" fill="#aeaeb2" font-size="11">本月收入</text>
+        <text x="180" y="123" text-anchor="middle" fill="#aeaeb2" font-size="11">本月開支</text>
+        <text x="290" y="123" text-anchor="middle" fill="#aeaeb2" font-size="11">淨結餘</text>
+      </svg></div>`;
+  }
+  if(cid==="evelyn"){
+    const pm=calcPaperMetrics(paperPortfolio);
+    const hist=(paperPortfolio?.dailyHistory||[]).slice(-8);
+    const pts=hist.length>=2?hist.map(h=>h.equity):[100,104,102,108,111,115];
+    const minP=Math.min(...pts),maxP=Math.max(...pts),span=Math.max(1,maxP-minP);
+    const poly=pts.map((v,i)=>{
+      const x=20+Math.round((i/(pts.length-1))*320);
+      const y=98-Math.round(((v-minP)/span)*64);
+      return`${x},${y}`;
+    }).join(" ");
+    const area=`20,108 ${poly} 340,108`;
+    return`<div class="vis-box"><div class="vis-head"><b>${pm.init>0?`虛擬倉淨值 US$${fmtNum(pm.equity,0)}`:"投資盯盤走勢"}</b><span class="${numCls(pm.pnl)}">${pm.init>0?(pm.retPct>=0?"+":"")+pm.retPct.toFixed(1)+"%":`關注 ${getAllTrackedSymbols().length} 隻`}</span></div>
+      <svg class="vis-svg" viewBox="0 0 360 124" role="img" aria-label="投資走勢圖">
+        <defs><linearGradient id="evArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34e0c8" stop-opacity="0.38"/><stop offset="100%" stop-color="#34e0c8" stop-opacity="0"/></linearGradient></defs>
+        <line x1="16" y1="108" x2="344" y2="108" stroke="#2c3035" stroke-width="1"/>
+        <polygon points="${area}" fill="url(#evArea)"/>
+        <polyline points="${poly}" fill="none" stroke="#34e0c8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="20" y="20" fill="#aeaeb2" font-size="11">關注：${esc(getAllTrackedSymbols().slice(0,4).join(" · ")||"未加入")}</text>
+      </svg></div>`;
+  }
+  if(cid==="vance"){
+    const els=baziProfile?.lastChart?.elements||{金:2,木:2,水:1,火:2,土:1};
+    const score=baziProfile?.lastDaily?.score;
+    const keys=["金","木","水","火","土"],cols=["#f5c66b","#34e0c8","#60a5fa","#ff8a7a","#d6a26e"];
+    const maxE=Math.max(3,...keys.map(k=>Number(els[k])||0));
+    return`<div class="vis-box"><div class="vis-head"><b>五行能量分佈</b><span>${score?`今日運勢 ${score} 分`:"排盤即睇"}</span></div>
+      <svg class="vis-svg" viewBox="0 0 360 124" role="img" aria-label="五行分佈圖">
+        <line x1="16" y1="102" x2="344" y2="102" stroke="#2c3035" stroke-width="1"/>
+        ${keys.map((k,i)=>{
+          const v=Number(els[k])||0,h=Math.max(12,Math.round((v/maxE)*68)),x=28+i*64;
+          return`<rect x="${x}" y="${102-h}" width="42" height="${h}" rx="7" fill="${cols[i]}" fill-opacity="0.86"/>
+            <text x="${x+21}" y="${96-h}" text-anchor="middle" fill="#fff" font-size="11.5" font-weight="800">${v}</text>
+            <text x="${x+21}" y="118" text-anchor="middle" fill="#aeaeb2" font-size="12" font-weight="700">${k}</text>`;
+        }).join("")}
+      </svg></div>`;
+  }
+  if(cid==="ryan"){
+    const days=[6,5,4,3,2,1,0].map(off=>{
+      const dt=hkDateIso(Date.now()-off*86400*1000);
+      const st=Number(healthLogs?.[dt]?.steps)||0;
+      const done=Boolean(fitness?.[dt]);
+      return{lbl:dt.slice(8),st,done};
+    });
+    const maxS=Math.max(6000,...days.map(d=>d.st));
+    return`<div class="vis-box"><div class="vis-head"><b>最近 7 日步數與打卡</b><span>${fitness[todayKey()]?"今日已打卡 ✓":"今日待打卡"}</span></div>
+      <svg class="vis-svg" viewBox="0 0 360 124" role="img" aria-label="七日運動趨勢圖">
+        <line x1="16" y1="102" x2="344" y2="102" stroke="#2c3035" stroke-width="1"/>
+        ${days.map((d,i)=>{
+          const h=Math.max(d.done?22:10,Math.round((d.st/maxS)*74)),x=22+i*46;
+          return`<rect x="${x}" y="${102-h}" width="32" height="${h}" rx="6" fill="${d.done?"#34e0c8":"#3a3f47"}"/>
+            <text x="${x+16}" y="118" text-anchor="middle" fill="#aeaeb2" font-size="11">${d.lbl}日</text>`;
+        }).join("")}
+      </svg></div>`;
+  }
+  const stepsByRole={
+    claire:["晨間簡報","行程排序","團隊協調","老闆拍板"],
+    alan:["讀書拆解","核心重點","金句筆記","即學即用"],
+    nathan:["實時班次","步行預算","出門提醒","準時到站"],
+    lucas:["故事靈感","分鏡設計","場景對白","成片剪輯"],
+    harrison:["覺察情緒","釋放壓力","重整節奏","身心平衡"],
+    sophie:["收齊指令","秒速分派","進度追蹤","結果匯報"]
+  }[cid]||["資料整理","重點分析","行動方案","老闆確認"];
+  return`<div class="vis-box"><div class="vis-head"><b>${esc(c?.role||"工作流程")}</b><span>4 步推進</span></div>
+    <svg class="vis-svg" viewBox="0 0 360 124" role="img" aria-label="工作進度圖">
+      <defs><linearGradient id="cgStep" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34e0c8"/><stop offset="100%" stop-color="#14b8a6" stop-opacity="0.32"/></linearGradient></defs>
+      <line x1="12" y1="114" x2="348" y2="114" stroke="#2c3035" stroke-width="1"/>
+      ${stepsByRole.map((lbl,i)=>{
+        const h=22+i*20,x=18+i*84;
+        return`<rect x="${x}" y="${114-h}" width="68" height="${h}" rx="7" fill="url(#cgStep)" fill-opacity="${(0.42+i*0.19).toFixed(2)}"/>
+          <text x="${x+34}" y="${106-h}" text-anchor="middle" fill="${i===3?"#7ff0d4":"#e5e7eb"}" font-size="11.5" font-weight="${i===3?"800":"700"}">${esc(lbl)}</text>`;
+      }).join("")}
+    </svg></div>`;
+}
+function buildVisualDeck(c,task){
+  if(!task){
+    const duty=duties.find(d=>d.id===c.id)||{on:true,schedule:"每日"};
+    return[
+      {kind:"overview",kicker:`${c.role}簡報`,title:colleagueMotto(c),speech:colleagueMotto(c),sub:`自動工作：${duty.on?"開":"關"} · ${duty.schedule}`,showVisual:true},
+      {kind:"point",kicker:"核心職責",title:c.duty,metric:duty.schedule,body:`日常事務會直接完成並入帳／寫入行事曆；涉及買賣、訂位或大額決定一定停低等你批准。`,speech:`我嘅主要職責係：${c.duty}。`,barPct:85},
+      {kind:"point",kicker:"即刻開工",title:`隨時吩咐 ${c.name}`,metric:"24/7 待命",body:`撳上面「吩咐 ${c.name}」或者底部 ＋ 鍵搵 Sophie，直接用廣東話講想做咩就得。`,speech:`Alex，隨時有嘢想交低就同我講！`,barPct:100}
+    ];
+  }
+  const rawLines=String(task.report||"").split("\n").map(s=>s.trim()).filter(Boolean);
+  const firstRaw=rawLines[0]||task.text||"已完成整理";
+  const headline=firstRaw.replace(/^結論先行[：:\s]*/,"").trim()||firstRaw;
+  const points=[];
+  let cur=null;
+  const pushCur=()=>{if(cur&&(cur.title||cur.body))points.push(cur);cur=null};
+  for(let i=1;i<rawLines.length;i++){
+    const ln=rawLines[i];
+    const secM=ln.match(/^【([^】]{1,28})】\s*(.*)$/);
+    const numM=ln.match(/^(?:[-•*]|\d+[.、)])\s*(.+)$/);
+    if(secM){
+      pushCur();
+      cur={title:secM[1].trim(),body:secM[2].trim()};
+    }else if(numM){
+      const content=numM[1].trim();
+      const splitIdx=content.search(/[：:｜|]/);
+      if(splitIdx>1&&splitIdx<20){
+        pushCur();
+        cur={title:content.slice(0,splitIdx).trim(),body:content.slice(splitIdx+1).trim()};
+      }else if(!cur||cur.body.length>65){
+        pushCur();
+        cur={title:content.slice(0,18),body:content};
+      }else{
+        cur.body=(cur.body?cur.body+" ":"")+content;
+      }
+    }else if(!cur){
+      const splitIdx=ln.search(/[：:｜|]/);
+      if(splitIdx>1&&splitIdx<20)cur={title:ln.slice(0,splitIdx).trim(),body:ln.slice(splitIdx+1).trim()};
+      else cur={title:`重點 ${points.length+1}`,body:ln};
+    }else if(cur.body.length<120){
+      cur.body=(cur.body?cur.body+"\n":"")+ln;
+    }else{
+      pushCur();
+      cur={title:`重點 ${points.length+1}`,body:ln};
+    }
+  }
+  pushCur();
+  const slides=[{
+    kind:"summary",
+    kicker:"結論先行",
+    title:headline,
+    sub:points.length?`重點 ${points.length} 項，撳「下一頁」逐項睇 →`:"已整理核心結論",
+    dateText:new Date(task.at||Date.now()).toLocaleDateString("zh-HK")+" 交報告",
+    speech:`Alex，呢件工作嘅結論係咁嘅：`,
+    showVisual:true
+  }];
+  points.slice(0,8).forEach((pt,idx)=>{
+    const combined=`${pt.title} ${pt.body}`;
+    const metric=extractMetricSnippet(combined);
+    const link=extractUrlFromText(combined);
+    const cleanBody=pt.body.replace(/https?:\/\/[^\s)）\]】]+/gi,"").trim()||pt.title;
+    const spoken=cleanBody.split(/[。！？\n]/)[0].trim().slice(0,64)||pt.title;
+    const pctM=combined.match(/(\d{1,3}(?:\.\d+)?)%/);
+    const barPct=pctM?Math.max(12,Math.min(100,Math.round(Number(pctM[1])))):Math.max(24,Math.min(96,88-idx*11));
+    slides.push({
+      kind:"point",
+      kicker:`重點 ${idx+1}`,
+      title:pt.title||`重點 ${idx+1}`,
+      metric,
+      body:cleanBody,
+      link,
+      linkLabel:"關聯結連",
+      barPct,
+      speech:spoken
+    });
+  });
+  return slides;
+}
+function extractTableItems(c,task){
+  const items=[];
+  if(task&&task.report){
+    const slides=buildVisualDeck(c,task).slice(1);
+    slides.forEach((s,idx)=>{
+      const ch=(s.title||"").replace(/[^A-Za-z0-9\u4e00-\u9fff]/g,"").slice(0,1).toUpperCase()||String(idx+1);
+      items.push({badge:ch,title:s.title,metric:s.metric||s.kicker,desc:s.body,link:s.link||"",linkLabel:s.link?"打開來源連結":""});
+    });
+  }
+  if(!items.length){
+    if(c.id==="evelyn"){
+      (watch||[]).slice(0,6).forEach(w=>items.push({badge:(w.code||"E").slice(0,1),title:w.code,metric:w.price?`${w.price}（${w.source||"Finnhub"}）`:"待更新報價",desc:`買入區 ${w.buy}｜目標 ${w.target}｜風險 ${w.risk}`,link:"",linkLabel:""}));
+    }else if(c.id==="marcus"){
+      [...drafts,...expenses].slice(0,8).forEach(x=>items.push({badge:txnKind(x)==="income"?"+":"$",title:x.merchant||"收支項目",metric:`${txnKind(x)==="income"?"+":"-"}${money(x.amount)}`,desc:`${x.source||"記錄"}｜${x.status||"已入帳"}｜${hkDateIso(x.at)}`,link:"",linkLabel:""}));
+    }else if(c.id==="vance"&&baziProfile?.lastChart){
+      const ch=baziProfile.lastChart;
+      [["年柱",ch.yearPillar,"祖業與早年格局"],["月柱",ch.monthPillar,"事業與人際宮位"],["日柱",ch.dayPillar,`日主 ${ch.dayMaster}`],["時柱",ch.hourPillar,"晚運與子女願景"]].forEach(([k,v,d])=>items.push({badge:k.slice(0,1),title:`${k}：${v}`,metric:v,desc:d,link:"",linkLabel:""}));
+    }
+  }
+  return items;
+}
+function downloadTableCsv(title,rows){
+  const escCsv=v=>`"${String(v??"").replace(/"/g,'""')}"`;
+  const lines=[["項目","關鍵數據","摘要","連結"].map(escCsv).join(",")];
+  (rows||[]).forEach(r=>lines.push([r.title,r.metric,r.desc,r.link].map(escCsv).join(",")));
+  const blob=new Blob(["\uFEFF"+lines.join("\n")],{type:"text/csv;charset=utf-8"});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");
+  a.href=url;a.download=`${String(title||"onecorp-table").replace(/[^\w\u4e00-\u9fff\-]+/g,"_")}.csv`;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1200);
+}
+function renderDeckCardHtml(c,slides,pageIdx,showOverviewChart){
+  const idx=Math.max(0,Math.min(slides.length-1,pageIdx));
+  const sl=slides[idx];
+  const dots=slides.map((_,i)=>`<button type="button" class="deck-dot ${i===idx?"on":""}" data-deck-dot="${i}" aria-label="第 ${i+1} 頁"></button>`).join("");
+  let inner="";
+  if(sl.kind==="overview"||sl.kind==="summary"){
+    inner=`<div class="deck-kicker-row"><span class="deck-kicker">${esc(sl.kicker)}</span><span class="deck-count">${idx+1} / ${slides.length}</span></div>
+      <div class="deck-headline">${esc(sl.title)}</div>
+      ${sl.sub?`<p class="deck-sub">${esc(sl.sub)}</p>`:""}
+      ${sl.dateText?`<p class="deck-date">${esc(sl.dateText)}</p>`:""}
+      ${showOverviewChart?renderColleagueVisualSvg(c,null):""}`;
+  }else{
+    inner=`<div class="deck-kicker-row"><span class="deck-kicker">${esc(sl.kicker)}</span><span class="deck-count">${idx+1} / ${slides.length}</span></div>
+      <div class="deck-pt-head"><b>${esc(sl.title)}</b>${sl.metric?`<span class="deck-metric">${esc(sl.metric)}</span>`:""}</div>
+      <p class="deck-body">${esc(sl.body).replace(/\n/g,"<br>")}</p>
+      ${sl.link?`<a class="deck-link-btn" href="${esc(sl.link)}" target="_blank" rel="noopener">${esc(sl.linkLabel||"關聯結連")} ↗</a>`:""}
+      <div class="deck-meter"><i style="width:${sl.barPct||55}%"></i></div>
+      <small class="deck-meter-note">僅供同其他項目比較</small>`;
+  }
+  return`<div class="deck-card">${inner}
+    <div class="deck-pager">
+      <button type="button" id="rpPrev" class="deck-nav-btn" ${idx<=0?"disabled":""}>← 上一頁</button>
+      <div class="deck-dots">${dots}</div>
+      <button type="button" id="rpNext" class="deck-nav-btn next" ${idx>=slides.length-1?"disabled":""}>下一頁 →</button>
+    </div>
+  </div>`;
+}
 function exportRowHtml(){return`<div class="export-row">
   <button data-export="ppt">下載 PPT</button><button data-export="pdf">下載 PDF</button>
   <button data-export="script">Podcast 稿</button><button data-export="speak">廣東話播</button></div>
@@ -535,8 +817,8 @@ function renderPeopleRoster(){
   if(!list)return;
   if(!peopleListBuilt){
     list.innerHTML=COLLEAGUES.map(x=>{const n=pendingBy(x.id);
-      return`<button data-id="${x.id}" class="${x.id===selectedId?"on":""}"><span class="roster-pic"><img src="${colleaguePortraitUrl(x.id)}" alt="${esc(x.name)}" referrerpolicy="no-referrer" decoding="async"></span><span class="roster-name">${esc(x.name)}</span>${n?`<span class="cnt">${n}</span>`:""}</button>`}).join("");
-    $$("#peopleList [data-id]").forEach(b=>b.onclick=()=>{selectedId=b.dataset.id;peopleTab="簡報";reportPage=0;renderPeople();window.scrollTo(0,0)});
+      return`<button data-id="${x.id}" class="roster-pill-btn ${x.id===selectedId?"on":""}"><span class="roster-name">${esc(x.name)}</span>${n?`<span class="cnt">${n}</span>`:""}</button>`}).join("");
+    $$("#peopleList [data-id]").forEach(b=>b.onclick=()=>{selectedId=b.dataset.id;peopleTab="簡報";reportPage=0;workToolsOpen=false;renderPeople();window.scrollTo(0,0)});
     peopleListBuilt=true;
     return;
   }
@@ -657,62 +939,121 @@ function bindAlanBookReader(){
   };
 }
 function renderPeople(){
-  const c=byId(selectedId),last=tasks.find(t=>t.colleague===c.id),duty=duties.find(d=>d.id===c.id);
-  const workN=tasks.filter(t=>t.colleague===c.id).length;
+  const c=byId(selectedId),mine=tasks.filter(t=>t.colleague===c.id),last=mine[0],duty=duties.find(d=>d.id===c.id);
+  const workN=mine.length;
   renderPeopleRoster();
   const tabs=`<div class="person-tabs">${["簡報","吩咐 "+c.name,"工作 ("+workN+")"].map(t=>{
     const key=t.startsWith("吩咐")?"吩咐":t.startsWith("工作")?"工作":"簡報";
     return`<button data-ptab="${key}" class="${peopleTab===key?"on":""}">${t}</button>`}).join("")}</div>`;
   let body="";
   if(peopleTab==="簡報"){
-    const concl=last?last.report.split("\n")[0]:"未有報告，吩咐我開工啦。";
+    const slides=buildVisualDeck(c,last);
+    const curIdx=Math.max(0,Math.min(slides.length-1,reportPage));
+    const curSlide=slides[curIdx];
+    const speechLine=curIdx===0?(last?curSlide.title:colleagueMotto(c)):curSlide.speech;
     body=`<div class="present-wrap"><div class="present-stage" id="presentStage"></div>
-      <div class="present-name">${c.name}<span>${c.role}</span></div></div>
-    <div class="conclusion">${esc(concl)}</div>
-    <div class="report-card"><div class="rc-head"><b>${c.role.split(" ").slice(-1)[0]==="COS"?"幕僚長 COS":c.role}簡報</b><span>${reportPage+1} / ${reportPages(c,last).length}</span></div>
-      <div class="report-cards">
-        <div class="rc"><b>狀態</b>${last?esc(last.status):"待命"}</div>
-        <div class="rc"><b>自動工作</b>${duty.on?"開":"關"}｜${esc(duty.schedule)}</div>
-        <div class="rc"><b>職責</b>${c.duty}</div>
-        <div class="rc"><b>紅線</b>郁錢／買賣／訂位等你批准</div>
-      </div>
-      <div class="board"><b>${esc(reportPages(c,last)[Math.min(reportPage,reportPages(c,last).length-1)].title)}</b><br>${reportPages(c,last)[Math.min(reportPage,reportPages(c,last).length-1)].lines.map(esc).join("<br>")}</div>
-      <div class="pager"><button id="rpPrev">← 上一頁</button><span class="pager-n">${reportPage+1}／${reportPages(c,last).length}</span><button class="primary" id="rpNext">下一頁 →</button></div>
-      ${exportRowHtml()}
-      <div class="chip-row">${["做得好，繼續","太長，精簡啲","加多啲數據","改方向"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
-      <textarea id="fbText" rows="2" placeholder="老闆意見：對報告有咩要改？"></textarea>
-      <div class="btn-grid-2">${last&&last.status==="等你批准"?`<button class="approve" id="approveBtn">批准</button>`:""}<button id="fbBtn" ${last&&last.status==="等你批准"?"":'style="grid-column:1/-1"'}>叫 ${c.name} 改</button></div>
-    </div>`}
-  else if(peopleTab==="吩咐")body=`<div class="present-wrap"><div class="present-stage" id="presentStage"></div>
-      <div class="present-name">${c.name}<span>${c.role}</span></div></div>
+      <div class="present-name">${esc(c.name)}<span>${esc(c.role)}</span></div></div>
+    <div class="speech-box" id="peopleSpeech">${esc(speechLine)}</div>
+    ${renderDeckCardHtml(c,slides,curIdx,true)}
+    ${last?`<div class="work-quick-bar">
+      ${last.status==="等你批准"?`<button type="button" class="primary" id="approveBtn">✓ 批准，叫佢繼續</button>`:""}
+      <button type="button" id="openFullReportBtn" class="${last.status==="等你批准"?"":"primary"}">打開完整報告（表格／對話） →</button>
+    </div>`:""}`;
+  }
+  else if(peopleTab==="吩咐"){
+    const quickMap={
+      claire:["今日公司簡報","搵銅鑼灣晚餐餐廳","整理今日行程"],
+      marcus:["幫我對今日數","食午飯洗咗75蚊","收到朋友過數120蚊"],
+      evelyn:["分析關注股走勢","檢查模擬倉表現","今日有咩關注股新聞"],
+      alan:["整理一本書核心重點","用廣東話講解投資概念"],
+      vance:["算今日運程","睇吓下星期邊日好日","分析八字事業財運"],
+      nathan:["查收工巴士班次","規劃聽日行程路線"],
+      lucas:["寫一集一分鐘短劇分鏡","構思新短片題材"],
+      victoria:["優化履歷重點","準備面試問答","規劃今年職涯目標"],
+      harrison:["今日好攰想傾吓","教我點減壓放鬆"],
+      sophie:["自動整理待辦事項","幫我分派今日任務"],
+      ryan:["今日運動打卡","設計30分鐘居家訓練"]
+    }[c.id]||["幫我整理重點","今日有咩建議"];
+    body=`<div class="present-wrap"><div class="present-stage" id="presentStage"></div>
+      <div class="present-name">${esc(c.name)}<span>${esc(c.role)}</span></div></div>
+    <div class="speech-box">Alex，有咩想交俾我跟進？直接打字或者撳下面快捷項目，我即刻幫你做。</div>
     ${c.id==="alan"?alanBookReaderHtml():""}
-    <div class="card"><h3>吩咐 ${c.name}</h3><p class="hint">${c.duty}。日常事務會直接完成；只係涉及買賣、訂位或大額決策先會停低等你批准。</p>
-    <textarea id="orderText" rows="3" placeholder="用平時講嘢方式吩咐 ${c.name} 即可…"></textarea>
-    <button class="primary" id="orderBtn" style="width:100%">交俾 ${c.name}</button></div>`;
-  else body=`<div class="chip-row">${["表格","對話","更多"].map(t=>`<button class="chip ${workSub===t?"on":""}" data-wsub="${t}">${t}</button>`).join("")}</div>
-    <div id="workBody"></div>`;
+    ${c.id==="vance"?vanceBaziHtml():""}
+    <div class="wide-chat-card">
+      <div class="chip-row">${quickMap.map(x=>`<button type="button" class="chip order-chip">${esc(x)}</button>`).join("")}</div>
+      <div class="chat-composer">
+        <textarea id="orderText" rows="2" placeholder="吩咐 ${esc(c.name)}…例如：${esc(quickMap[0])}"></textarea>
+        <button type="button" class="chat-send-btn" id="orderBtn">➤ 發送</button>
+      </div>
+    </div>`;
+  }
+  else{
+    const cardsHtml=mine.length?mine.map(t=>{
+      const isWait=t.status==="等你批准";
+      const rowsN=extractTableItems(c,t).length;
+      const msgN=(t.feedback?.length||0)+1;
+      const dStr=new Date(t.at||Date.now()).toLocaleDateString("zh-HK",{month:"numeric",day:"numeric"});
+      const preview=String(t.report||"").split("\n").slice(0,2).join(" ").replace(/^結論先行[：:\s]*/,"").slice(0,95);
+      return`<div class="work-card ${isWait?"is-wait":""}">
+        <div class="work-tags">
+          <span class="wk-st ${isWait?"wait":"done"}">${esc(t.status||"已完成")}</span>
+          <span class="wk-meta">${esc(dStr)} · ${t.relay?.length?"團隊協作":"即時匯報"}</span>
+        </div>
+        <h3 class="work-title">${esc(t.text)}</h3>
+        <p class="work-prev">${esc(preview)}</p>
+        <div class="work-foot">
+          <span class="wk-counts">表格 ${rowsN} 行 · 對話 ${msgN} 句</span>
+          <button type="button" class="wk-open-link" data-wk-open="${t.id}">睇報告 →</button>
+        </div>
+        ${isWait?`<div class="work-actions">
+          <button type="button" class="primary wk-approve" data-wk-approve="${t.id}">✓ 批准，叫佢繼續</button>
+          <button type="button" class="wk-sec" data-wk-open="${t.id}">先睇報告</button>
+        </div>`:""}
+      </div>`;
+    }).join("")
+    :`<div class="card empty"><p>暫時未有 ${esc(c.name)} 嘅工作報告。</p><button type="button" class="primary" id="wkGoOrder">去吩咐 ${esc(c.name)} 開工</button></div>`;
+    body=`<div class="wk-toolbar">
+      <button type="button" class="wk-tool-toggle ${workToolsOpen?"on":""}" id="wkToolsToggle">${workToolsOpen?"收起":"打開"} ${esc(c.name)} 專屬工具與自動工作</button>
+    </div>
+    ${workToolsOpen?`<div id="workToolsArea">${moreHtml(c,duty)}</div>`:""}
+    <div id="workCardsArea">${cardsHtml}</div>`;
+  }
   $("#colleagueBody").innerHTML=tabs+body;
-  $$("[data-ptab]").forEach(b=>b.onclick=()=>{peopleTab=b.dataset.ptab;renderPeople()});
+  $$("[data-ptab]").forEach(b=>b.onclick=()=>{peopleTab=b.dataset.ptab;reportPage=0;renderPeople()});
   if(peopleTab==="簡報"||peopleTab==="吩咐"){
     if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
     if(peopleTab==="吩咐"&&c.id==="alan")bindAlanBookReader();
-    $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
-    const rp=$("#rpPrev"),rn=$("#rpNext"),nPages=reportPages(c,last).length;
-    if(rp)rp.onclick=()=>{reportPage=Math.max(0,reportPage-1);renderPeople()};
-    if(rn)rn.onclick=()=>{reportPage=Math.min(nPages-1,reportPage+1);renderPeople()};
-    bindExport(c,reportPages(c,last),c.name+" 匯報");
-    const ab=$("#approveBtn");if(ab)ab.onclick=()=>{if(last){last.status="已批准";store.set("tasks",tasks);renderAll();renderPeople()}};
-    const fb=$("#fbBtn");if(fb)fb.onclick=()=>{const v=$("#fbText").value.trim();if(!v||!last)return;$("#fbText").value="";reviseTaskWithFeedback(last,v,()=>renderPeople())};
-    const ob=$("#orderBtn");if(ob)ob.onclick=()=>{const v=$("#orderText").value.trim();if(v)createTask(c,v)}}
+    if(peopleTab==="吩咐"&&c.id==="vance")bindVanceBazi(()=>renderPeople());
+    if(peopleTab==="簡報"){
+      const slides=buildVisualDeck(c,last);
+      const rp=$("#rpPrev"),rn=$("#rpNext");
+      if(rp)rp.onclick=()=>{reportPage=Math.max(0,reportPage-1);renderPeople()};
+      if(rn)rn.onclick=()=>{reportPage=Math.min(slides.length-1,reportPage+1);renderPeople()};
+      $$("[data-deck-dot]").forEach(d=>d.onclick=()=>{reportPage=Number(d.dataset.deckDot)||0;renderPeople()});
+      const ab=$("#approveBtn");if(ab)ab.onclick=()=>{if(last){last.status="已批准";store.set("tasks",tasks);renderAll();renderPeople()}};
+      const ofr=$("#openFullReportBtn");if(ofr&&last)ofr.onclick=()=>{reportPage=0;openReport(last,"簡報")};
+    }
+    if(peopleTab==="吩咐"){
+      $$(".order-chip").forEach(b=>b.onclick=()=>{const inp=$("#orderText");if(inp){inp.value=b.textContent;inp.focus()}});
+      const ob=$("#orderBtn");if(ob)ob.onclick=()=>{const v=$("#orderText").value.trim();if(v)createTask(c,v)};
+    }
+  }
   if(peopleTab==="工作"){
-    $$("[data-wsub]").forEach(b=>b.onclick=()=>{workSub=b.dataset.wsub;renderPeople()});
-    const wb=$("#workBody");
-    if(workSub==="表格"){wb.innerHTML=`<h3>${c.name} 表格</h3>`+tableHtml(c);bindTable(c)}
-    else if(workSub==="對話"){const mine=tasks.filter(t=>t.colleague===c.id);
-      wb.innerHTML=mine.length?mine.map(t=>`<div class="card conv"><b>老闆：</b>${esc(t.text)}<br><small>${new Date(t.at).toLocaleString("zh-HK")}｜${esc(t.status)}</small><details><summary>展開 ${c.name} 回覆</summary><div class="board">${esc(t.report).replace(/\n/g,"<br>")}</div></details>${t.feedback.map(f=>`<p class="fb-line">老闆意見：${esc(f)}</p>`).join("")}</div>`).join("")+`<div class="card"><h3>俾意見</h3><div class="chip-row">${["太貴，平衡啲","唔啱口味，換過","再俾多啲選擇","做得好"].map(x=>`<button class="chip conv-chip">${x}</button>`).join("")}</div><textarea id="convFb" rows="2" placeholder="意見／叫 ${c.name} 點改？"></textarea><button class="primary" id="convFbBtn" style="width:100%">叫佢改</button></div>`:'<p class="hint">未有對話，撳「吩咐」開工。</p>';
-      $$(".conv-chip").forEach(b=>b.onclick=()=>{$("#convFb").value=b.textContent});
-      const cfb=$("#convFbBtn");if(cfb)cfb.onclick=()=>{const v=$("#convFb").value.trim(),t=mine[0];if(!v||!t)return;$("#convFb").value="";reviseTaskWithFeedback(t,v,()=>renderPeople())}}
-    else{wb.innerHTML=moreHtml(c,duty);bindMore(c)}}}
+    if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
+    const tt=$("#wkToolsToggle");
+    if(tt)tt.onclick=()=>{workToolsOpen=!workToolsOpen;renderPeople()};
+    if(workToolsOpen)bindMore(c);
+    const go=$("#wkGoOrder");if(go)go.onclick=()=>{peopleTab="吩咐";renderPeople()};
+    $$("[data-wk-open]").forEach(b=>b.onclick=()=>{
+      const t=tasks.find(x=>String(x.id)===String(b.dataset.wkOpen));
+      if(t){reportPage=0;openReport(t,"簡報")}
+    });
+    $$("[data-wk-approve]").forEach(b=>b.onclick=()=>{
+      const t=tasks.find(x=>String(x.id)===String(b.dataset.wkApprove));
+      if(t){t.status="已批准";store.set("tasks",tasks);renderAll();renderPeople()}
+    });
+  }
+}
 let workSub="表格";
 function tableHtml(c){
   if(c.id==="claire"){
@@ -721,20 +1062,258 @@ function tableHtml(c){
   if(c.id==="marcus")return`<table><tr><th>項目</th><th>金額</th><th>狀態</th></tr>
     ${[...drafts,...expenses].slice(0,12).map(x=>`<tr><td>${esc(x.merchant)}</td><td>${money(x.amount)}</td><td>${esc(x.status||"已入帳")}</td></tr>`).join("")||'<tr><td colspan="3">未有記錄</td></tr>'}</table>`;
   if(c.id==="evelyn")return watchHtml();
+  if(c.id==="vance")return vanceBaziHtml();
   if(c.id==="nathan"&&window.OneCorpFeatures)return window.OneCorpFeatures.nathanRouteHtml(tasks.filter(t=>t.colleague==="nathan").slice(0,5));
   if(c.id==="lucas"&&window.OneCorpFeatures)return window.OneCorpFeatures.lucasStudioHtml(episodes);
   return`<table><tr><th>項目</th><th>內容</th></tr><tr><td>職責</td><td>${c.duty}</td></tr>
   <tr><td>自動工作</td><td>${esc(duties.find(d=>d.id===c.id).schedule)}</td></tr>
   <tr><td>紅線</td><td>郁錢／買賣／訂位等老闆批准</td></tr></table>`}
 function bindTable(c,refresh){refresh=refresh||renderPeople;
+  if(c.id==="evelyn"){bindWatch(refresh);return}
+  if(c.id==="vance"){bindVanceBazi(refresh);return}
   if(c.id==="nathan"&&window.OneCorpFeatures){window.OneCorpFeatures.bindNathanRoute(refresh,txt=>createTask(byId("nathan"),txt));return}
   if(c.id==="lucas"&&window.OneCorpFeatures){window.OneCorpFeatures.bindLucasStudio(episodes,v=>store.set("episodes",v),refresh);return}
   if(c.id!=="claire")return;
   if(window.OneCorpFeatures)window.OneCorpFeatures.bindClairePlaces(refresh)}
+
+/* ---- Master Vance 時辰八字排盤 ＋ 每日運程 ＋ 算命詳批 ---- */
+const SHICHEN_OPTIONS=[
+  ["","不清楚時辰（三柱排盤）"],
+  ["0","子時（23:00–00:59）"],["2","丑時（01:00–02:59）"],["4","寅時（03:00–04:59）"],
+  ["6","卯時（05:00–06:59）"],["8","辰時（07:00–08:59）"],["10","巳時（09:00–10:59）"],
+  ["12","午時（11:00–12:59）"],["14","未時（13:00–14:59）"],["16","申時（15:00–16:59）"],
+  ["18","酉時（17:00–18:59）"],["20","戌時（19:00–20:59）"],["22","亥時（21:00–22:59）"]
+];
+function vanceBaziHtml(){
+  const bp=baziProfile||defaultBaziProfile();
+  const ch=bp.lastChart;
+  const dy=bp.lastDaily;
+  const tDate=bp.lastDailyDate||todayKey();
+  const chartBlock=ch?`
+    <div class="subcard" style="margin-top:10px">
+      <div class="gmp-sec-head" style="margin-bottom:8px">
+        <h4 style="margin:0">四柱八字命盤（生肖屬${esc(ch.zodiac||"")}）</h4>
+        <span class="ledger-tag">日主：${esc(ch.dayMaster||"—")}</span>
+      </div>
+      <div class="bazi-grid">
+        <div class="bazi-pillar"><small>年柱</small><b>${esc(ch.yearPillar||"—")}</b></div>
+        <div class="bazi-pillar"><small>月柱</small><b>${esc(ch.monthPillar||"—")}</b></div>
+        <div class="bazi-pillar active"><small>日柱（命主）</small><b>${esc(ch.dayPillar||"—")}</b></div>
+        <div class="bazi-pillar"><small>時柱</small><b>${esc(ch.hourPillar||"未知")}</b></div>
+      </div>
+      ${ch.elements?`<div class="bazi-els">${["金","木","水","火","土"].map(k=>`<span>${k} <b>${ch.elements[k]??0}</b></span>`).join("")}</div>`:""}
+    </div>`:"";
+  const dailyBlock=dy?`
+    <div class="subcard" style="margin-top:10px;border-color:rgba(227,180,92,.45)">
+      <div class="gmp-sec-head" style="margin-bottom:6px">
+        <h4 style="margin:0;color:var(--gold-soft)">${esc(bp.lastDailyDate||todayKey())} 每日運程</h4>
+        <span class="bazi-score">${Number(dy.score)||78} 分</span>
+      </div>
+      ${bp.lastTodayPillar?`<p class="hint" style="margin:0 0 8px">流日干支：${esc(bp.lastTodayPillar)}</p>`:""}
+      <div class="kv"><span>幸運顏色</span><b>${esc(dy.luckColor||"—")}</b></div>
+      <div class="kv"><span>今日吉方</span><b>${esc(dy.luckDir||"—")}</b></div>
+      <div class="kv"><span>幸運數字</span><b>${esc(dy.luckNumber||"—")}</b></div>
+      <div class="kv"><span>今日宜</span><b style="color:#5eead4">${esc(dy.suitable||"—")}</b></div>
+      <div class="kv"><span>今日忌</span><b style="color:#fca5a5">${esc(dy.avoid||"—")}</b></div>
+      ${dy.report?`<div class="board" style="margin-top:8px">${esc(dy.report).replace(/\n/g,"<br>")}</div>`:""}
+    </div>`:"";
+  return`<div class="card">
+    <h3>Master Vance｜時辰八字排盤 & 每日運程</h3>
+    <p class="hint">輸入你嘅西曆出生日期同出生時辰，Master Vance 會精準排出四柱八字同五行，幫你計算每日運程（可自選日子）同埋完整八字算命詳批。</p>
+    <div class="form-grid-2" style="margin-bottom:8px">
+      <label><small>西曆出生日期 *</small><input id="vanceBirthDate" type="date" value="${esc(bp.birthDate||"")}"></label>
+      <label><small>性別</small><select id="vanceGender">
+        <option value="男" ${bp.gender!=="女"?"selected":""}>男命（乾造）</option>
+        <option value="女" ${bp.gender==="女"?"selected":""}>女命（坤造）</option>
+      </select></label>
+    </div>
+    <div class="form-grid-2" style="margin-bottom:8px">
+      <label><small>出生時辰（十二時辰）</small><select id="vanceBirthHour">
+        ${SHICHEN_OPTIONS.map(([val,lbl])=>`<option value="${val}" ${String(bp.birthHour??"")===val?"selected":""}>${lbl}</option>`).join("")}
+      </select></label>
+      <label><small>測算運程日期</small><input id="vanceTargetDate" type="date" value="${esc(tDate)}"></label>
+    </div>
+    <input id="vanceQuestion" placeholder="想特別問咩？（選填，例：事業財運、投資決策、感情人緣）" value="${esc(bp.question||"")}">
+    <div class="btn-grid-2" style="margin-top:6px">
+      <button type="button" class="primary" id="vanceDailyBtn">計算今日／指定日運程</button>
+      <button type="button" id="vanceChartBtn">八字算命詳批</button>
+    </div>
+    <p class="hint" id="vanceBaziStatus" style="margin:8px 0 0"></p>
+    ${chartBlock}
+    ${dailyBlock}
+  </div>`;
+}
+function bindVanceBazi(refresh){
+  const runBazi=async(mode)=>{
+    const birthDate=($("#vanceBirthDate")?.value||"").trim();
+    const birthHour=$("#vanceBirthHour")?.value??"";
+    const gender=$("#vanceGender")?.value==="女"?"女":"男";
+    const targetDate=($("#vanceTargetDate")?.value||todayKey()).trim();
+    const question=($("#vanceQuestion")?.value||"").trim();
+    const st=$("#vanceBaziStatus");
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(birthDate)){
+      if(st)st.textContent="請先揀你嘅西曆出生日期。";
+      return;
+    }
+    baziProfile={...(baziProfile||defaultBaziProfile()),birthDate,birthHour,gender,question};
+    store.set("baziProfile",baziProfile);
+    const dBtn=$("#vanceDailyBtn"),cBtn=$("#vanceChartBtn");
+    if(dBtn)dBtn.disabled=true;
+    if(cBtn)cBtn.disabled=true;
+    if(st)st.textContent=mode==="daily"?"Master Vance 推算緊流日干支與今日運程…":"Master Vance 排緊四柱八字並撰寫命理詳批…";
+    try{
+      const headers={"Content-Type":"application/json"};
+      if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
+      const r=await fetch("/api/vance/bazi",{method:"POST",headers,body:JSON.stringify({mode,birthDate,birthHour:birthHour===""?null:Number(birthHour),gender,targetDate,question})});
+      const data=await r.json().catch(()=>({}));
+      if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
+      if(data.chart)baziProfile.lastChart=data.chart;
+      if(mode==="daily"&&data.daily){
+        baziProfile.lastDaily=data.daily;
+        baziProfile.lastDailyDate=data.targetDate||targetDate;
+        baziProfile.lastTodayPillar=data.todayPillar||"";
+      }
+      store.set("baziProfile",baziProfile);
+      const reportText=mode==="daily"
+        ?`結論先行：${data.targetDate} 綜合運勢 ${data.daily?.score||78} 分（幸運色：${data.daily?.luckColor||"—"}｜吉方：${data.daily?.luckDir||"—"}｜幸運數字：${data.daily?.luckNumber||"—"}）。\n`+
+          `【四柱八字】年 ${data.chart?.yearPillar}｜月 ${data.chart?.monthPillar}｜日 ${data.chart?.dayPillar}｜時 ${data.chart?.hourPillar}（日主 ${data.chart?.dayMaster}）\n`+
+          `【今日宜忌】宜：${data.daily?.suitable||"—"}｜忌：${data.daily?.avoid||"—"}\n`+
+          (data.daily?.report||"")
+        :`【四柱八字】年 ${data.chart?.yearPillar}｜月 ${data.chart?.monthPillar}｜日 ${data.chart?.dayPillar}｜時 ${data.chart?.hourPillar}（日主 ${data.chart?.dayMaster}｜生肖屬${data.chart?.zodiac}）\n`+
+          (data.report||"");
+      const task={
+        id:Date.now(),
+        colleague:"vance",
+        text:mode==="daily"?`Master Vance 每日運程（${data.targetDate||targetDate}）`:`Master Vance 時辰八字算命詳批`,
+        status:"已完成",
+        at:Date.now(),
+        relay:[],
+        feedback:[],
+        report:reportText,
+      };
+      tasks.unshift(task);
+      store.set("tasks",tasks);
+      renderAll();
+      if(refresh)refresh();
+      if(mode==="chart"){reportPage=0;openReport(task,"簡報")}
+      else{const st2=$("#vanceBaziStatus");if(st2)st2.textContent=`已完成 ${data.targetDate||targetDate} 運程計算，同時已存入 Master Vance 報告！`}
+    }catch(e){
+      if(st)st.textContent="推算失敗："+(e?.message||"請確認已登入雲端帳號後再試。");
+    }finally{
+      if(dBtn)dBtn.disabled=false;
+      if(cBtn)cBtn.disabled=false;
+    }
+  };
+  const dBtn=$("#vanceDailyBtn"),cBtn=$("#vanceChartBtn");
+  if(dBtn)dBtn.onclick=()=>runBazi("daily");
+  if(cBtn)cBtn.onclick=()=>runBazi("chart");
+}
+
+function getAllTrackedSymbols(){
+  const set=new Set();
+  (watch||[]).forEach(w=>{const s=String(w?.code||"").trim().toUpperCase();if(/^[A-Z0-9.\-]{1,12}$/.test(s))set.add(s)});
+  (holdings||[]).forEach(h=>{const s=String(h?.code||h?.symbol||"").trim().toUpperCase();if(/^[A-Z0-9.\-]{1,12}$/.test(s))set.add(s)});
+  (paperPortfolio?.positions||[]).forEach(p=>{const s=String(p?.symbol||"").trim().toUpperCase();if(/^[A-Z0-9.\-]{1,12}$/.test(s))set.add(s)});
+  return Array.from(set).slice(0,12);
+}
+function calcPaperMetrics(p){
+  const init=Number(p?.initialCash)||0;
+  const cash=Number(p?.cash)||0;
+  const pos=Array.isArray(p?.positions)?p.positions:[];
+  let holdVal=0;
+  pos.forEach(x=>{holdVal+=(Number(x.shares)||0)*(Number(x.lastPrice)||Number(x.avgCost)||0)});
+  const equity=Math.round((cash+holdVal)*100)/100;
+  const pnl=init>0?Math.round((equity-init)*100)/100:0;
+  const retPct=init>0?Math.round((pnl/init)*10000)/100:0;
+  return{init,cash,holdVal:Math.round(holdVal*100)/100,equity,pnl,retPct};
+}
 function watchHtml(){
+  const p=paperPortfolio||defaultPaperPortfolio();
+  const pm=calcPaperMetrics(p);
+  const trackedSyms=getAllTrackedSymbols();
+  const newsItems=Array.isArray(evelynNewsCache?.news)?evelynNewsCache.news:[];
+  const paperStats=pm.init>0?`
+    <div class="stat-row" style="margin:10px 0">
+      <div class="stat"><b>$${fmtNum(pm.equity,0)}</b><span>模擬總淨值</span></div>
+      <div class="stat"><b class="${numCls(pm.pnl)}">${pm.pnl>=0?"+":""}${pm.retPct.toFixed(1)}%</b><span>總回報（${pm.pnl>=0?"+":"-"}$${fmtNum(Math.abs(pm.pnl),0)}）</span></div>
+      <div class="stat"><b>$${fmtNum(pm.cash,0)}</b><span>可用現金</span></div>
+    </div>
+    ${p.lastRunAt?`<p class="hint" style="margin:4px 0 8px">上次執行：${esc(p.lastRunAt)}${p.lastSummary?`<br><b>Evelyn 策略筆記：</b>${esc(p.lastSummary)}`:""}</p>`:""}
+    <button type="button" class="primary" id="evPaperRunBtn" style="width:100%;margin-bottom:8px">立即叫 Evelyn 執行一次模擬買賣</button>
+    <p class="hint" id="evPaperStatus" style="margin:0 0 8px"></p>
+    ${(p.positions||[]).length?`
+      <h4 style="margin:10px 0 6px">Evelyn 模擬持股（${p.positions.length} 隻）</h4>
+      <table><tr><th>代號</th><th>股數</th><th>均價</th><th>現價</th><th>損益</th></tr>
+      ${p.positions.map(pos=>{
+        const px=Number(pos.lastPrice)||Number(pos.avgCost)||0;
+        const avg=Number(pos.avgCost)||0;
+        const sh=Number(pos.shares)||0;
+        const upnl=(px-avg)*sh;
+        const upct=avg>0?((px-avg)/avg)*100:0;
+        return`<tr><td><b>${esc(pos.symbol)}</b></td><td>${fmtNum(sh,2)}</td><td>$${fmtNum(avg,2)}</td><td>$${fmtNum(px,2)}</td><td class="${numCls(upnl)}">${upnl>=0?"+":""}${fmtNum(upnl,1)}<br><small>${upct>=0?"+":""}${upct.toFixed(1)}%</small></td></tr>`;
+      }).join("")}</table>`
+      :`<p class="hint">Evelyn 暫未建倉，撳上面按鈕或者等每日美股開市後自動執行。</p>`}
+    ${(p.trades||[]).length?`
+      <details class="conv" style="margin-top:8px" open>
+        <summary>Evelyn 模擬買賣紀錄（最近 ${Math.min(12,p.trades.length)} 筆）</summary>
+        ${p.trades.slice(0,12).map(tr=>`<div class="be-news-item">
+          <span class="be-role-tag ${tr.side==="BUY"?"evelyn":"claire"}" style="margin-right:6px;margin-bottom:2px">${tr.side==="BUY"?"模擬買入":"模擬賣出"}</span>
+          <b>${esc(tr.symbol)}</b> ${fmtNum(tr.shares,3)} 股 @ US$${fmtNum(tr.price,2)}
+          ${typeof tr.pnl==="number"?`<span class="${numCls(tr.pnl)}" style="margin-left:6px;font-weight:700">${tr.pnl>=0?"+":""}US$${fmtNum(tr.pnl,2)}</span>`:""}
+          <small>${esc(tr.date||"")}｜${esc(tr.reason||"")}</small>
+        </div>`).join("")}
+      </details>`:""}`
+    :`<p class="hint" id="evPaperStatus">先輸入一筆虛擬起動資金（例如 US$10,000），Evelyn 就會用 Finnhub 真實股價每日自行模擬買賣，表現好你可以參考跟倉。</p>`;
+
   return`<button class="primary" data-goto-be="1" style="width:100%;margin-bottom:10px">打開解套追蹤（Evelyn × Marcus × Claire）</button>
-  <p class="warn">唔虛構股價、唔自動買賣。登入並設定 Finnhub Secret 後會顯示真價、來源同時間。</p>
-  ${watch.length?`<button class="primary" id="finnhubBtn" style="width:100%">更新行情（Finnhub）</button>`:""}
+
+  <div class="subcard" style="margin-bottom:12px">
+    <div class="gmp-sec-head" style="margin-bottom:6px">
+      <h4 style="margin:0">Evelyn 自動虛擬模擬倉（Paper Trading）</h4>
+      <span class="be-role-tag evelyn" style="margin:0">100% 虛擬資金</span>
+    </div>
+    <p class="hint" style="margin:0 0 8px">只動用虛擬資金＋真實美股報價（Finnhub），絕唔會郁你真戶口；成績靚仔先由你自己決定跟唔跟買賣。</p>
+    <div class="form-grid-2" style="margin-bottom:8px">
+      <label><small>虛擬起動資金（US$）</small><input id="evPaperInit" type="number" step="100" min="100" placeholder="例：10000" value="${pm.init>0?esc(pm.init):""}"></label>
+      <label><small>投資風格</small><select id="evPaperStyle">
+        ${["穩健","平衡","進取"].map(s=>`<option value="${s}" ${(p.style||"平衡")===s?"selected":""}>${s}</option>`).join("")}
+      </select></label>
+    </div>
+    <div class="btn-grid-2" style="margin-bottom:8px">
+      <button type="button" id="evPaperResetBtn">${pm.init>0?"重設資金／開新倉":"啟動模擬倉"}</button>
+      <button type="button" id="evPaperStyleBtn">更新風格</button>
+    </div>
+    <div class="duty" style="padding:8px 0">
+      <div><b>每日自動模擬投資</b><br><small>每個美股交易日香港 22:00 後由伺服器自動決策並推播戰績</small></div>
+      <button type="button" class="switch ${p.enabled?"on":""}" id="evPaperToggle"><i></i></button>
+    </div>
+    ${paperStats}
+  </div>
+
+  <div class="subcard" style="margin-bottom:12px">
+    <div class="gmp-sec-head" style="margin-bottom:6px">
+      <h4 style="margin:0">關注股新聞 & 彈出通知提醒</h4>
+      <span class="ledger-tag">${trackedSyms.length} 隻追蹤</span>
+    </div>
+    <div class="duty" style="padding:6px 0 8px">
+      <div><b>有新關注股新聞自動彈出通知</b><br><small>背景每 5 分鐘巡檢 Finnhub 公司新聞，有新鮮頭條即彈手機推播</small></div>
+      <button type="button" class="switch ${p.newsPush!==false?"on":""}" id="evNewsPushToggle"><i></i></button>
+    </div>
+    <p class="hint" style="margin:4px 0 8px">追蹤代號：${trackedSyms.length?esc(trackedSyms.join("、")):"未加入（請喺下面加入關注股）"}</p>
+    <div class="btn-grid-2" style="margin-bottom:6px">
+      <button type="button" class="primary" id="evNewsCheckBtn">即查關注股新聞</button>
+      <button type="button" id="evNewsPushBtn">查新聞並推播通知</button>
+    </div>
+    <p class="hint" id="evNewsStatus" style="margin:4px 0">${evelynNewsCache.fetchedAt?`更新時間：${esc(evelynNewsCache.fetchedAt)}`:""}</p>
+    ${evelynNewsCache.digest?`<div class="be-true-box" style="margin:8px 0"><b>Evelyn 新聞速讀：</b><br>${esc(evelynNewsCache.digest).replace(/\n/g,"<br>")}</div>`:""}
+    ${newsItems.length?newsItems.slice(0,8).map(n=>{
+      const href=safeExternalUrl(n.url);
+      return`<div class="be-news-item"><span class="be-role-tag evelyn" style="margin-right:6px;margin-bottom:2px">${esc(n.symbol)}</span>${href?`<a href="${esc(href)}" target="_blank" rel="noopener">${esc(n.headline)}</a>`:esc(n.headline)}<small>${esc(n.source||"Finnhub")}｜${esc(n.dateText||"")}</small></div>`;
+    }).join(""):""}
+  </div>
+
+  <p class="warn">唔虛構股價、唔操作真實證券戶口。登入並設定 Finnhub Secret 後會顯示真價、來源同時間。</p>
+  ${watch.length?`<button class="primary" id="finnhubBtn" style="width:100%">更新盯盤報價（Finnhub）</button>`:""}
   <p class="hint" id="finnhubStatus"></p>
   ${watch.length?watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> ${w.price?`<span>${esc(w.price)}（${esc(w.source||"Finnhub")}・${esc(w.at||"")}）</span>`:'<span class="warn">價格未能核實</span>'}
    <div class="kv"><span>建議買入區</span><b>${esc(w.buy)}</b></div>
@@ -1200,6 +1779,7 @@ function moreHtml(c,duty){
   if(c.id==="ryan")extra=window.OneCorpFeatures?window.OneCorpFeatures.ryanHealthHtml(healthLogs,fitness,todayKey()):"";
   if(c.id==="marcus")extra=moneyHtml();
   if(c.id==="evelyn")extra=watchHtml();
+  if(c.id==="vance")extra=vanceBaziHtml();
   return`<div class="card"><h3>自動工作</h3>
    <div class="duty"><div><b>${c.duty}</b><br><small>${esc(duty.schedule)}</small></div>
    <button class="switch ${duty.on?"on":""}" id="dutyToggle"><i></i></button></div>
@@ -1215,9 +1795,10 @@ function bindMore(c){
   if(c.id==="alan"){bindAlanBookReader();const slidePages=SLIDES.map(s=>({title:s[0],lines:[s[1]]}));bindExport(byId("alan"),slidePages,"Dr. Alan 教學");$("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderPeople()};
     $("#slideNext").onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;renderPeople()}}
   if(c.id==="lucas"&&window.OneCorpFeatures)window.OneCorpFeatures.bindLucasStudio(episodes,v=>store.set("episodes",v),renderPeople);
-  if(c.id==="ryan"&&window.OneCorpFeatures)window.OneCorpFeatures.bindRyanHealth(healthLogs,v=>store.set("healthLogs",v),()=>{fitness[todayKey()]=!fitness[todayKey()];store.set("fitness",fitness)},todayKey(),()=>{renderPeople();renderAll()});
+  if(c.id==="ryan"&&window.OneCorpFeatures)window.OneCorpFeatures.bindRyanHealth(healthLogs,v=>store.set("healthLogs",v),()=>{fitness[todayKey()]=!fitness[todayKey()];store.set("fitness",fitness)},todayKey(),()=>{renderPeople();renderAll()},(dt,done)=>{if(done)fitness[dt]=true;else delete fitness[dt];store.set("fitness",fitness)});
   if(c.id==="marcus")bindMoney(()=>renderPeople());
-  if(c.id==="evelyn")bindWatch(()=>renderPeople())}
+  if(c.id==="evelyn")bindWatch(()=>renderPeople());
+  if(c.id==="vance")bindVanceBazi(()=>renderPeople())}
 function moneyHtml(){
   maybeQueueMonthlySalaryDraft();
   const curMonth=hkMonthKey(Date.now());
@@ -1269,10 +1850,18 @@ function moneyHtml(){
    <p class="hint">自動接收八達通、AlipayHK、PayMe 同銀行轉賬草稿；同時支援隨時手動記帳同修改每筆金額、項目及收支類型。</p>
 
    <div class="subcard">
-     <h4 style="margin:0 0 10px">手動快速記一筆</h4>
+     <h4 style="margin:0 0 10px">手動記帳 ／ 補記其他日子</h4>
      <div class="btn-grid-2" style="margin-bottom:8px">
        <button type="button" class="${manualTxnKind==="expense"?"primary":""}" id="mkExpBtn">− 記開支</button>
        <button type="button" class="${manualTxnKind==="income"?"primary":""}" id="mkIncBtn">＋ 記收入</button>
+     </div>
+     <div class="chip-row" style="margin-bottom:6px">
+       ${[0,-1,-2].map((off,idx)=>{
+         const dt=hkDateIso(Date.now()+off*86400*1000);
+         const lbl=["今日","尋日","前日"][idx];
+         const cur=manualTxnDate||todayKey();
+         return`<button type="button" class="chip ${cur===dt?"on":""}" data-mdate="${dt}">${lbl}</button>`;
+       }).join("")}
      </div>
      <input id="manualMerch" placeholder="${manualTxnKind==="income"?"項目（例：出糧、朋友夾飯回水）":"項目（例：午餐、買日用品）"}" style="margin:0 0 8px">
      <div class="form-grid-2" style="margin-bottom:8px">
@@ -1357,6 +1946,7 @@ function bindMoney(refresh){
   if(mkI)mkI.onclick=()=>{manualTxnKind="income";refresh()};
   const md=$("#manualDate");
   if(md)md.onchange=()=>{manualTxnDate=md.value||""};
+  $$("[data-mdate]").forEach(b=>b.onclick=()=>{manualTxnDate=b.dataset.mdate;refresh()});
   const ma=$("#manualAddBtn");
   if(ma)ma.onclick=()=>{
     const amt=Number(String($("#manualAmt")?.value||"").replace(/[^\d.]/g,""));
@@ -1481,10 +2071,116 @@ function bindWatch(refresh){
   drawSparks();
   $$("[data-goto-be]").forEach(b=>b.onclick=openBreakevenTab);
   const fb=$("#finnhubBtn");if(fb)fb.onclick=refreshFinnhub;
+  const syncServer=()=>window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+  const resetBtn=$("#evPaperResetBtn");
+  if(resetBtn)resetBtn.onclick=()=>{
+    const amt=Number(String($("#evPaperInit")?.value||"").replace(/[^\d.]/g,""));
+    const style=$("#evPaperStyle")?.value||"平衡";
+    const st=$("#evPaperStatus");
+    if(!Number.isFinite(amt)||amt<100){if(st)st.textContent="請輸入最少 US$100 虛擬起動資金。";return}
+    if(paperPortfolio.initialCash>0&&resetBtn.dataset.armed!=="1"){
+      resetBtn.dataset.armed="1";
+      resetBtn.textContent=`再撳確認重設為 US$${fmtNum(amt,0)}`;
+      return;
+    }
+    paperPortfolio={
+      ...defaultPaperPortfolio(),
+      enabled:true,
+      newsPush:paperPortfolio.newsPush!==false,
+      initialCash:Math.round(amt*100)/100,
+      cash:Math.round(amt*100)/100,
+      style,
+      dailyHistory:[{date:todayKey(),equity:Math.round(amt*100)/100}],
+    };
+    store.set("paperPortfolio",paperPortfolio);
+    syncServer();
+    renderAll();refresh();
+  };
+  const styleBtn=$("#evPaperStyleBtn");
+  if(styleBtn)styleBtn.onclick=()=>{
+    paperPortfolio={...paperPortfolio,style:$("#evPaperStyle")?.value||"平衡"};
+    store.set("paperPortfolio",paperPortfolio);
+    syncServer();
+    const st=$("#evPaperStatus");if(st)st.textContent=`已切換 Evelyn 風格為「${paperPortfolio.style}」。`;
+  };
+  const paperToggle=$("#evPaperToggle");
+  if(paperToggle)paperToggle.onclick=()=>{
+    const next=!paperPortfolio.enabled;
+    if(next&&!(Number(paperPortfolio.initialCash)>0)){
+      const st=$("#evPaperStatus");if(st)st.textContent="請先設定虛擬起動資金（例：US$10,000）先開每日自動投資。";
+      return;
+    }
+    paperPortfolio={...paperPortfolio,enabled:next};
+    store.set("paperPortfolio",paperPortfolio);
+    syncServer();
+    refresh();
+  };
+  const paperRun=$("#evPaperRunBtn");
+  if(paperRun)paperRun.onclick=async()=>{
+    const st=$("#evPaperStatus");
+    paperRun.disabled=true;
+    paperRun.textContent="Evelyn 分析行情同執行模擬交易中…";
+    if(st)st.textContent="正在從 Finnhub 讀取實時美股報價同新聞，再由 Evelyn 落單…";
+    try{
+      const headers={"Content-Type":"application/json"};
+      if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
+      const r=await fetch("/api/evelyn/paper-trade",{method:"POST",headers,body:JSON.stringify({portfolio:paperPortfolio,watchSymbols:getAllTrackedSymbols(),pushNotify:true})});
+      const data=await r.json().catch(()=>({}));
+      if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
+      paperPortfolio=Object.assign(defaultPaperPortfolio(),data.portfolio||{});
+      store.set("paperPortfolio",paperPortfolio);
+      syncServer();
+      renderAll();refresh();
+      const st2=$("#evPaperStatus");
+      if(st2)st2.textContent=data.executedTrades?.length?`Evelyn 已執行 ${data.executedTrades.length} 筆模擬買賣（淨值 US$${fmtNum(data.totalEquity,2)}）！`:"Evelyn 今次決定按兵不動，繼續觀察市況。";
+    }catch(e){
+      if(st)st.textContent="執行失敗："+(e?.message||"請確認已登入雲端帳號後再試。");
+    }finally{
+      if(paperRun.isConnected){paperRun.disabled=false;paperRun.textContent="立即叫 Evelyn 執行一次模擬買賣"}
+    }
+  };
+  const newsToggle=$("#evNewsPushToggle");
+  if(newsToggle)newsToggle.onclick=()=>{
+    paperPortfolio={...paperPortfolio,newsPush:!(paperPortfolio.newsPush!==false)};
+    store.set("paperPortfolio",paperPortfolio);
+    syncServer();
+    refresh();
+  };
+  const runNewsCheck=async(pushNew)=>{
+    const syms=getAllTrackedSymbols();
+    const st=$("#evNewsStatus");
+    if(!syms.length){if(st)st.textContent="請先喺下面加入至少一隻關注股票代號（例：NVDA、AAPL）。";return}
+    const b1=$("#evNewsCheckBtn"),b2=$("#evNewsPushBtn");
+    if(b1)b1.disabled=true;if(b2)b2.disabled=true;
+    if(st)st.textContent=`Evelyn 查緊 ${syms.slice(0,6).join("、")} 最新公司新聞…`;
+    try{
+      const headers={"Content-Type":"application/json"};
+      if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
+      const r=await fetch("/api/evelyn/news",{method:"POST",headers,body:JSON.stringify({symbols:syms,pushNew})});
+      const data=await r.json().catch(()=>({}));
+      if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
+      evelynNewsCache={news:data.news||[],digest:data.digest||"",fetchedAt:data.fetchedAt||new Date().toLocaleString("zh-HK")};
+      if(pushNew&&data.news?.length&&typeof Notification==="function"&&Notification.permission==="granted"&&!data.pushed){
+        const top=data.news[0];
+        try{new Notification(`Evelyn 關注股新聞：${top.symbol}`,{body:top.headline})}catch{}
+      }
+      refresh();
+      const st2=$("#evNewsStatus");
+      if(st2)st2.textContent=`已更新 ${evelynNewsCache.news.length} 則新聞${pushNew?(data.pushed?`並已推播 ${data.pushed} 部裝置 ✓`:"（未訂閱手機 Web Push，可去設定開啟通知）"):""}｜${evelynNewsCache.fetchedAt}`;
+    }catch(e){
+      if(st)st.textContent="查新聞失敗："+(e?.message||"請確認已登入雲端帳號後再試。");
+    }finally{
+      if(b1&&b1.isConnected)b1.disabled=false;
+      if(b2&&b2.isConnected)b2.disabled=false;
+    }
+  };
+  const nc=$("#evNewsCheckBtn"),np=$("#evNewsPushBtn");
+  if(nc)nc.onclick=()=>runNewsCheck(false);
+  if(np)np.onclick=()=>runNewsCheck(true);
   const add=$("#addStock");if(add)add.onclick=()=>{const code=$("#stockCode").value.trim().toUpperCase();if(!code)return;
     watch.unshift({code,buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"});
-    store.set("watch",watch);renderAll();refresh()};
-  $$("[data-delstock]").forEach(b=>b.onclick=()=>{watch.splice(+b.dataset.delstock,1);store.set("watch",watch);refresh()})}
+    store.set("watch",watch);syncServer();renderAll();refresh()};
+  $$("[data-delstock]").forEach(b=>b.onclick=()=>{watch.splice(+b.dataset.delstock,1);store.set("watch",watch);syncServer();refresh()})}
 let _armedDelId=null,_armedDelTimer=null;
 function bindDeleteTaskBtn(btn,taskId,onDeleted){
   if(!btn)return;
@@ -1516,63 +2212,156 @@ function bindDeleteTaskBtn(btn,taskId,onDeleted){
   };
 }
 function openReport(task,tab){
+  if(!task)return;
   if(tab)reportTab=tab;
   const c=byId(task.colleague)||COLLEAGUES[0];
-  const tabs=`<div class="person-tabs task-tabs">${["簡報","表格","對話","更多"].map(t=>{
-    const n=t==="表格"&&c.id==="claire"&&RESTAURANTS.length?"表格 ("+RESTAURANTS.length+")":t==="對話"?"對話 ("+(task.feedback.length+1)+")":t;
-    return`<button data-rtab="${t}" class="${reportTab===t?"on":""}">${n}</button>`}).join("")}</div>`;
+  const slides=buildVisualDeck(c,task);
+  const tblRows=extractTableItems(c,task);
+  const msgCount=(task.feedback?.length||0)+1;
+  const firstLine=String(task.report||"").split("\n")[0].replace(/^結論先行[：:\s]*/,"").trim();
+  const isWait=task.status==="等你批准";
+  const tabs=`<div class="person-tabs task-tabs">${[
+    ["簡報","簡報"],
+    ["表格",`表格 (${tblRows.length})`],
+    ["對話",`對話 (${msgCount})`],
+    ["更多","更多"]
+  ].map(([k,lbl])=>`<button type="button" data-rtab="${k}" class="${reportTab===k?"on":""}">${lbl}</button>`).join("")}</div>`;
+
   let body="";
   if(reportTab==="簡報"){
-    const pages=reportPages(c,task),pg=pages[Math.min(reportPage,pages.length-1)];
-    const actionShortcut=task.actionType==="ledger"?`<button class="primary" id="goActionTool">睇 Marcus 帳本</button>`:task.actionType==="calendar"?`<button class="primary" id="goActionTool">睇行事曆</button>`:task.actionType==="fitness"?`<button class="primary" id="goActionTool">睇 Ryan 健身</button>`:task.actionType==="bus"?`<button class="primary" id="goActionTool">打開 Nathan 即查${task.busLookup?.route?` ${esc(task.busLookup.route)} `:"巴士"}班次</button>`:"";
-    const primarySticky=task.status==="等你批准"?`<button class="approve" id="approveBtn">批准・叫佢繼續</button>`:(actionShortcut||`<button class="primary" id="doneCloseBtn">明白・關閉</button>`);
-    const pendDelRow=task.status==="等你批准"?`<button class="danger-ghost task-del-full" id="rpDelBtn">刪除呢項待批准事項</button>`:"";
-    body=`<div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
-    <div class="present-name">${c.name}<span>${c.role}</span></div></div>
-    <div class="conclusion">${esc(task.report.split("\n")[0])}</div>
-    <div class="report-card"><div class="rc-head"><b>${esc(pg.title)}</b><span>${Math.min(reportPage,pages.length-1)+1} / ${pages.length}</span></div>
-    <div class="board">${pg.lines.map(esc).join("<br>")}</div>
-    <div class="pager"><button id="rpPrev">← 上一頁</button><span class="pager-n">${Math.min(reportPage,pages.length-1)+1}／${pages.length}</span><button class="primary" id="rpNext">下一頁 →</button></div>
-    ${exportRowHtml()}</div>
-    <div class="sticky-actions"><div class="btn-grid-2">${primarySticky}<button id="toChat">俾意見</button></div>${pendDelRow}</div>`}
-  else if(reportTab==="表格")body=`<h3>${c.name} 表格</h3><div id="sheetTable">${tableHtml(c)}</div>${exportRowHtml()}`;
-  else if(reportTab==="對話")body=`
-    <div class="card conv"><b>老闆：</b>${esc(task.text)}<br><small>${new Date(task.at).toLocaleString("zh-HK")}</small></div>
-    <div class="card conv"><b>${c.name}：</b><details open><summary>收起回覆</summary><div class="board">${esc(task.report).replace(/\n/g,"<br>")}</div></details></div>
-    ${task.feedback.map(f=>`<div class="card conv"><b>老闆意見：</b>${esc(f)}</div>`).join("")}
-    <div class="chip-row">${["太貴，平衡啲","唔啱口味，換過","再俾多啲選擇","做得好"].map(x=>`<button class="chip fb-chip">${x}</button>`).join("")}</div>
-    <textarea id="fbText" rows="2" placeholder="意見／叫 ${c.name} 點改？"></textarea>
-    <button class="primary" id="fbBtn" style="width:100%">叫佢改</button>`;
-  else body=`<div class="card"><h3>工作資料</h3>
-    <div class="kv"><span>同事</span><b>${c.name}・${c.role}</b></div>
-    <div class="kv"><span>狀態</span><b>${esc(task.status)}</b></div>
-    <div class="kv"><span>時間</span><b>${new Date(task.at).toLocaleString("zh-HK")}</b></div>
-    ${task.relay?.length?`<div class="kv"><span>接力</span><b>${task.relay.map(id=>byId(id).name).join(" → ")}</b></div>`:""}
-    <h4>完整報告</h4><div class="board long-text">${esc(task.report).replace(/\n/g,"<br>")}</div>
-    ${exportRowHtml()}
-    <button class="danger" id="delTask" style="width:100%">刪除呢件工作</button>
-    <p class="hint">連撳兩次確認刪除，唔會誤刪。</p></div>`;
-  openSheet(`<p class="hint" style="margin:0 34px 6px 0">← ${c.name}・${c.role}｜${esc(task.status)}</p>
-  <h2 class="task-title">${esc(task.text)}</h2>${tabs}${body}`);
+    const curIdx=Math.max(0,Math.min(slides.length-1,reportPage));
+    const curSlide=slides[curIdx];
+    body=`<div class="rf-scroll-cue">掃落去睇結論同下面內容 ↓</div>
+      <div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
+        <div class="present-name">${esc(c.name)}<span>${esc(c.role)}</span></div></div>
+      <div class="speech-box" id="reportSpeech">${esc(curSlide.speech||firstLine)}</div>
+      ${renderDeckCardHtml(c,slides,curIdx,curIdx===0)}`;
+  }else if(reportTab==="表格"){
+    const cards=tblRows.length?tblRows.map(r=>`<div class="tbl-card">
+      <div class="tbl-badge">${esc(r.badge)}</div>
+      <div class="tbl-card-main">
+        <b class="tbl-card-title">${esc(r.title)}</b>
+        ${r.metric?`<div class="tbl-card-metric">${esc(r.metric)}</div>`:""}
+        <p class="tbl-card-desc">${esc(r.desc)}</p>
+        ${r.link?`<a class="tbl-link-btn" href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.linkLabel||"查看來源")} ↗</a>`:""}
+      </div>
+    </div>`).join("")
+    :`<div class="card"><p class="hint" style="margin:0">呢份報告暫未有獨立表格項目，可去「簡報」逐頁瀏覽。</p></div>`;
+    const extraTool=(c.id==="evelyn"||c.id==="vance"||c.id==="claire"||c.id==="nathan"||c.id==="lucas")
+      ?`<details class="conv" style="margin-top:12px"><summary>打開 ${esc(c.name)} 互動工作表</summary><div id="sheetTable" style="margin-top:8px">${tableHtml(c)}</div></details>`:"";
+    body=`<div class="rf-scroll-cue">掃落去睇表格附件內容 ↓</div>
+      <div class="tbl-att-head">
+        <div class="tbl-att-info">
+          <b>表格附件 · ${esc(task.text)}</b>
+          <small>共 ${tblRows.length} 行 · 撳「下載表格」即時匯出 CSV</small>
+        </div>
+        <div class="tbl-att-btns">
+          <button type="button" id="tblDlCsv">⬇ 下載表格</button>
+          <button type="button" class="primary" id="tblShareBtn">↗ 分享</button>
+        </div>
+      </div>
+      ${cards}
+      ${extraTool}`;
+  }else if(reportTab==="對話"){
+    const chatBubbles=[
+      `<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}</div><div class="chat-text">${esc(firstLine||task.report)}</div></div>`,
+      ...(task.feedback||[]).map(f=>`<div class="chat-msg boss"><div class="chat-sender">Alex（老闆）</div><div class="chat-text">${esc(f)}</div></div>`)
+    ];
+    if((task.feedback||[]).length>0){
+      chatBubbles.push(`<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}（已按意見修訂）</div><div class="chat-text">${esc(String(task.report||"").slice(0,420)).replace(/\n/g,"<br>")}</div></div>`);
+    }
+    body=`<div class="chat-workspace">
+      <div class="chat-count-head">同 ${esc(c.name)} 對話（${msgCount} 句）</div>
+      <div class="chat-thread">${chatBubbles.join("")}</div>
+      <div class="chat-bottom-dock">
+        <div class="chip-row chat-chips">${["太貴喇，平啲","唔啱口味，換過啲","再搵多啲選擇","精簡啲重點","做得好，繼續"].map(x=>`<button type="button" class="chip fb-chip">${x}</button>`).join("")}</div>
+        <div class="chat-composer">
+          <textarea id="fbText" rows="2" placeholder="畀意見／叫 ${esc(c.name)} 改…例如：太貴，幫我搵平啲嘅"></textarea>
+          <button type="button" class="chat-send-btn" id="fbBtn">➤ 叫佢改</button>
+        </div>
+      </div>
+    </div>`;
+  }else{
+    body=`<div class="card"><h3>工作資料</h3>
+      <div class="kv"><span>同事</span><b>${esc(c.name)} · ${esc(c.role)}</b></div>
+      <div class="kv"><span>狀態</span><b>${esc(task.status)}</b></div>
+      <div class="kv"><span>時間</span><b>${new Date(task.at).toLocaleString("zh-HK")}</b></div>
+      ${task.relay?.length?`<div class="kv"><span>協作同事</span><b>${task.relay.map(id=>byId(id)?.name||id).join(" → ")}</b></div>`:""}
+      <h4>匯出簡報與語音</h4>
+      ${exportRowHtml()}
+      <h4>完整文字報告</h4>
+      <div class="board long-text">${esc(task.report).replace(/\n/g,"<br>")}</div>
+      <button type="button" class="danger" id="delTask" style="width:100%;margin-top:12px">刪除呢件工作</button>
+      <p class="hint">連撳兩次確認刪除，唔會誤刪。</p>
+    </div>`;
+  }
+
+  const actionShortcut=task.actionType==="ledger"?"睇 Marcus 帳本":task.actionType==="calendar"?"睇行事曆":task.actionType==="fitness"?"睇 Ryan 健身":task.actionType==="bus"?"打開即時班次":"";
+  const bottomRightBtn=isWait
+    ?`<button type="button" class="primary rf-primary-btn" id="approveBtn">✓ 批准，叫佢繼續</button>`
+    :(actionShortcut?`<button type="button" class="primary rf-primary-btn" id="goActionTool">${actionShortcut}</button>`
+      :`<button type="button" class="rf-reopen-btn" id="reopenTaskBtn">重新開啟</button>`);
+
+  const html=`<div class="rf-shell">
+    <div class="rf-topbar">
+      <button type="button" class="rf-back-btn" id="rfBackBtn">← 返回</button>
+      <div class="rf-who"><b>${esc(c.name)}</b><span> · ${esc(c.role)}</span></div>
+      <span class="wk-st ${isWait?"wait":"done"}">${esc(task.status||"完成")}</span>
+    </div>
+    <h2 class="rf-title">${esc(task.text)}</h2>
+    <p class="rf-subtitle">${esc(firstLine)}</p>
+    ${tabs}
+    <div class="rf-content">${body}</div>
+    <div class="rf-bottom-bar">
+      <button type="button" class="rf-coop-btn" id="rfCoopBtn">⇄ 合作</button>
+      ${bottomRightBtn}
+    </div>
+  </div>`;
+
+  openSheet(html,true);
+  $("#rfBackBtn").onclick=closeSheetModal;
   $$("[data-rtab]").forEach(b=>b.onclick=()=>openReport(task,b.dataset.rtab));
   bindExport(c,reportPages(c,task),c.name+" 匯報");
+  const ab=$("#approveBtn");if(ab)ab.onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderAll();openReport(task)};
+  const roBtn=$("#reopenTaskBtn");if(roBtn)roBtn.onclick=()=>{task.status="等你批准";store.set("tasks",tasks);renderAll();openReport(task)};
+  const ga=$("#goActionTool");if(ga)ga.onclick=()=>{closeSheetModal();if(task.actionType==="bus"&&window.OneCorpFeatures?.openQuickBusLookup){window.OneCorpFeatures.openQuickBusLookup(task.busLookup?.route||"",task.busLookup?.stopKeyword||"");return}window.__onecorpOpenToolTab(task.actionType==="ledger"?"money":task.actionType==="calendar"?"calendar":task.actionType==="bus"?"trip":"fitness")};
+  const coop=$("#rfCoopBtn");
+  if(coop)coop.onclick=()=>{
+    const nextCol=c.id==="evelyn"?byId("marcus"):c.id==="marcus"?byId("claire"):byId("claire");
+    if(!nextCol)return;
+    createTask(nextCol,`接力合作（來自 ${c.name}）：請基於「${task.text}」嘅結論「${firstLine.slice(0,90)}」，從你嘅專業角度補充分析同建議。`);
+  };
   if(reportTab==="簡報"){
     if(window.OneCorp3D)OneCorp3D.present($("#sheetPresentStage"),c);
-    const n=reportPages(c,task).length;
-    $("#rpPrev").onclick=()=>{reportPage=Math.max(0,reportPage-1);openReport(task)};
-    $("#rpNext").onclick=()=>{reportPage=Math.min(n-1,reportPage+1);openReport(task)};
-    const ab=$("#approveBtn");if(ab)ab.onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderAll();openReport(task)};
-    const dc=$("#doneCloseBtn");if(dc)dc.onclick=()=>$("#sheet").classList.add("hidden");
-    const ga=$("#goActionTool");if(ga)ga.onclick=()=>{$("#sheet").classList.add("hidden");if(task.actionType==="bus"&&window.OneCorpFeatures?.openQuickBusLookup){window.OneCorpFeatures.openQuickBusLookup(task.busLookup?.route||"",task.busLookup?.stopKeyword||"");return}window.__onecorpOpenToolTab(task.actionType==="ledger"?"money":task.actionType==="calendar"?"calendar":task.actionType==="bus"?"trip":"fitness")};
-    $("#toChat").onclick=()=>openReport(task,"對話");
-    bindDeleteTaskBtn($("#rpDelBtn"),task.id,()=>$("#sheet").classList.add("hidden"));}
-  if(reportTab==="表格"){bindTable(c,()=>openReport(task,"表格"));
-    if(c.id==="evelyn")bindWatch(()=>openReport(task,"表格"))}
+    const rp=$("#rpPrev"),rn=$("#rpNext");
+    if(rp)rp.onclick=()=>{reportPage=Math.max(0,reportPage-1);openReport(task,"簡報")};
+    if(rn)rn.onclick=()=>{reportPage=Math.min(slides.length-1,reportPage+1);openReport(task,"簡報")};
+    $$("[data-deck-dot]").forEach(d=>d.onclick=()=>{reportPage=Number(d.dataset.deckDot)||0;openReport(task,"簡報")});
+  }
+  if(reportTab==="表格"){
+    if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
+    const dl=$("#tblDlCsv");if(dl)dl.onclick=()=>downloadTableCsv(task.text,tblRows);
+    const sh=$("#tblShareBtn");
+    if(sh)sh.onclick=async()=>{
+      const txt=`${task.text}\n${tblRows.map((r,i)=>`${i+1}. ${r.title}${r.metric?`（${r.metric}）`:""}：${r.desc}`).join("\n")}`;
+      try{
+        if(navigator.share)await navigator.share({title:task.text,text:txt});
+        else{await navigator.clipboard.writeText(txt);sh.textContent="已複製 ✓"}
+      }catch{}
+    };
+    if($("#sheetTable"))bindTable(c,()=>openReport(task,"表格"));
+  }
   if(reportTab==="對話"){
-    $$(".fb-chip").forEach(b=>b.onclick=()=>{$("#fbText").value=b.textContent});
-    $("#fbBtn").onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;$("#fbText").value="";reviseTaskWithFeedback(task,v,()=>openReport(task,"對話"))}}
+    if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
+    $$(".fb-chip").forEach(b=>b.onclick=()=>{const inp=$("#fbText");if(inp){inp.value=b.textContent;inp.focus()}});
+    const fb=$("#fbBtn");
+    if(fb)fb.onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;$("#fbText").value="";reviseTaskWithFeedback(task,v,()=>openReport(task,"對話"))};
+  }
   if(reportTab==="更多"){
-    bindDeleteTaskBtn($("#delTask"),task.id,()=>$("#sheet").classList.add("hidden"));}}
+    if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
+    bindDeleteTaskBtn($("#delTask"),task.id,closeSheetModal);
+  }
+}
 
 /* ---- 主畫面渲染 ---- */
 let officeStarted=false;
@@ -1630,7 +2419,7 @@ function renderAll(){
   renderTools();
   if($("#view-settings")?.classList.contains("active"))renderSettings()}
 function renderTools(){
-  const tabs=[["calendar","行事曆"],["money","Marcus 記帳"],["trip","Nathan 路線"],["lucas","Lucas 分鏡"],["breakeven","解套追蹤"],["watch","Evelyn 盯盤"],["fitness","Ryan 健身"],["duties","自動工作"]];
+  const tabs=[["calendar","行事曆"],["money","Marcus 記帳"],["trip","Nathan 路線"],["lucas","Lucas 分鏡"],["breakeven","解套追蹤"],["watch","Evelyn 盯盤"],["fitness","Ryan 健身"],["vance","Vance 八字運程"],["duties","自動工作"]];
   if(!tabs.some(([k])=>k===toolTab))toolTab="calendar";
   $("#toolTabs").innerHTML=tabs.map(([k,v])=>`<button class="chip ${k===toolTab?"on":""}" data-tool="${k}">${v}</button>`).join("");
   $$("[data-tool]").forEach(b=>b.onclick=()=>{toolTab=b.dataset.tool;renderTools()});
@@ -1648,9 +2437,10 @@ function renderTools(){
   }
   else if(toolTab==="fitness"&&window.OneCorpFeatures){
     body.innerHTML=window.OneCorpFeatures.ryanHealthHtml(healthLogs,fitness,todayKey());
-    window.OneCorpFeatures.bindRyanHealth(healthLogs,v=>store.set("healthLogs",v),()=>{fitness[todayKey()]=!fitness[todayKey()];store.set("fitness",fitness)},todayKey(),()=>{renderTools();renderAll()});
+    window.OneCorpFeatures.bindRyanHealth(healthLogs,v=>store.set("healthLogs",v),()=>{fitness[todayKey()]=!fitness[todayKey()];store.set("fitness",fitness)},todayKey(),()=>{renderTools();renderAll()},(dt,done)=>{if(done)fitness[dt]=true;else delete fitness[dt];store.set("fitness",fitness)});
   }
-  else if(toolTab==="watch"){body.innerHTML=`<div class="card"><h3>Evelyn 盯盤</h3>${watchHtml()}</div>`;bindWatch(renderTools)}
+  else if(toolTab==="watch"){body.innerHTML=`<div class="card"><h3>Evelyn 盯盤 & 自動模擬倉</h3>${watchHtml()}</div>`;bindWatch(renderTools)}
+  else if(toolTab==="vance"){body.innerHTML=vanceBaziHtml();bindVanceBazi(renderTools)}
   else if(toolTab==="duties"){body.innerHTML=`<div class="card"><h3>自動工作</h3>
     <p class="hint">有指令即刻做，冇指令都自己開工。每日 08:30 全公司自動工作；可開關、改時間、即刻做。</p>
     ${duties.map((d,i)=>{const c=byId(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}</small></div>
@@ -1853,6 +2643,7 @@ function showView(viewName){
   $$(".view").forEach(v=>v.classList.toggle("active",v.id==="view-"+viewName));
   $("#appHeader").style.display=viewName==="office"?"flex":"none";
   if(viewName==="people")renderPeople();
+  else if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
   window.scrollTo(0,0);
 }
 
@@ -1865,16 +2656,29 @@ $("#sophieBtn").onclick=()=>{
   if(typeof closePrivateCinema==="function")closePrivateCinema(true);
   openSheet(`<div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
   <div class="present-name">Sophie<span>秘書</span></div></div>
-  <p class="hint" style="text-align:center;margin-top:10px">用平時廣東話講想做咩，我自動分派俾啱嘅同事即刻做（記帳、行程、打卡直接完成，唔使逐件批准）。</p>
-  <div class="chip-row">${["收到朋友過數38蚊","食午飯洗咗65蚊","搵餐廳","睇股票","今日運動打卡"].map(x=>`<button class="chip sophie-chip">${x}</button>`).join("")}</div>
-  <textarea id="sophieText" rows="3" placeholder="例：啱啱收到朋友過數38蚊 ／ 聽晚7點提我銅鑼灣食飯"></textarea>
-  <button class="primary" id="sophieGo" style="width:100%">交低俾 Sophie</button>`);
+  <div class="speech-box">Alex，直接用廣東話講想做咩，我自動分派俾啱嘅同事即刻做！</div>
+  <div class="wide-chat-card">
+    <div class="chip-row">${["收到朋友過數38蚊","食午飯洗咗65蚊","搵餐廳","睇股票","今日運動打卡","算今日運程"].map(x=>`<button type="button" class="chip sophie-chip">${x}</button>`).join("")}</div>
+    <div class="chat-composer">
+      <textarea id="sophieText" rows="2" placeholder="例：啱啱收到朋友過數38蚊 ／ 聽晚7點提我銅鑼灣食飯"></textarea>
+      <button type="button" class="chat-send-btn" id="sophieGo">➤ 交低</button>
+    </div>
+  </div>`);
   if(window.OneCorp3D)OneCorp3D.present($("#sheetPresentStage"),byId("sophie"));
-  $$(".sophie-chip").forEach(b=>b.onclick=()=>{$("#sophieText").value=b.textContent});
+  $$(".sophie-chip").forEach(b=>b.onclick=()=>{const inp=$("#sophieText");if(inp){inp.value=b.textContent;inp.focus()}});
   $("#sophieGo").onclick=()=>{const v=$("#sophieText").value.trim();if(!v)return;
     createTask(assign(v),v,true)}};
-$("#sheetClose").onclick=()=>$("#sheet").classList.add("hidden");
-$("#sheet").addEventListener("click",e=>{if(e.target.id==="sheet")$("#sheet").classList.add("hidden")});
+const closeSheetModal=()=>{
+  const card=$("#sheet .sheet-card");
+  if(card)card.classList.remove("report-fs");
+  $("#sheet").classList.add("hidden");
+  if(!$("#view-people")?.classList.contains("active")&&window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
+  else if($("#view-people")?.classList.contains("active")&&(peopleTab==="簡報"||peopleTab==="吩咐")){
+    const c=byId(selectedId);if(c&&window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
+  }
+};
+$("#sheetClose").onclick=closeSheetModal;
+$("#sheet").addEventListener("click",e=>{if(e.target.id==="sheet")closeSheetModal()});
 const hour=new Date().getHours();
 $("#greet").textContent=(hour<12?"早晨":hour<18?"午安":"晚安")+"，Alex";
 {const d=new Date(),wk="日一二三四五六"[d.getDay()];
@@ -1916,6 +2720,18 @@ window.__onecorpMergePendingDrafts=incoming=>{
   }
   if(added>0)store.set("drafts",drafts);
   return added;
+};
+window.__onecorpGetWatchSymbols=()=>getAllTrackedSymbols();
+window.__onecorpGetPaperPortfolio=()=>paperPortfolio;
+window.__onecorpMergePendingPaper=incoming=>{
+  if(!incoming||typeof incoming!=="object")return;
+  if(!(Number(incoming.initialCash)>0))return;
+  const curDate=String(paperPortfolio?.lastRunDate||"");
+  const incDate=String(incoming.lastRunDate||"");
+  if(!curDate||incDate>=curDate){
+    paperPortfolio=Object.assign(defaultPaperPortfolio(),incoming);
+    store.set("paperPortfolio",paperPortfolio);
+  }
 };
 window.__onecorpMergePendingHealth=incomingMap=>{
   if(!incomingMap||typeof incomingMap!=="object")return;
@@ -1969,6 +2785,8 @@ window.__onecorpHydrateFromCloud=function(cloudData){
   if(Array.isArray(cloudData.expenses)){expenses=cloudData.expenses;saveLocal("expenses",expenses)}
   if(Array.isArray(cloudData.watch)){watch=cloudData.watch;saveLocal("watch",watch)}
   if(Array.isArray(cloudData.holdings)){holdings=cloudData.holdings;saveLocal("holdings",holdings)}
+  if(cloudData.paperPortfolio&&typeof cloudData.paperPortfolio==="object"&&!Array.isArray(cloudData.paperPortfolio)){paperPortfolio=Object.assign(defaultPaperPortfolio(),cloudData.paperPortfolio);saveLocal("paperPortfolio",paperPortfolio)}
+  if(cloudData.baziProfile&&typeof cloudData.baziProfile==="object"&&!Array.isArray(cloudData.baziProfile)){baziProfile=Object.assign(defaultBaziProfile(),cloudData.baziProfile);saveLocal("baziProfile",baziProfile)}
   if(Array.isArray(cloudData.calendar)){calendarEvents=cloudData.calendar;saveLocal("calendar",calendarEvents)}
   if(Array.isArray(cloudData.commuteAlerts)){commuteAlerts=cloudData.commuteAlerts;saveLocal("commuteAlerts",commuteAlerts)}
   if(cloudData.healthLogs&&typeof cloudData.healthLogs==="object"&&!Array.isArray(cloudData.healthLogs)){healthLogs=cloudData.healthLogs;saveLocal("healthLogs",healthLogs)}

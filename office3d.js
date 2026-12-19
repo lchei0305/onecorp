@@ -43,7 +43,7 @@ function shade(c,f){const r=Math.min(255,((c>>16)&255)*f),g=Math.min(255,((c>>8)
  b=Math.min(255,(c&255)*f);return `rgb(${r|0},${g|0},${b|0})`}
 function canvasTex(w,h,draw){const cv=document.createElement("canvas");cv.width=w;cv.height=h;
  draw(cv.getContext("2d"),w,h);const t=new THREE.CanvasTexture(cv);
- t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return t}
+ t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=8;t.minFilter=THREE.LinearMipmapLinearFilter;t.magFilter=THREE.LinearFilter;return t}
 /* 11 distinct celebrity-inspired facial archetypes: big luminous eyes, high refined nose, small delicate lips */
 const FACE={
  claire:  {fw:.81,fh:1.13,jawW:.64,chinY:-.214,eyeW:1.06,eyeH:1.12,tilt:.09,browArch:1.14,browThick:.72,browTilt:.05,lipW:1.00,lipFull:1.08,smile:1.10,blush:.48,noseW:.80,noseL:1.02,wing:1.0,aegyo:.8},
@@ -1840,25 +1840,329 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    renderer.render(scene,camera)})();
  office={renderer,scene,camera};
 }
-function present(el,c){
+function stopPresent(){
  if(presenter){presenter.stop();presenter=null}
+}
+function present(el,c){
+ stopPresent();
  if(!el||!c)return;
  el.innerHTML="";
- const img=document.createElement("img");
- img.className="portrait-stage-img";
- img.src=`/assets/colleagues/${encodeURIComponent(c.id||"sophie")}.jpg?v=2`;
- img.alt=c.name||"Colleague";
- img.referrerPolicy="no-referrer";
- img.decoding="async";
- img.onerror=()=>{
-   img.remove();
-   const fb=document.createElement("div");
-   fb.style.cssText="display:grid;place-items:center;width:100%;height:100%;color:#f5d9a0;font-weight:800;font-size:20px;";
-   fb.textContent=c.name||"OneCorp";
-   el.appendChild(fb);
+ if(!window.THREE||!LOOK[c.id]){
+  const img=document.createElement("img");
+  img.className="portrait-stage-img";
+  img.src=`/assets/colleagues/${encodeURIComponent(c.id||"sophie")}.jpg?v=2`;
+  img.alt=c.name||"Colleague";
+  img.referrerPolicy="no-referrer";
+  el.appendChild(img);
+  presenter={stop(){}};
+  return;
+ }
+
+ const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false,powerPreference:"high-performance"});
+ const soft=isSoftGl(renderer);
+ renderer.outputColorSpace=THREE.SRGBColorSpace;
+ renderer.toneMapping=THREE.ACESFilmicToneMapping;
+ renderer.toneMappingExposure=1.06;
+ renderer.setPixelRatio(soft?1:Math.min(window.devicePixelRatio||2,2.5));
+ renderer.shadowMap.enabled=!soft;
+ renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+ renderer.domElement.style.cssText="display:block;width:100%;height:100%;touch-action:pan-y;cursor:grab;";
+ el.appendChild(renderer.domElement);
+
+ const scene=new THREE.Scene();
+ scene.background=new THREE.Color(0x140d07);
+ scene.fog=new THREE.Fog(0x160e08,7.5,16);
+
+ /* Full-body executive aisle framing showing OneCorp neon sign, skyline window, desks & red carpet */
+ const camera=new THREE.PerspectiveCamera(39,1,0.1,26);
+ camera.position.set(0,1.42,3.15);
+ camera.lookAt(0,1.02,-0.25);
+
+ /* Warm evening executive office lighting + crisp face fill */
+ scene.add(new THREE.HemisphereLight(0xffe9cc,0x2a1a0e,0.92));
+ const keyLight=new THREE.DirectionalLight(0xffe4bc,1.35);
+ keyLight.position.set(2.2,4.2,3.4);
+ if(!soft){
+  keyLight.castShadow=true;
+  keyLight.shadow.mapSize.set(1024,1024);
+  keyLight.shadow.camera.near=0.5;keyLight.shadow.camera.far=12;
+  keyLight.shadow.camera.left=-3.2;keyLight.shadow.camera.right=3.2;
+  keyLight.shadow.camera.top=3.2;keyLight.shadow.camera.bottom=-1.2;
+  keyLight.shadow.bias=-0.0007;
+ }
+ scene.add(keyLight);
+ const warmCeiling=new THREE.PointLight(0xffb868,1.15,11);
+ warmCeiling.position.set(0,3.1,0.5);
+ scene.add(warmCeiling);
+ const faceFill=new THREE.PointLight(0xfff1dc,0.72,6);
+ faceFill.position.set(-0.9,1.65,2.2);
+ scene.add(faceFill);
+ const signGlow=new THREE.PointLight(0x7ee83a,0.45,5.5);
+ signGlow.position.set(0,2.45,-2.35);
+ scene.add(signGlow);
+
+ /* 1. Warm oak wood plank floor + gold-trimmed red aisle carpet */
+ const floorTex=canvasTex(512,512,g=>{
+  g.fillStyle="#7e5224";g.fillRect(0,0,512,512);
+  for(let j=0;j<10;j++){
+   g.fillStyle=j%2?"#8a5a29":"#73491e";
+   g.fillRect(0,j*52,512,52);
+   g.fillStyle="rgba(45,24,8,.38)";
+   g.fillRect(0,j*52,512,2);
+  }
+ });
+ floorTex.wrapS=floorTex.wrapT=THREE.RepeatWrapping;
+ floorTex.repeat.set(3,3);
+ const floor=new THREE.Mesh(
+  new THREE.PlaneGeometry(11,9),
+  new THREE.MeshStandardMaterial({map:floorTex,roughness:.74})
+ );
+ floor.rotation.x=-Math.PI/2;
+ floor.position.set(0,0,-0.4);
+ floor.receiveShadow=true;
+ scene.add(floor);
+
+ /* Gold-trimmed deep crimson aisle carpet running down center */
+ const carpetBorder=new THREE.Mesh(
+  new THREE.BoxGeometry(1.52,0.014,6.4),
+  new THREE.MeshStandardMaterial({color:0xb58b42,roughness:.62,metalness:.14})
+ );
+ carpetBorder.position.set(0,0.007,-0.2);
+ carpetBorder.receiveShadow=true;
+ scene.add(carpetBorder);
+ const carpetCore=new THREE.Mesh(
+  new THREE.BoxGeometry(1.36,0.02,6.25),
+  new THREE.MeshStandardMaterial({color:0x681c17,roughness:.92})
+ );
+ carpetCore.position.set(0,0.012,-0.2);
+ carpetCore.receiveShadow=true;
+ scene.add(carpetCore);
+
+ /* 2. Warm dark walnut back wall + panoramic night city skyline window */
+ const woodWallMat=new THREE.MeshStandardMaterial({color:0x4a2f18,roughness:.76});
+ const backWallL=new THREE.Mesh(new THREE.BoxGeometry(2.6,4.2,0.18),woodWallMat);
+ backWallL.position.set(-3.3,2.0,-3.1);scene.add(backWallL);
+ const backWallR=new THREE.Mesh(new THREE.BoxGeometry(2.6,4.2,0.18),woodWallMat);
+ backWallR.position.set(3.3,2.0,-3.1);scene.add(backWallR);
+ const backWallTop=new THREE.Mesh(new THREE.BoxGeometry(9.2,1.15,0.20),woodWallMat);
+ backWallTop.position.set(0,3.25,-3.08);scene.add(backWallTop);
+ const backWallBot=new THREE.Mesh(new THREE.BoxGeometry(9.2,0.86,0.20),woodWallMat);
+ backWallBot.position.set(0,0.43,-3.08);scene.add(backWallBot);
+
+ /* Subtle warm slatted wood side walls */
+ [-3.6,3.6].forEach(sx=>{
+  const sw=new THREE.Mesh(new THREE.BoxGeometry(0.16,4.2,7.2),woodWallMat);
+  sw.position.set(sx,2.0,0.2);scene.add(sw);
+ });
+
+ /* Crisp panoramic night city skyline canvas texture */
+ const skyTex=canvasTex(1024,512,(g,w,h)=>{
+  const bg=g.createLinearGradient(0,0,0,h);
+  bg.addColorStop(0,"#050811");
+  bg.addColorStop(0.58,"#0a111f");
+  bg.addColorStop(1,"#18151b");
+  g.fillStyle=bg;g.fillRect(0,0,w,h);
+  /* tiny stars */
+  g.fillStyle="rgba(255,250,235,.45)";
+  for(let i=0;i<42;i++){
+   const sx=(i*97)%w,sy=(i*43)%Math.floor(h*.45);
+   g.fillRect(sx,sy,1.6,1.6);
+  }
+  /* layered dark skyscraper silhouettes + warm golden office windows */
+  const bldgs=[
+   [10,165,68],[84,115,74],[164,195,62],[232,96,86],[326,150,70],
+   [402,82,92],[502,135,76],[586,74,88],[680,158,72],[758,108,82],
+   [848,142,74],[928,118,88]
+  ];
+  bldgs.forEach(([bx,by,bw],bi)=>{
+   g.fillStyle=bi%2?"#0d1422":"#111a2a";
+   g.fillRect(bx,by,bw,h-by);
+   const cols=Math.max(3,Math.floor((bw-12)/12));
+   const rows=Math.max(4,Math.floor((h-by-18)/18));
+   for(let r=0;r<rows;r++){
+    for(let col=0;col<cols;col++){
+     const hash=(bi*31+r*17+col*13)%11;
+     if(hash>5)continue;
+     g.fillStyle=hash===0?"#ffdf8e":(hash<=2?"#e8b35a":"rgba(245,198,107,.45)");
+     g.fillRect(bx+8+col*12,by+12+r*18,7,9);
+    }
+   }
+  });
+  /* window mullion shadows */
+  g.fillStyle="#1a120a";
+  [256,512,768].forEach(mx=>g.fillRect(mx-5,0,10,h));
+ });
+ const windowPane=new THREE.Mesh(
+  new THREE.PlaneGeometry(5.1,2.05),
+  new THREE.MeshBasicMaterial({map:skyTex})
+ );
+ windowPane.position.set(0,1.82,-3.14);
+ scene.add(windowPane);
+ /* Dark bronze window frame */
+ const frameMat=new THREE.MeshStandardMaterial({color:0x1b1510,roughness:.52});
+ [-2.55,0,2.55].forEach(fx=>{
+  const bar=new THREE.Mesh(new THREE.BoxGeometry(0.08,2.1,0.08),frameMat);
+  bar.position.set(fx,1.82,-3.04);scene.add(bar);
+ });
+ [0.82,2.84].forEach(fy=>{
+  const hbar=new THREE.Mesh(new THREE.BoxGeometry(5.2,0.08,0.10),frameMat);
+  hbar.position.set(0,fy,-3.04);scene.add(hbar);
+ });
+
+ /* 3. Iconic glowing neon-green-framed "OneCorp" wall sign above skyline */
+ const signMesh=new THREE.Mesh(
+  new THREE.PlaneGeometry(1.75,0.34),
+  new THREE.MeshBasicMaterial({map:signTexture()})
+ );
+ signMesh.position.set(0,2.38,-2.95);
+ scene.add(signMesh);
+
+ /* 4. Flanking warm executive desks left & right (authentic OneCorp office depth) */
+ [-1.95,1.95].forEach((dx,idx)=>{
+  const d=deskUnit({id:idx===0?"marcus":"nathan"});
+  d.position.set(dx,0,-1.15);
+  d.rotation.y=idx===0?0.12:-0.12;
+  d.scale.setScalar(0.86);
+  scene.add(d);
+ });
+
+ /* 5. Crisp articulated full-body 3D colleague standing on the red carpet */
+ const person=buildPerson(c.id);
+ const maxAniso=renderer.capabilities.getMaxAnisotropy?renderer.capabilities.getMaxAnisotropy():8;
+ person.traverse(o=>{
+  if(o.isMesh){
+   o.castShadow=!soft;
+   o.receiveShadow=!soft;
+   if(o.material&&o.material.map){
+    o.material.map.anisotropy=Math.min(16,maxAniso);
+    o.material.map.needsUpdate=true;
+   }
+  }
+ });
+ setPose(person,0,0);
+ person.position.set(0,0.02,0.18);
+ person.scale.setScalar(1.06);
+ scene.add(person);
+
+ /* Interactive drag-to-turn + tap-to-wave/greet */
+ let dragActive=false,dragStartX=0,dragStartYaw=0,targetYaw=0,currentYaw=0,movedPx=0;
+ let greetTimer=1.2;
+ const dom=renderer.domElement;
+ const onDown=e=>{
+  dragActive=true;movedPx=0;
+  dragStartX=e.clientX??(e.touches&&e.touches[0]?e.touches[0].clientX:0);
+  dragStartYaw=targetYaw;
+  dom.style.cursor="grabbing";
  };
- el.appendChild(img);
- presenter={stop(){}};
+ const onMove=e=>{
+  if(!dragActive)return;
+  const cx=e.clientX??(e.touches&&e.touches[0]?e.touches[0].clientX:dragStartX);
+  const dx=cx-dragStartX;
+  movedPx=Math.max(movedPx,Math.abs(dx));
+  targetYaw=Math.max(-1.15,Math.min(1.15,dragStartYaw+dx*0.011));
+ };
+ const onUp=()=>{
+  if(!dragActive)return;
+  dragActive=false;
+  dom.style.cursor="grab";
+  if(movedPx<8)greetTimer=1.35;
+ };
+ dom.addEventListener("pointerdown",onDown);
+ window.addEventListener("pointermove",onMove);
+ window.addEventListener("pointerup",onUp);
+ window.addEventListener("pointercancel",onUp);
+
+ function resize(){
+  const w=Math.max(1,el.clientWidth||340),h=Math.max(1,el.clientHeight||300);
+  camera.aspect=w/h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w,h,false);
+ }
+ resize();
+ const ro=new ResizeObserver(resize);
+ ro.observe(el);
+
+ const u=person.userData;
+ const clock=new THREE.Clock();
+ const isCalm=c.id==="vance"||c.id==="harrison"||c.id==="alan";
+ const isEnergetic=c.id==="ryan"||c.id==="sophie"||c.id==="lucas";
+ let elapsed=0,alive=true,rafId=0;
+
+ (function loop(){
+  if(!alive)return;
+  rafId=requestAnimationFrame(loop);
+  if(!el.isConnected){stopPresent();return}
+  const dt=Math.min(0.05,clock.getDelta());
+  elapsed+=dt;
+  const t=elapsed;
+
+  if(!dragActive){
+   const idleYaw=Math.sin(t*(isCalm?.42:.62))*0.09;
+   targetYaw=THREE.MathUtils.damp(targetYaw,idleYaw,2.4,dt);
+  }
+  currentYaw=THREE.MathUtils.damp(currentYaw,targetYaw,8.5,dt);
+  person.rotation.y=currentYaw;
+
+  const breath=Math.sin(t*(isEnergetic?2.4:1.85));
+  u.hips.position.y=0.94+breath*0.009+(isEnergetic?Math.abs(Math.sin(t*2.4))*0.006:0);
+  u.hips.rotation.z=Math.sin(t*0.72)*0.020;
+  u.hips.rotation.x=Math.sin(t*0.95)*0.014;
+
+  u.legs.L.hip.rotation.x=0.02;u.legs.R.hip.rotation.x=-0.02;
+  u.legs.L.knee.rotation.x=0.03;u.legs.R.knee.rotation.x=0.03;
+
+  const nodWave=Math.sin(t*1.45)*0.042+Math.sin(t*0.62)*0.028;
+  u.head.rotation.x=-0.02+nodWave+(greetTimer>0?Math.sin(greetTimer*Math.PI*2.2)*0.08:0);
+  u.head.rotation.y=Math.sin(t*0.85)*0.11-currentYaw*0.28;
+  u.head.rotation.z=Math.sin(t*0.68+0.7)*0.042;
+
+  if(greetTimer>0){
+   greetTimer=Math.max(0,greetTimer-dt);
+   const env=Math.sin(Math.min(1,greetTimer/1.35)*Math.PI);
+   const waveOsc=Math.sin(t*11.5)*0.22;
+   u.arms.R.sh.rotation.x=-0.45-env*1.65;
+   u.arms.R.sh.rotation.z=0.18+env*(0.52+waveOsc);
+   u.arms.R.el.rotation.x=-0.35-env*0.85;
+   u.arms.L.sh.rotation.x=-0.22+Math.sin(t*1.2)*0.06;
+   u.arms.L.sh.rotation.z=-0.16;
+   u.arms.L.el.rotation.x=-0.42+Math.sin(t*1.4)*0.08;
+  }else{
+   const gestCycle=Math.sin(t*(isCalm?0.85:1.25));
+   const gestR=Math.max(0,gestCycle);
+   const gestL=Math.max(0,-gestCycle);
+   u.arms.R.sh.rotation.x=-0.16-gestR*(isCalm?0.36:0.52)+Math.sin(t*2.1)*0.04;
+   u.arms.R.sh.rotation.z=0.16+gestR*0.14;
+   u.arms.R.el.rotation.x=-0.34-gestR*(isCalm?0.58:0.74)+Math.sin(t*2.6)*0.07;
+
+   u.arms.L.sh.rotation.x=-0.14-gestL*(isCalm?0.28:0.44)+Math.cos(t*1.9)*0.04;
+   u.arms.L.sh.rotation.z=-0.16-gestL*0.12;
+   u.arms.L.el.rotation.x=-0.32-gestL*(isCalm?0.52:0.66)+Math.cos(t*2.3)*0.06;
+  }
+
+  renderer.render(scene,camera);
+ })();
+
+ presenter={
+  stop(){
+   if(!alive)return;
+   alive=false;
+   cancelAnimationFrame(rafId);
+   ro.disconnect();
+   dom.removeEventListener("pointerdown",onDown);
+   window.removeEventListener("pointermove",onMove);
+   window.removeEventListener("pointerup",onUp);
+   window.removeEventListener("pointercancel",onUp);
+   scene.traverse(o=>{
+    if(o.geometry)o.geometry.dispose();
+    if(o.material){
+     if(Array.isArray(o.material))o.material.forEach(m=>{if(m.map)m.map.dispose();m.dispose()});
+     else{if(o.material.map)o.material.map.dispose();o.material.dispose()}
+    }
+   });
+   renderer.dispose();
+   if(dom&&dom.parentNode)dom.remove();
+  }
+ };
 }
 
 /* ---- 私人影院（3D 階梯影廳：11 位同事行入坐低、5 種反應動畫、後上方視角） ---- */
@@ -2270,5 +2574,5 @@ function closeCinema(immediate,onDone){
  else cinemaCtrl.walkOut(onDone);
 }
 
-window.OneCorp3D={initOffice,present,openCinema,closeCinema,LOOK};
+window.OneCorp3D={initOffice,present,stopPresent,openCinema,closeCinema,LOOK};
 })();

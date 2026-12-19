@@ -1648,9 +1648,11 @@
     const calendar = getCalendarEvents();
     const duties = typeof window.__onecorpGetDuties === "function" ? window.__onecorpGetDuties() : [];
     const commuteAlerts = getCommuteAlerts();
+    const watchSymbols = typeof window.__onecorpGetWatchSymbols === "function" ? window.__onecorpGetWatchSymbols() : [];
+    const paperPortfolio = typeof window.__onecorpGetPaperPortfolio === "function" ? window.__onecorpGetPaperPortfolio() : null;
     await apiJson("/api/push/sync-reminders", {
       method: "POST",
-      body: { calendar, duties, commuteAlerts },
+      body: { calendar, duties, commuteAlerts, watchSymbols, paperPortfolio },
     });
   }
 
@@ -2319,14 +2321,34 @@
     return data;
   }
 
-  /* ---- Ryan Apple Health UI (daily view — setup guide lives in Settings) ---- */
+  /* ---- Ryan Apple Health UI (daily view + backdating/editing any date) ---- */
+  let hlUi = { selectedDate: "", openEditor: false };
+  function hkDateShift(daysAgo) {
+    return new Date(Date.now() + 8 * 3600 * 1000 - daysAgo * 86400000).toISOString().slice(0, 10);
+  }
+
   function ryanHealthHtml(healthLogs, fitnessMap, today) {
     const h = (healthLogs && healthLogs[today]) || {};
     const done = Boolean(fitnessMap && fitnessMap[today]);
-    const recentDates = Object.keys(healthLogs || {})
+    const editDate = /^\d{4}-\d{2}-\d{2}$/.test(hlUi.selectedDate) ? hlUi.selectedDate : today;
+    const eh = (healthLogs && healthLogs[editDate]) || {};
+    const eDone = Boolean(fitnessMap && fitnessMap[editDate]);
+    const hasEditData = Boolean(
+      (healthLogs && healthLogs[editDate]) || (fitnessMap && fitnessMap[editDate])
+    );
+    const recentDates = Array.from(
+      new Set([
+        ...Object.keys(healthLogs || {}),
+        ...Object.keys(fitnessMap || {}).filter((k) => fitnessMap[k]),
+      ])
+    )
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
       .sort()
       .reverse()
-      .slice(0, 7);
+      .slice(0, 14);
+    const d0 = today;
+    const d1 = hkDateShift(1);
+    const d2 = hkDateShift(2);
 
     return `
       <div class="card">
@@ -2341,27 +2363,60 @@
         </div>
         ${h.sleepHours || h.workoutMinutes ? `<div class="kv"><span>睡眠／運動</span><b>${h.sleepHours ? h.sleepHours + " 小時" : "—"}｜${h.workoutMinutes ? h.workoutMinutes + " 分鐘" : "—"}</b></div>` : ""}
         <p style="margin-top:10px">今日建議：快走 20 分鐘＋深蹲 3 組。夜晚 20:00 習慣 check。</p>
-        <button type="button" class="${done ? "approve" : "primary"}" id="fitBtn2" style="width:100%">${done ? "今日已打卡 ✓" : "完成打卡"}</button>
+        <button type="button" class="${done ? "approve" : "primary"}" id="fitBtn2" style="width:100%">${done ? "今日已打卡 ✓" : "完成今日打卡"}</button>
         <p class="hint">累計打卡：${Object.keys(fitnessMap || {}).filter((k) => fitnessMap[k]).length} 日${h.syncedAt ? `｜最近同步：${esc(h.syncedAt)}` : ""}。</p>
 
-        <details class="conv" style="margin-top:8px">
-          <summary>手動補記今日健康數據</summary>
-          <div class="be-sim-grid" style="margin-top:8px">
-            <label><small>步數</small><input id="hlSteps" type="number" placeholder="例：8500" value="${esc(h.steps ?? "")}"></label>
-            <label><small>活動卡路里 (kcal)</small><input id="hlKcal" type="number" placeholder="例：420" value="${esc(h.activeKcal ?? "")}"></label>
-            <label><small>體重 (kg)</small><input id="hlWeight" type="number" step="0.1" placeholder="例：70.5" value="${esc(h.weightKg ?? "")}"></label>
-            <label><small>睡眠 (小時)</small><input id="hlSleep" type="number" step="0.1" placeholder="例：7.5" value="${esc(h.sleepHours ?? "")}"></label>
+        <details class="conv" id="hlEditDetails" style="margin-top:8px" ${hlUi.openEditor ? "open" : ""}>
+          <summary>補記／修改任何日子健康數據（目前：${esc(editDate === today ? "今日 " + editDate : editDate)}）</summary>
+          <div class="chip-row" style="margin-top:8px">
+            <button type="button" class="chip ${editDate === d0 ? "on" : ""}" data-hl-preset="${esc(d0)}">今日</button>
+            <button type="button" class="chip ${editDate === d1 ? "on" : ""}" data-hl-preset="${esc(d1)}">尋日</button>
+            <button type="button" class="chip ${editDate === d2 ? "on" : ""}" data-hl-preset="${esc(d2)}">前日</button>
           </div>
-          <button type="button" class="primary" id="hlSaveBtn" style="width:100%">儲存今日健康數據</button>
+          <label><small>揀選日期（支援補記／改任何過去日子）</small><input id="hlDate" type="date" value="${esc(editDate)}"></label>
+          <div class="be-sim-grid" style="margin-top:6px">
+            <label><small>步數</small><input id="hlSteps" type="number" inputmode="numeric" placeholder="例：8500" value="${esc(eh.steps ?? "")}"></label>
+            <label><small>活動卡路里 (kcal)</small><input id="hlKcal" type="number" inputmode="decimal" placeholder="例：420" value="${esc(eh.activeKcal ?? "")}"></label>
+            <label><small>體重 (kg)</small><input id="hlWeight" type="number" step="0.1" inputmode="decimal" placeholder="例：70.5" value="${esc(eh.weightKg ?? "")}"></label>
+            <label><small>睡眠 (小時)</small><input id="hlSleep" type="number" step="0.1" inputmode="decimal" placeholder="例：7.5" value="${esc(eh.sleepHours ?? "")}"></label>
+          </div>
+          <div class="form-grid-2" style="margin:6px 0 8px">
+            <label style="margin:0"><small>運動分鐘</small><input id="hlWorkMin" type="number" inputmode="numeric" placeholder="例：30" value="${esc(eh.workoutMinutes ?? "")}"></label>
+            <label style="margin:0"><small>當日運動打卡</small>
+              <select id="hlDone">
+                <option value="1" ${eDone ? "selected" : ""}>已打卡 ✓</option>
+                <option value="0" ${!eDone ? "selected" : ""}>未打卡</option>
+              </select>
+            </label>
+          </div>
+          <div class="btn-grid-2">
+            <button type="button" class="primary" id="hlSaveBtn" ${hasEditData ? "" : 'style="grid-column:1/-1"'}>儲存 ${esc(editDate)} 數據</button>
+            ${hasEditData ? `<button type="button" class="danger-ghost" id="hlDelBtn">刪除當日紀錄</button>` : ""}
+          </div>
         </details>
 
         ${
           recentDates.length
-            ? `<h4 style="margin-top:14px">最近 7 日健康記錄</h4>` +
+            ? `<h4 style="margin-top:14px">最近 14 日健康記錄（撳「改」即編輯）</h4>` +
               recentDates
                 .map((d) => {
-                  const x = healthLogs[d] || {};
-                  return `<div class="kv"><span>${esc(d)}</span><b>${x.steps ? Number(x.steps).toLocaleString() + " 步" : "—"}${x.activeKcal ? `・${x.activeKcal} kcal` : ""}${x.weightKg ? `・${x.weightKg}kg` : ""}</b></div>`;
+                  const x = (healthLogs && healthLogs[d]) || {};
+                  const dk = Boolean(fitnessMap && fitnessMap[d]);
+                  const parts = [];
+                  if (x.steps !== null && x.steps !== undefined) parts.push(Number(x.steps).toLocaleString() + " 步");
+                  if (x.activeKcal !== null && x.activeKcal !== undefined) parts.push(`${x.activeKcal} kcal`);
+                  if (x.weightKg !== null && x.weightKg !== undefined) parts.push(`${x.weightKg}kg`);
+                  if (x.sleepHours !== null && x.sleepHours !== undefined) parts.push(`瞓 ${x.sleepHours}h`);
+                  if (dk) parts.push("已打卡 ✓");
+                  return `<div class="ledger-row">
+                    <div class="ledger-info">
+                      <div class="ledger-line"><b>${esc(d)}</b>${d === today ? ' <span class="ledger-tag">今日</span>' : ""}</div>
+                      <small class="ledger-sub">${esc(parts.join("・") || "未有數值")}</small>
+                    </div>
+                    <div class="ledger-actions">
+                      <button type="button" class="mini-btn" data-hl-edit="${esc(d)}">改</button>
+                    </div>
+                  </div>`;
                 })
                 .join("")
             : ""
@@ -2410,28 +2465,78 @@
     });
   }
 
-  function bindRyanHealth(healthLogs, saveHealthLogs, toggleTodayFitness, today, refresh) {
+  function bindRyanHealth(healthLogs, saveHealthLogs, toggleTodayFitness, today, refresh, setFitnessDate) {
     bindPullPendingButton("pullHealthBtn");
     document.getElementById("fitBtn2")?.addEventListener("click", () => {
       toggleTodayFitness();
       refresh();
     });
+    document.getElementById("hlEditDetails")?.addEventListener("toggle", (e) => {
+      hlUi.openEditor = Boolean(e.currentTarget.open);
+    });
+    document.querySelectorAll("[data-hl-preset]").forEach((b) => {
+      b.onclick = () => {
+        hlUi.selectedDate = b.dataset.hlPreset || today;
+        hlUi.openEditor = true;
+        refresh();
+      };
+    });
+    document.getElementById("hlDate")?.addEventListener("change", (e) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) {
+        hlUi.selectedDate = e.target.value;
+        hlUi.openEditor = true;
+        refresh();
+      }
+    });
+    document.querySelectorAll("[data-hl-edit]").forEach((b) => {
+      b.onclick = () => {
+        hlUi.selectedDate = b.dataset.hlEdit || today;
+        hlUi.openEditor = true;
+        refresh();
+        document.getElementById("hlEditDetails")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      };
+    });
     document.getElementById("hlSaveBtn")?.addEventListener("click", () => {
+      const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(document.getElementById("hlDate")?.value || "")
+        ? document.getElementById("hlDate").value
+        : (hlUi.selectedDate || today);
       const readNum = (id) => {
         const v = document.getElementById(id)?.value;
         if (v === "" || v === undefined || v === null) return null;
         const n = Number(v);
         return Number.isFinite(n) && n >= 0 ? n : null;
       };
-      healthLogs[today] = {
-        date: today,
+      healthLogs[targetDate] = {
+        date: targetDate,
         steps: readNum("hlSteps"),
         activeKcal: readNum("hlKcal"),
         weightKg: readNum("hlWeight"),
         sleepHours: readNum("hlSleep"),
+        workoutMinutes: readNum("hlWorkMin"),
         syncedAt: new Date().toLocaleString("zh-HK"),
       };
       saveHealthLogs(healthLogs);
+      if (typeof setFitnessDate === "function") {
+        setFitnessDate(targetDate, document.getElementById("hlDone")?.value === "1");
+      }
+      hlUi.selectedDate = targetDate;
+      hlUi.openEditor = false;
+      refresh();
+    });
+    document.getElementById("hlDelBtn")?.addEventListener("click", (e) => {
+      const btn = e.currentTarget;
+      const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(document.getElementById("hlDate")?.value || "")
+        ? document.getElementById("hlDate").value
+        : (hlUi.selectedDate || today);
+      if (btn.dataset.armed !== "1") {
+        btn.dataset.armed = "1";
+        btn.textContent = "再撳確認刪除";
+        return;
+      }
+      delete healthLogs[targetDate];
+      saveHealthLogs(healthLogs);
+      if (typeof setFitnessDate === "function") setFitnessDate(targetDate, false);
+      hlUi.openEditor = false;
       refresh();
     });
   }
@@ -2444,6 +2549,7 @@
       const newDrafts = Array.isArray(data.drafts) ? data.drafts : [];
       const newHealth = data.health && typeof data.health === "object" ? data.health : {};
       const healthDates = Object.keys(newHealth);
+      const serverPaper = data.paperPortfolio && typeof data.paperPortfolio === "object" ? data.paperPortfolio : null;
       let mergedCount = 0;
 
       if (newDrafts.length && typeof window.__onecorpMergePendingDrafts === "function") {
@@ -2453,13 +2559,17 @@
         window.__onecorpMergePendingHealth(newHealth);
         mergedCount += healthDates.length;
       }
+      if (serverPaper && typeof window.__onecorpMergePendingPaper === "function") {
+        if (window.__onecorpMergePendingPaper(serverPaper)) mergedCount += 1;
+      }
 
-      if (newDrafts.length || healthDates.length) {
+      if (newDrafts.length || healthDates.length || serverPaper) {
         await apiJson("/api/shortcut/ack", {
           method: "POST",
           body: {
             draftIds: newDrafts.map((d) => d.id),
             healthDates,
+            ackPaper: Boolean(serverPaper),
           },
         });
       }

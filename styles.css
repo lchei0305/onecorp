@@ -1195,6 +1195,876 @@ nav{
   .hq-pending-section{margin-top:-26px}
 }
 
+/* ===== Master Vance BaZi 4-Pillar Grid & Animated Colleague Stage ===== */
+.bazi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}
+.bazi-pillar{background:rgba(255,255,255,.04);border:1px solid var(--border);border-radius:12px;padding:10px 6px;text-align:center}
+.bazi-pillar.active{border-color:rgba(227,180,92,.65);background:rgba(227,180,92,.10)}
+.bazi-pillar small{display:block;font-size:11px;color:var(--muted);margin-bottom:4px}
+.bazi-pillar b{display:block;font-size:20px;font-weight:800;letter-spacing:.08em;color:#f7f2e4}
+.bazi-pillar.active b{color:var(--gold-soft)}
+.bazi-els{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:13px;color:var(--muted);padding-top:6px;border-top:1px solid rgba(255,255,255,.08)}
+.bazi-els span{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:3px 9px}
+.bazi-els b{color:#e5e5ea;margin-left:3px}
+.bazi-score{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;background:rgba(227,180,92,.18);border:1px solid rgba(227,180,92,.55);color:var(--gold-soft);font-weight:800;font-size:14px;font-variant-numeric:tabular-nums}
+.present-stage canvas{display:block;width:100%;height:100%;-webkit-user-select:none;user-select:none}
 
+/* ===== Video-Matched Visual Briefing, Wide Dialogue & Full-Screen Report UI ===== */
 
+/* 1. Clean 3-column matte colleague selector grid (matches video 00:00-00:04) */
+.name-grid{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:9px;
+  margin:4px 0 14px;
+}
+.name-grid .roster-pill-btn{
+  display:flex;
+  flex-direction:row;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  min-height:48px;
+  padding:10px 8px;
+  background:#18191c;
+  border:1px solid #303238;
+  border-radius:12px;
+  color:#f2f4f7;
+  font-size:14.5px;
+  font-weight:700;
+  line-height:1.25;
+  text-align:center;
+  transition:background .15s ease,border-color .15s ease,color .15s ease,transform .12s ease;
+}
+.name-grid .roster-pill-btn:active{transform:scale(.98)}
+.name-grid .roster-pill-btn.on{
+  background:#34e0c8;
+  border-color:#34e0c8;
+  color:#041f1b;
+  box-shadow:0 4px 14px rgba(52,224,200,.24);
+}
+.name-grid .roster-pill-btn .roster-name{
+  width:auto;
+  max-width:100%;
+  font-size:14px;
+  font-weight:800;
+  color:inherit;
+}
+.name-grid .roster-pill-btn .cnt{
+  position:static;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:21px;
+  height:21px;
+  padding:0 5px;
+  border-radius:999px;
+  background:#34e0c8;
+  color:#041f1b;
+  font-size:11.5px;
+  font-weight:800;
+  line-height:1;
+  flex:0 0 auto;
+}
+.name-grid .roster-pill-btn.on .cnt{
+  background:#07362e;
+  color:#a8fff0;
+}
+
+/* Segmented tabs (簡報 / 吩咐 / 工作 & Report 4-tab bar) */
+.person-tabs{
+  display:flex;
+  background:#0c0d10;
+  border:1px solid #2b2d33;
+  border-radius:14px;
+  padding:4px;
+  gap:4px;
+  margin-bottom:12px;
+}
+.person-tabs button{
+  flex:1;
+  min-width:0;
+  min-height:44px;
+  padding:9px 4px;
+  border:0;
+  border-radius:10px;
+  background:transparent;
+  color:#c8ccd4;
+  font-size:14px;
+  font-weight:800;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.person-tabs button.on{
+  background:#34e0c8;
+  color:#041f1b;
+}
+
+/* 2. 3D Executive Office Stage + Crisp Bottom Nameplate */
+.present-wrap{
+  position:relative;
+  border-radius:14px;
+  overflow:hidden;
+  border:1px solid #35291e;
+  background:#24150a;
+}
+.present-stage{
+  height:286px;
+  border-radius:0;
+  background:#24150a;
+}
+.present-stage::after{
+  height:56px;
+  background:linear-gradient(180deg,rgba(14,9,5,0) 0%,rgba(14,9,5,.58) 100%);
+}
+.present-name{
+  position:absolute;
+  left:50%;
+  bottom:11px;
+  transform:translateX(-50%);
+  z-index:3;
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  padding:6px 14px;
+  border-radius:9px;
+  background:rgba(15,12,10,.88);
+  border:1px solid rgba(255,255,255,.16);
+  color:#ffffff;
+  font-size:14.5px;
+  font-weight:800;
+  white-space:nowrap;
+  max-width:92%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  box-shadow:0 4px 14px rgba(0,0,0,.45);
+}
+.present-name span{
+  color:#34e0c8;
+  font-size:12.5px;
+  font-weight:700;
+  margin-left:0;
+}
+
+/* 3. Full-Width Crisp White Speech Dialogue Box (matches video 00:03-00:11) */
+.speech-box{
+  width:100%;
+  background:#ffffff;
+  color:#111317;
+  border-radius:13px;
+  padding:15px 18px;
+  margin:12px 0;
+  font-size:16.5px;
+  font-weight:800;
+  line-height:1.5;
+  letter-spacing:-0.01em;
+  box-shadow:0 6px 20px rgba(0,0,0,.35);
+  word-break:break-word;
+}
+
+/* 4. Visual-First Slide Deck Card + Bespoke SVG Chart Stage */
+.deck-card{
+  background:#15171b;
+  border:1px solid #2b2e35;
+  border-radius:16px;
+  padding:16px;
+  margin-bottom:12px;
+}
+.vis-box{
+  background:#0d0f13;
+  border:1px solid #24272f;
+  border-radius:12px;
+  padding:12px 12px 8px;
+  margin-bottom:13px;
+}
+.vis-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-bottom:6px;
+}
+.vis-head b{
+  font-size:14px;
+  font-weight:800;
+  color:#f2f5f8;
+}
+.vis-head span{
+  font-size:12px;
+  font-weight:700;
+  color:#8e96a3;
+}
+.vis-head span.pos{color:#34e0c8}
+.vis-head span.neg{color:#ff7b72}
+.vis-svg{
+  display:block;
+  width:100%;
+  height:auto;
+  max-height:142px;
+}
+.deck-kicker-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin-bottom:8px;
+}
+.deck-kicker{
+  color:#34e0c8;
+  font-size:13.5px;
+  font-weight:800;
+  letter-spacing:.02em;
+}
+.deck-count{
+  color:#8e96a3;
+  font-size:13px;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+}
+.deck-headline{
+  color:#ffffff;
+  font-size:19px;
+  font-weight:800;
+  line-height:1.45;
+  margin-bottom:10px;
+}
+.deck-sub{
+  color:#9da5b2;
+  font-size:14px;
+  line-height:1.5;
+  margin:0 0 6px;
+}
+.deck-date{
+  color:#727a87;
+  font-size:12.5px;
+  margin:0;
+}
+.deck-pt-head{
+  display:flex;
+  align-items:baseline;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-bottom:8px;
+}
+.deck-pt-head b{
+  color:#ffffff;
+  font-size:19px;
+  font-weight:800;
+  line-height:1.35;
+}
+.deck-metric{
+  color:#34e0c8;
+  font-size:17px;
+  font-weight:800;
+  font-variant-numeric:tabular-nums;
+}
+.deck-body{
+  color:#d6dbe3;
+  font-size:15px;
+  line-height:1.55;
+  margin:0 0 13px;
+}
+.deck-link-btn{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  width:100%;
+  min-height:46px;
+  padding:11px 16px;
+  margin-bottom:14px;
+  border-radius:12px;
+  background:#34e0c8;
+  color:#041f1b;
+  font-size:15px;
+  font-weight:800;
+  text-decoration:none;
+}
+.deck-meter{
+  width:100%;
+  height:7px;
+  border-radius:999px;
+  background:#262930;
+  overflow:hidden;
+  margin-bottom:6px;
+}
+.deck-meter i{
+  display:block;
+  height:100%;
+  border-radius:999px;
+  background:#34e0c8;
+  transition:width .25s ease;
+}
+.deck-meter-note{
+  display:block;
+  color:#7f8794;
+  font-size:12px;
+  margin-bottom:4px;
+}
+.deck-pager{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:14px;
+  padding-top:12px;
+  border-top:1px solid #262930;
+}
+.deck-nav-btn{
+  min-height:42px;
+  padding:9px 14px;
+  border-radius:11px;
+  border:1px solid #30343c;
+  background:#1d2026;
+  color:#e8ecf2;
+  font-size:14px;
+  font-weight:800;
+  white-space:nowrap;
+}
+.deck-nav-btn.next{
+  background:#34e0c8;
+  border-color:#34e0c8;
+  color:#041f1b;
+}
+.deck-nav-btn:disabled{
+  opacity:.35;
+  cursor:default;
+}
+.deck-dots{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:5px;
+  flex-wrap:wrap;
+  min-width:0;
+}
+.deck-dot{
+  width:7px;
+  height:7px;
+  padding:0;
+  border:0;
+  border-radius:999px;
+  background:#3c4049;
+  transition:width .2s ease,background .2s ease;
+}
+.deck-dot.on{
+  width:18px;
+  background:#34e0c8;
+}
+
+/* 5. Work Tab Cards (matches video 00:00-00:02 & 00:04) */
+.work-quick-bar{
+  margin-top:8px;
+}
+.wk-toolbar{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:8px;
+  margin-bottom:12px;
+}
+.wk-tool-toggle{
+  width:100%;
+  min-height:44px;
+  padding:10px 14px;
+  border-radius:12px;
+  background:#181a1f;
+  border:1px solid #30333b;
+  color:#d9dee7;
+  font-size:14px;
+  font-weight:800;
+  text-align:center;
+}
+.wk-tool-toggle.on{
+  border-color:#34e0c8;
+  color:#34e0c8;
+  background:rgba(52,224,200,.10);
+}
+.work-card{
+  background:#14161a;
+  border:1px solid #2a2d34;
+  border-radius:16px;
+  padding:15px;
+  margin-bottom:12px;
+}
+.work-card.is-wait{
+  border-color:rgba(52,224,200,.34);
+  box-shadow:0 4px 18px rgba(0,0,0,.28);
+}
+.work-tags{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-bottom:8px;
+}
+.wk-st{
+  display:inline-flex;
+  align-items:center;
+  padding:3px 10px;
+  border-radius:8px;
+  font-size:12px;
+  font-weight:800;
+  line-height:1.3;
+  white-space:nowrap;
+}
+.wk-st.wait{
+  background:rgba(52,224,200,.18);
+  color:#34e0c8;
+  border:1px solid rgba(52,224,200,.45);
+}
+.wk-st.done{
+  background:rgba(52,224,200,.14);
+  color:#6af2dc;
+  border:1px solid rgba(52,224,200,.30);
+}
+.wk-meta{
+  color:#8f97a4;
+  font-size:12.5px;
+  font-weight:700;
+}
+.work-title{
+  margin:0 0 6px;
+  color:#ffffff;
+  font-size:17px;
+  font-weight:800;
+  line-height:1.4;
+}
+.work-prev{
+  margin:0 0 11px;
+  color:#bcc2cc;
+  font-size:14px;
+  line-height:1.5;
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
+.work-foot{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding-top:8px;
+  border-top:1px solid rgba(255,255,255,.07);
+}
+.wk-counts{
+  color:#8f97a4;
+  font-size:12.5px;
+  font-weight:700;
+}
+.wk-open-link{
+  background:none;
+  border:0;
+  padding:4px 2px;
+  color:#34e0c8;
+  font-size:13.5px;
+  font-weight:800;
+  white-space:nowrap;
+}
+.work-actions{
+  display:flex;
+  gap:9px;
+  margin-top:12px;
+}
+.wk-approve{
+  flex:1.75;
+  min-height:46px;
+  border-radius:12px;
+  background:#34e0c8;
+  color:#041f1b;
+  font-size:14.5px;
+  font-weight:800;
+  border:0;
+}
+.wk-sec{
+  flex:1;
+  min-height:46px;
+  border-radius:12px;
+  background:#1f2228;
+  border:1px solid #32363f;
+  color:#e5e9f0;
+  font-size:14px;
+  font-weight:800;
+}
+
+/* 6. Full-Screen Report Modal (matches video 00:05-00:23) */
+#sheet .sheet-card.report-fs{
+  width:100%;
+  max-width:580px;
+  height:96dvh;
+  max-height:96dvh;
+  padding:0;
+  overflow:hidden;
+  display:flex;
+  flex-direction:column;
+  background:#0a0b0e;
+  border-radius:20px 20px 0 0;
+  border-top:1px solid #2b2e35;
+}
+#sheet .sheet-card.report-fs > .close{
+  display:none;
+}
+#sheet .sheet-card.report-fs #sheetBody{
+  flex:1;
+  min-height:0;
+  display:flex;
+  flex-direction:column;
+}
+.rf-shell{
+  flex:1;
+  min-height:0;
+  display:flex;
+  flex-direction:column;
+  padding:14px 14px 0;
+}
+.rf-topbar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-bottom:10px;
+  flex:0 0 auto;
+}
+.rf-back-btn{
+  min-height:38px;
+  padding:6px 13px;
+  border-radius:999px;
+  background:#1a1c21;
+  border:1px solid #32363f;
+  color:#f2f5f8;
+  font-size:13.5px;
+  font-weight:800;
+  white-space:nowrap;
+}
+.rf-who{
+  flex:1;
+  min-width:0;
+  text-align:center;
+  font-size:13.5px;
+  color:#c8cdd6;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.rf-who b{color:#ffffff;font-weight:800}
+.rf-who span{color:#8e96a3}
+.rf-title{
+  margin:0 0 4px;
+  color:#ffffff;
+  font-size:18.5px;
+  font-weight:800;
+  line-height:1.35;
+  flex:0 0 auto;
+}
+.rf-subtitle{
+  margin:0 0 11px;
+  color:#9da5b2;
+  font-size:13.5px;
+  line-height:1.4;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  flex:0 0 auto;
+}
+.rf-shell .task-tabs{
+  flex:0 0 auto;
+  margin-bottom:10px;
+}
+.rf-scroll-cue{
+  text-align:center;
+  color:#8d95a3;
+  font-size:12.5px;
+  font-weight:700;
+  margin:0 0 9px;
+}
+.rf-content{
+  flex:1;
+  min-height:0;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  padding-bottom:14px;
+  display:flex;
+  flex-direction:column;
+}
+.rf-bottom-bar{
+  flex:0 0 auto;
+  display:flex;
+  align-items:center;
+  gap:10px;
+  padding:10px 0 calc(14px + env(safe-area-inset-bottom));
+  border-top:1px solid #24272f;
+  background:#0a0b0e;
+}
+.rf-coop-btn{
+  flex:0 0 auto;
+  min-width:96px;
+  min-height:46px;
+  padding:0 16px;
+  border-radius:12px;
+  background:#191b20;
+  border:1px solid #32363f;
+  color:#eef2f7;
+  font-size:14.5px;
+  font-weight:800;
+}
+.rf-primary-btn{
+  flex:1;
+  min-height:46px;
+  border-radius:12px;
+  background:#34e0c8;
+  color:#041f1b;
+  font-size:15px;
+  font-weight:800;
+  border:0;
+}
+.rf-reopen-btn{
+  flex:1;
+  min-height:46px;
+  border-radius:12px;
+  background:#1b1e24;
+  border:1px solid #333842;
+  color:#f2f5f8;
+  font-size:15px;
+  font-weight:800;
+}
+
+/* 7. Visual Table Attachment Cards (matches video 00:12-00:19) */
+.tbl-att-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  background:#15171c;
+  border:1px solid #2b2e36;
+  border-radius:14px;
+  padding:12px 13px;
+  margin-bottom:11px;
+}
+.tbl-att-info{
+  flex:1;
+  min-width:140px;
+}
+.tbl-att-info b{
+  display:block;
+  color:#ffffff;
+  font-size:14.5px;
+  font-weight:800;
+  margin-bottom:2px;
+}
+.tbl-att-info small{
+  color:#8f97a4;
+  font-size:12px;
+}
+.tbl-att-btns{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  flex-wrap:wrap;
+}
+.tbl-att-btns button{
+  min-height:38px;
+  padding:7px 12px;
+  border-radius:10px;
+  font-size:13px;
+  font-weight:800;
+}
+.tbl-card{
+  display:flex;
+  align-items:flex-start;
+  gap:13px;
+  background:#14161a;
+  border:1px solid #292c34;
+  border-radius:15px;
+  padding:14px;
+  margin-bottom:10px;
+}
+.tbl-badge{
+  width:42px;
+  height:42px;
+  border-radius:11px;
+  background:#34e0c8;
+  color:#041f1b;
+  font-size:19px;
+  font-weight:900;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex:0 0 auto;
+  margin-top:2px;
+}
+.tbl-card-main{
+  flex:1;
+  min-width:0;
+}
+.tbl-card-title{
+  display:block;
+  color:#ffffff;
+  font-size:15.5px;
+  font-weight:800;
+  line-height:1.38;
+  margin-bottom:5px;
+}
+.tbl-card-metric{
+  color:#34e0c8;
+  font-size:14.5px;
+  font-weight:800;
+  line-height:1.4;
+  margin-bottom:5px;
+}
+.tbl-card-desc{
+  margin:0 0 8px;
+  color:#b6bdc8;
+  font-size:13.5px;
+  line-height:1.48;
+  word-break:break-word;
+}
+.tbl-link-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:8px 13px;
+  border-radius:10px;
+  background:#34e0c8;
+  color:#041f1b;
+  font-size:13px;
+  font-weight:800;
+  text-decoration:none;
+}
+
+/* 8. Wide Spacious Chat Workspace & Bottom Composer (matches video 00:20-00:23) */
+.wide-chat-card{
+  background:#131519;
+  border:1px solid #2a2d35;
+  border-radius:16px;
+  padding:14px;
+  margin-top:10px;
+}
+.chat-workspace{
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  min-height:380px;
+}
+.chat-count-head{
+  color:#9da5b2;
+  font-size:13px;
+  font-weight:700;
+  margin:2px 0 10px;
+}
+.chat-thread{
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding-bottom:14px;
+}
+.chat-msg{
+  width:100%;
+  border-radius:14px;
+  padding:13px 15px;
+}
+.chat-msg.agent{
+  background:#181a1f;
+  border:1px solid #2c2f37;
+}
+.chat-msg.boss{
+  background:rgba(52,224,200,.13);
+  border:1px solid rgba(52,224,200,.42);
+}
+.chat-sender{
+  font-size:12.5px;
+  font-weight:800;
+  color:#8f97a4;
+  margin-bottom:5px;
+}
+.chat-msg.boss .chat-sender{
+  color:#34e0c8;
+}
+.chat-text{
+  color:#f2f5f8;
+  font-size:15.5px;
+  line-height:1.55;
+  word-break:break-word;
+}
+.chat-bottom-dock{
+  margin-top:auto;
+  padding-top:10px;
+  border-top:1px solid rgba(255,255,255,.07);
+}
+.chat-chips{
+  display:flex;
+  gap:7px;
+  overflow-x:auto;
+  padding-bottom:10px;
+  margin-bottom:4px;
+  -webkit-overflow-scrolling:touch;
+  scrollbar-width:none;
+}
+.chat-chips::-webkit-scrollbar{display:none}
+.chat-chips .chip{
+  flex:0 0 auto;
+  min-height:38px;
+  padding:8px 13px;
+  border-radius:999px;
+  background:#191b21;
+  border:1px solid #323640;
+  color:#e4e8ef;
+  font-size:13.5px;
+  font-weight:700;
+  white-space:nowrap;
+}
+.chat-composer{
+  display:flex;
+  align-items:stretch;
+  gap:8px;
+  width:100%;
+}
+.chat-composer textarea{
+  flex:1;
+  min-width:0;
+  min-height:56px;
+  max-height:132px;
+  margin:0;
+  padding:12px 14px;
+  border-radius:13px;
+  background:#16181d;
+  border:1px solid #343843;
+  color:#ffffff;
+  font-size:15.5px;
+  line-height:1.45;
+  resize:none;
+}
+.chat-composer textarea:focus{
+  outline:none;
+  border-color:#34e0c8;
+  box-shadow:0 0 0 2px rgba(52,224,200,.20);
+}
+.chat-send-btn{
+  flex:0 0 auto;
+  min-width:96px;
+  min-height:56px;
+  padding:0 16px;
+  border:0;
+  border-radius:13px;
+  background:#34e0c8;
+  color:#041f1b;
+  font-size:15px;
+  font-weight:800;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:5px;
+  white-space:nowrap;
+}
+
+@media(max-width:420px){
+  .name-grid .roster-pill-btn{min-height:46px;padding:9px 5px}
+  .name-grid .roster-pill-btn .roster-name{font-size:13.5px}
+  .present-stage{height:262px}
+  .speech-box{font-size:15.5px;padding:14px 15px}
+  .deck-headline,.deck-pt-head b{font-size:17.5px}
+  .chat-send-btn{min-width:86px;padding:0 12px;font-size:14px}
+}
 

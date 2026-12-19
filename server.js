@@ -1613,6 +1613,7 @@ app.get('/api/shortcut/pending', requireFirebaseAuth, (req, res) => {
   return res.json({
     drafts: Array.isArray(pending.drafts) ? pending.drafts : [],
     health: pending.health && typeof pending.health === 'object' ? pending.health : {},
+    paperPortfolio: pending.paperPortfolio && typeof pending.paperPortfolio === 'object' ? pending.paperPortfolio : null,
   });
 });
 
@@ -1629,6 +1630,9 @@ app.post('/api/shortcut/ack', requireFirebaseAuth, (req, res) => {
     for (const dt of healthDates) {
       delete pending.health[dt];
     }
+  }
+  if (body.ackPaper && pending.paperPortfolio) {
+    delete pending.paperPortfolio;
   }
   writeRuntimeJson('pending.json', pending);
   return res.json({ ok: true });
@@ -2132,14 +2136,36 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
         }))
     : (Array.isArray(existing.commuteAlerts) ? existing.commuteAlerts : []);
 
+  const rawWatchSyms = Array.isArray(body.watchSymbols) ? body.watchSymbols : null;
+  const watchSymbols = rawWatchSyms
+    ? Array.from(
+        new Set(
+          rawWatchSyms
+            .map((s) => String(s || '').trim().toUpperCase())
+            .filter((s) => /^[A-Z0-9.\-]{1,12}$/.test(s))
+        )
+      ).slice(0, 20)
+    : (Array.isArray(existing.watchSymbols) ? existing.watchSymbols : []);
+
+  const paperPortfolio = body.paperPortfolio && typeof body.paperPortfolio === 'object'
+    ? sanitizePaperPortfolio(body.paperPortfolio)
+    : (existing.paperPortfolio && typeof existing.paperPortfolio === 'object' ? existing.paperPortfolio : null);
+
   writeRuntimeJson('reminders.json', {
     events,
     duties,
     commuteAlerts,
+    watchSymbols,
+    paperPortfolio,
     sent: existing.sent && typeof existing.sent === 'object' ? existing.sent : {},
     updatedAt: new Date().toISOString(),
   });
-  return res.json({ ok: true, eventsCount: events.length, commuteAlertsCount: commuteAlerts.length });
+  return res.json({
+    ok: true,
+    eventsCount: events.length,
+    commuteAlertsCount: commuteAlerts.length,
+    watchSymbolsCount: watchSymbols.length,
+  });
 });
 
 async function handleCronWake(req, res) {
@@ -2262,12 +2288,709 @@ async function handleCronWake(req, res) {
     }
   }
 
-  writeRuntimeJson('reminders.json', { ...state, sent: sentMap });
-  return res.json({ ok: true, hkTime: hkTimeStr, checked, busChecked, sent: sentCount });
+  // 4) Check Finnhub breaking company news for Alex's watched stocks & send Web Push alerts
+  const watchSymbols = Array.isArray(state.watchSymbols) ? state.watchSymbols : [];
+  let newsChecked = 0;
+  const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
+  const paperState = state.paperPortfolio && typeof state.paperPortfolio === 'object'
+    ? sanitizePaperPortfolio(state.paperPortfolio)
+    : null;
+  const newsEnabled = !paperState || paperState.newsPush !== false;
+  if (fhKey && watchSymbols.length && newsEnabled) {
+    const checkSyms = watchSymbols.slice(0, 6);
+    for (const sym of checkSyms) {
+      try {
+        newsChecked++;
+        const items = await fetchFinnhubCompanyNews(sym, fhKey, 2);
+        const fresh = items.find((item) => {
+          const idKey = `news:${sym}:${item.id || item.url}`;
+          const ageMs = nowUtcMs - Number(item.datetime || 0) * 1000;
+          return item.headline && !sentMap[idKey] && ageMs >= 0 && ageMs <= 36 * 3600 * 1000;
+        });
+        if (fresh) {
+          const idKey = `news:${sym}:${fresh.id || fresh.url}`;
+          const r = await dispatchWebPush({
+            title: `Evelyn 關注股新聞：${sym}`,
+            body: `${fresh.headline}${fresh.source ? `（${fresh.source}）` : ''}`.slice(0, 140),
+            url: '/?view=tools&tool=watch',
+          });
+          if (r.sent > 0) sentCount += r.sent;
+          sentMap[idKey] = nowUtcMs;
+        }
+      } catch (err) {
+        console.error('Cron stock news error:', sym, err?.message || err);
+      }
+    }
+  }
+
+  // 5) Evelyn daily automatic virtual paper-trading cycle (Mon–Fri, once per trading day after HK 22:00)
+  let paperRan = false;
+  let updatedPaper = paperState;
+  const isWeekday = hkDayOfWeek >= 1 && hkDayOfWeek <= 5;
+  const afterUsOpen = hkMinOfDay >= 22 * 60 || hkMinOfDay <= 5 * 60;
+  if (
+    paperState &&
+    paperState.enabled &&
+    paperState.initialCash > 0 &&
+    isWeekday &&
+    afterUsOpen &&
+    paperState.lastRunDate !== hkDate &&
+    fhKey &&
+    getGeminiClient()
+  ) {
+    try {
+      const cycle = await runEvelynPaperCycle({
+        portfolio: paperState,
+        watchSymbols,
+        hkDate,
+      });
+      if (cycle && cycle.portfolio) {
+        paperRan = true;
+        updatedPaper = cycle.portfolio;
+        const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+        pending.paperPortfolio = updatedPaper;
+        writeRuntimeJson('pending.json', pending);
+
+        const retPct = updatedPaper.initialCash > 0
+          ? (((cycle.totalEquity - updatedPaper.initialCash) / updatedPaper.initialCash) * 100).toFixed(2)
+          : '0.00';
+        const tradeSummary = cycle.executedTrades.length
+          ? cycle.executedTrades.map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`).join('；')
+          : '今日維持觀望／持股不動';
+        const r = await dispatchWebPush({
+          title: `Evelyn 每日模擬投資報告（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
+          body: `${tradeSummary}｜模擬淨值 US$${cycle.totalEquity.toFixed(2)}`,
+          url: '/?view=tools&tool=watch',
+        });
+        if (r.sent > 0) sentCount += r.sent;
+        sentMap[`paper:${hkDate}`] = nowUtcMs;
+      }
+    } catch (err) {
+      console.error('Cron Evelyn paper-trade error:', err?.message || err);
+    }
+  }
+
+  writeRuntimeJson('reminders.json', {
+    ...state,
+    paperPortfolio: updatedPaper,
+    sent: sentMap,
+  });
+  return res.json({ ok: true, hkTime: hkTimeStr, checked, busChecked, newsChecked, paperRan, sent: sentCount });
 }
 
 app.get('/api/cron/run', requireCronToken, handleCronWake);
 app.post('/api/cron/run', requireCronToken, handleCronWake);
+
+/* ---- 5b. Evelyn Paper-Trading Simulator & Watched Stock News Alerts ---- */
+const EVELYN_CORE_UNIVERSE = ['NVDA', 'AAPL', 'MSFT', 'AMZN', 'GOOGL', 'META', 'QQQ', 'SPY'];
+
+function sanitizePaperPortfolio(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const initialCash = Math.max(0, Math.min(10_000_000, Number(src.initialCash) || 0));
+  const cash = Number.isFinite(Number(src.cash)) ? Math.max(0, Math.round(Number(src.cash) * 100) / 100) : initialCash;
+  const style = ['穩健', '平衡', '進取'].includes(String(src.style || '')) ? String(src.style) : '平衡';
+  const positions = Array.isArray(src.positions)
+    ? src.positions
+        .filter((p) => p && /^[A-Z0-9.\-]{1,12}$/.test(String(p.symbol || '').toUpperCase()) && Number(p.shares) > 0)
+        .slice(0, 30)
+        .map((p) => ({
+          symbol: String(p.symbol).toUpperCase(),
+          shares: Math.round(Number(p.shares) * 10000) / 10000,
+          avgCost: Math.max(0.01, Math.round(Number(p.avgCost) * 100) / 100),
+          lastPrice: Math.max(0.01, Math.round((Number(p.lastPrice) || Number(p.avgCost) || 1) * 100) / 100),
+          updatedAt: String(p.updatedAt || '').slice(0, 40),
+        }))
+    : [];
+  const trades = Array.isArray(src.trades)
+    ? src.trades
+        .filter((t) => t && t.symbol && (t.side === 'BUY' || t.side === 'SELL'))
+        .slice(0, 120)
+        .map((t) => ({
+          id: String(t.id || Date.now()),
+          date: String(t.date || '').slice(0, 20),
+          side: t.side === 'SELL' ? 'SELL' : 'BUY',
+          symbol: String(t.symbol).toUpperCase().slice(0, 12),
+          shares: Math.round((Number(t.shares) || 0) * 10000) / 10000,
+          price: Math.round((Number(t.price) || 0) * 100) / 100,
+          reason: String(t.reason || '').slice(0, 200),
+          pnl: Number.isFinite(Number(t.pnl)) ? Math.round(Number(t.pnl) * 100) / 100 : null,
+        }))
+    : [];
+  const dailyHistory = Array.isArray(src.dailyHistory)
+    ? src.dailyHistory
+        .filter((d) => d && /^\d{4}-\d{2}-\d{2}$/.test(String(d.date || '')) && Number.isFinite(Number(d.equity)))
+        .slice(-90)
+        .map((d) => ({ date: String(d.date), equity: Math.round(Number(d.equity) * 100) / 100 }))
+    : [];
+  return {
+    enabled: Boolean(src.enabled),
+    newsPush: src.newsPush !== false,
+    initialCash,
+    cash,
+    currency: 'USD',
+    style,
+    positions,
+    trades,
+    dailyHistory,
+    lastRunDate: String(src.lastRunDate || '').slice(0, 10),
+    lastRunAt: String(src.lastRunAt || '').slice(0, 40),
+    lastSummary: String(src.lastSummary || '').slice(0, 600),
+  };
+}
+
+async function fetchFinnhubQuoteRaw(symbol, apiKey) {
+  const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}`, {
+    headers: { 'X-Finnhub-Token': apiKey },
+  });
+  if (!r.ok) return null;
+  const q = await r.json().catch(() => null);
+  if (typeof q?.c !== 'number' || !Number.isFinite(q.c) || q.c <= 0) return null;
+  return {
+    symbol,
+    price: Math.round(q.c * 100) / 100,
+    changePct: typeof q.dp === 'number' && Number.isFinite(q.dp) ? Math.round(q.dp * 100) / 100 : 0,
+    high: typeof q.h === 'number' ? q.h : q.c,
+    low: typeof q.l === 'number' ? q.l : q.c,
+    prevClose: typeof q.pc === 'number' ? q.pc : q.c,
+  };
+}
+
+async function fetchFinnhubCompanyNews(symbol, apiKey, daysBack = 5) {
+  const from = isoDateOffset(-Math.max(1, Math.min(30, daysBack)));
+  const to = isoDateOffset(0);
+  const r = await fetch(
+    `https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}`,
+    { headers: { 'X-Finnhub-Token': apiKey } }
+  );
+  if (!r.ok) return [];
+  const arr = await r.json().catch(() => []);
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((n) => n && n.headline)
+    .sort((a, b) => (Number(b.datetime) || 0) - (Number(a.datetime) || 0))
+    .slice(0, 8)
+    .map((n) => ({
+      id: String(n.id || ''),
+      symbol,
+      headline: String(n.headline || '').trim().slice(0, 220),
+      summary: String(n.summary || '').trim().slice(0, 320),
+      source: String(n.source || '').trim().slice(0, 50),
+      url: String(n.url || '').trim(),
+      datetime: Number(n.datetime) || 0,
+      dateText: n.datetime
+        ? new Date(Number(n.datetime) * 1000).toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' })
+        : '',
+    }));
+}
+
+async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate }) {
+  const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
+  if (!fhKey) throw new Error('後端未設定 FINNHUB_API_KEY，未能取得真實報價執行模擬買賣。');
+  const ai = getGeminiClient();
+  if (!ai) throw new Error('後端未設定 GEMINI_API_KEY，未能執行 Evelyn 投資決策。');
+
+  const p = sanitizePaperPortfolio(portfolio);
+  if (!(p.initialCash > 0)) throw new Error('請先設定虛擬起動資金（例如 US$10,000）。');
+
+  const candidateSet = new Set();
+  for (const pos of p.positions) candidateSet.add(pos.symbol);
+  for (const s of (Array.isArray(watchSymbols) ? watchSymbols : [])) {
+    const clean = String(s || '').trim().toUpperCase();
+    if (/^[A-Z]{1,6}$/.test(clean)) candidateSet.add(clean);
+  }
+  for (const s of EVELYN_CORE_UNIVERSE) {
+    if (candidateSet.size >= 8) break;
+    candidateSet.add(s);
+  }
+  const symbols = Array.from(candidateSet).slice(0, 8);
+
+  const quotes = {};
+  const quoteResults = await Promise.allSettled(symbols.map((s) => fetchFinnhubQuoteRaw(s, fhKey)));
+  quoteResults.forEach((res) => {
+    if (res.status === 'fulfilled' && res.value) quotes[res.value.symbol] = res.value;
+  });
+  const quotedList = Object.values(quotes);
+  if (!quotedList.length) {
+    throw new Error('暫時未能從 Finnhub 取得有效美股實時報價，請稍後再試。');
+  }
+
+  const nowHk = new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' });
+  for (const pos of p.positions) {
+    if (quotes[pos.symbol]) {
+      pos.lastPrice = quotes[pos.symbol].price;
+      pos.updatedAt = nowHk;
+    }
+  }
+
+  const newsHeadlines = [];
+  const newsSyms = symbols.slice(0, 4);
+  const newsResults = await Promise.allSettled(newsSyms.map((s) => fetchFinnhubCompanyNews(s, fhKey, 4)));
+  newsResults.forEach((res) => {
+    if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+      res.value.slice(0, 2).forEach((n) => newsHeadlines.push(`[${n.symbol}] ${n.headline}`));
+    }
+  });
+
+  const decisionSchema = {
+    type: 'object',
+    properties: {
+      summary: { type: 'string' },
+      orders: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['BUY', 'SELL'] },
+            symbol: { type: 'string' },
+            amountUsd: { type: 'number' },
+            sellPercent: { type: 'number' },
+            reason: { type: 'string' },
+          },
+          required: ['action', 'symbol', 'reason'],
+        },
+      },
+    },
+    required: ['summary', 'orders'],
+  };
+
+  const posText = p.positions.length
+    ? p.positions.map((x) => `${x.symbol}: ${x.shares}股, 均價$${x.avgCost}, 現價$${x.lastPrice}`).join('\n')
+    : '（目前空倉）';
+  const quoteText = quotedList
+    .map((q) => `${q.symbol}: US$${q.price}（日變動 ${q.changePct >= 0 ? '+' : ''}${q.changePct}%）`)
+    .join('\n');
+
+  const promptText =
+    `今日日期：${hkDate}｜投資風格：${p.style}\n` +
+    `起始資金：US$${p.initialCash.toFixed(2)}｜可用現金：US$${p.cash.toFixed(2)}\n` +
+    `現有模擬持股：\n${posText}\n\n` +
+    `可交易美股實時真價（Finnhub）：\n${quoteText}\n\n` +
+    (newsHeadlines.length ? `最新新聞焦點：\n${newsHeadlines.join('\n')}\n\n` : '') +
+    '請以投資長 Evelyn 身份決定今日模擬倉操作（最多 2 筆買賣，若冇好機會可回傳空陣列 orders: [] 表示觀望）：\n' +
+    '- 風格「穩健」：偏重 SPY/QQQ/大型龍頭，單隻上限約 25% 總資產；\n' +
+    '- 風格「平衡」：龍頭＋增長股分散配置，單隻上限約 35%；\n' +
+    '- 風格「進取」：集中強勢股捕捉趨勢，單隻上限約 45%。\n' +
+    '- BUY 請填 amountUsd（不可超過可用現金）；SELL 請填 sellPercent（1–100，只可賣現有持股）。\n' +
+    '- 若目前接近空倉且有充裕現金，請建立 1–2 隻核心倉位起步。\n' +
+    '- 用香港繁體中文精簡交代 summary 同每筆 reason（唔好作虛假價格）。';
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-4-hydrogen',
+    system_instruction: '你係 OneCorp 投資長 Evelyn，管理老闆 Alex 嘅純模擬投資實驗倉（Paper Trading），只基於真實市價做理性倉位控制並回傳嚴格 JSON。',
+    input: promptText,
+    response_format: { type: 'text', mime_type: 'application/json', schema: decisionSchema },
+    generation_config: { thinking_level: 'low' },
+    store: false,
+  });
+
+  const decision = JSON.parse((interaction?.output_text || '{}').trim());
+  const orders = Array.isArray(decision.orders) ? decision.orders.slice(0, 3) : [];
+  const executedTrades = [];
+  const maxSingleRatio = p.style === '穩健' ? 0.30 : p.style === '進取' ? 0.50 : 0.38;
+
+  for (const ord of orders) {
+    const sym = String(ord.symbol || '').trim().toUpperCase();
+    const q = quotes[sym];
+    if (!q || !(q.price > 0)) continue;
+    const reason = String(ord.reason || '按市況調整倉位').trim().slice(0, 180);
+
+    if (ord.action === 'SELL') {
+      const idx = p.positions.findIndex((x) => x.symbol === sym);
+      if (idx < 0) continue;
+      const pos = p.positions[idx];
+      const pct = Math.max(10, Math.min(100, Number(ord.sellPercent) || 100));
+      const sellShares = pct >= 99 ? pos.shares : Math.round(pos.shares * (pct / 100) * 10000) / 10000;
+      if (!(sellShares > 0)) continue;
+      const proceeds = Math.round(sellShares * q.price * 100) / 100;
+      const pnl = Math.round((q.price - pos.avgCost) * sellShares * 100) / 100;
+      p.cash = Math.round((p.cash + proceeds) * 100) / 100;
+      if (sellShares >= pos.shares - 0.0001) {
+        p.positions.splice(idx, 1);
+      } else {
+        pos.shares = Math.round((pos.shares - sellShares) * 10000) / 10000;
+        pos.lastPrice = q.price;
+        pos.updatedAt = nowHk;
+      }
+      const tr = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: hkDate,
+        side: 'SELL',
+        symbol: sym,
+        shares: sellShares,
+        price: q.price,
+        reason,
+        pnl,
+      };
+      p.trades.unshift(tr);
+      executedTrades.push(tr);
+    } else if (ord.action === 'BUY') {
+      const currentEquity = p.cash + p.positions.reduce((s, x) => s + x.shares * x.lastPrice, 0);
+      const existing = p.positions.find((x) => x.symbol === sym);
+      const existingVal = existing ? existing.shares * q.price : 0;
+      const roomByCap = Math.max(0, currentEquity * maxSingleRatio - existingVal);
+      const desired = Math.max(0, Number(ord.amountUsd) || 0);
+      const spend = Math.round(Math.min(desired, p.cash, roomByCap) * 100) / 100;
+      if (spend < 25) continue;
+      const buyShares = Math.round((spend / q.price) * 10000) / 10000;
+      if (!(buyShares > 0)) continue;
+      const actualCost = Math.round(buyShares * q.price * 100) / 100;
+      if (actualCost > p.cash + 0.01) continue;
+      p.cash = Math.max(0, Math.round((p.cash - actualCost) * 100) / 100);
+      if (existing) {
+        const totShares = Math.round((existing.shares + buyShares) * 10000) / 10000;
+        existing.avgCost = Math.round(((existing.shares * existing.avgCost + actualCost) / totShares) * 100) / 100;
+        existing.shares = totShares;
+        existing.lastPrice = q.price;
+        existing.updatedAt = nowHk;
+      } else {
+        p.positions.push({
+          symbol: sym,
+          shares: buyShares,
+          avgCost: q.price,
+          lastPrice: q.price,
+          updatedAt: nowHk,
+        });
+      }
+      const tr = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: hkDate,
+        side: 'BUY',
+        symbol: sym,
+        shares: buyShares,
+        price: q.price,
+        reason,
+        pnl: null,
+      };
+      p.trades.unshift(tr);
+      executedTrades.push(tr);
+    }
+  }
+
+  p.trades = p.trades.slice(0, 120);
+  const holdingsValue = Math.round(p.positions.reduce((s, x) => s + x.shares * x.lastPrice, 0) * 100) / 100;
+  const totalEquity = Math.round((p.cash + holdingsValue) * 100) / 100;
+  p.lastRunDate = hkDate;
+  p.lastRunAt = nowHk;
+  p.lastSummary = String(decision.summary || (executedTrades.length ? '已完成模擬倉買賣調整。' : '今日觀望，維持現有倉位。')).slice(0, 500);
+  const histIdx = p.dailyHistory.findIndex((h) => h.date === hkDate);
+  if (histIdx >= 0) p.dailyHistory[histIdx].equity = totalEquity;
+  else p.dailyHistory.push({ date: hkDate, equity: totalEquity });
+  p.dailyHistory = p.dailyHistory.slice(-90);
+
+  return { portfolio: p, executedTrades, totalEquity, holdingsValue };
+}
+
+app.post('/api/evelyn/paper-trade', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const watchSymbols = Array.isArray(body.watchSymbols) ? body.watchSymbols : [];
+  try {
+    const result = await runEvelynPaperCycle({
+      portfolio: body.portfolio,
+      watchSymbols,
+      hkDate,
+    });
+    const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+    writeRuntimeJson('reminders.json', { ...state, paperPortfolio: result.portfolio });
+    if (body.pushNotify && result.executedTrades.length) {
+      const retPct = result.portfolio.initialCash > 0
+        ? (((result.totalEquity - result.portfolio.initialCash) / result.portfolio.initialCash) * 100).toFixed(2)
+        : '0.00';
+      const tradeStr = result.executedTrades
+        .map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`)
+        .join('；');
+      dispatchWebPush({
+        title: `Evelyn 模擬交易更新（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
+        body: `${tradeStr}｜淨值 US$${result.totalEquity.toFixed(2)}`,
+        url: '/?view=tools&tool=watch',
+      }).catch(() => {});
+    }
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    console.error('Evelyn paper-trade error:', err?.message || err);
+    return res.status(502).json({ error: err?.message || '執行 Evelyn 模擬投資失敗，請稍後再試。' });
+  }
+});
+
+app.post('/api/evelyn/news', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawSyms = Array.isArray(body.symbols) ? body.symbols : [];
+  const symbols = Array.from(
+    new Set(rawSyms.map((s) => String(s || '').trim().toUpperCase()).filter((s) => /^[A-Z0-9.\-]{1,12}$/.test(s)))
+  ).slice(0, 8);
+  if (!symbols.length) {
+    return res.status(400).json({ error: '請先加入至少一隻關注美股代號（例：NVDA、AAPL）。' });
+  }
+  const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
+  if (!fhKey) {
+    return res.status(503).json({ error: '後端未設定 FINNHUB_API_KEY，暫時未能讀取股票新聞。' });
+  }
+
+  try {
+    const results = await Promise.allSettled(symbols.map((s) => fetchFinnhubCompanyNews(s, fhKey, 7)));
+    const allNews = [];
+    results.forEach((r) => {
+      if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+        r.value.slice(0, 3).forEach((item) => allNews.push(item));
+      }
+    });
+    allNews.sort((a, b) => (b.datetime || 0) - (a.datetime || 0));
+    const topNews = allNews.slice(0, 12);
+
+    let pushed = 0;
+    if (body.pushNew && topNews.length) {
+      const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+      const sentMap = state.sent && typeof state.sent === 'object' ? { ...state.sent } : {};
+      const firstNew = topNews.find((n) => !sentMap[`news:${n.symbol}:${n.id || n.url}`]) || topNews[0];
+      if (firstNew) {
+        const pushRes = await dispatchWebPush({
+          title: `Evelyn 關注股新聞：${firstNew.symbol}`,
+          body: `${firstNew.headline}${firstNew.source ? `（${firstNew.source}）` : ''}`.slice(0, 140),
+          url: '/?view=tools&tool=watch',
+        });
+        pushed = pushRes.sent || 0;
+        sentMap[`news:${firstNew.symbol}:${firstNew.id || firstNew.url}`] = Date.now();
+        writeRuntimeJson('reminders.json', { ...state, sent: sentMap });
+      }
+    }
+
+    let digest = '';
+    const ai = getGeminiClient();
+    if (ai && topNews.length) {
+      try {
+        const lines = topNews.slice(0, 8).map((n) => `- [${n.symbol}] ${n.headline} (${n.source})`).join('\n');
+        const inter = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          system_instruction: '你係 OneCorp 投資長 Evelyn，用香港繁體中文寫 3–4 句超精簡重點，總結以下關注股票最新新聞對股價情緒影響，第一句以「結論先行：」開頭。',
+          input: lines,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
+        digest = (inter?.output_text || '').trim();
+      } catch {
+        // Optional AI digest
+      }
+    }
+
+    return res.json({
+      ok: true,
+      symbols,
+      news: topNews,
+      digest,
+      pushed,
+      fetchedAt: new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' }),
+    });
+  } catch (err) {
+    console.error('Evelyn news error:', err?.message || err);
+    return res.status(502).json({ error: '讀取股票新聞失敗，請稍後再試。' });
+  }
+});
+
+/* ---- 5c. Master Vance 時辰八字排盤 ＋ 算命詳批 ＋ 每日運程 ---- */
+const HEAVENLY_STEMS = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
+const EARTHLY_BRANCHES = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'];
+const ZODIAC_ANIMALS = ['鼠', '牛', '虎', '兔', '龍', '蛇', '馬', '羊', '猴', '雞', '狗', '豬'];
+const STEM_ELEMENT = { 甲: '木', 乙: '木', 丙: '火', 丁: '火', 戊: '土', 己: '土', 庚: '金', 辛: '金', 壬: '水', 癸: '水' };
+const BRANCH_ELEMENT = { 子: '水', 丑: '土', 寅: '木', 卯: '木', 辰: '土', 巳: '火', 午: '火', 未: '土', 申: '金', 酉: '金', 戌: '土', 亥: '水' };
+
+function gregorianToJdn(y, m, d) {
+  const a = Math.floor((14 - m) / 12);
+  const y2 = y + 4800 - a;
+  const m2 = m + 12 * a - 3;
+  return d + Math.floor((153 * m2 + 2) / 5) + 365 * y2 + Math.floor(y2 / 4) - Math.floor(y2 / 100) + Math.floor(y2 / 400) - 32045;
+}
+
+function computeBaZiChart(dateIso, hourNum) {
+  const m = String(dateIso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const year = parseInt(m[1], 10);
+  const month = parseInt(m[2], 10);
+  const day = parseInt(m[3], 10);
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  // Approximate solar term start days for each Chinese zodiac month (寅=Feb 4, 卯=Mar 6, ...)
+  const mmdd = month * 100 + day;
+  const baziYear = mmdd < 204 ? year - 1 : year;
+  const yearStemIdx = ((baziYear - 4) % 10 + 10) % 10;
+  const yearBranchIdx = ((baziYear - 4) % 12 + 12) % 12;
+
+  // Month branch (0=寅 .. 11=丑)
+  let mOffset = 11; // 丑 (Jan 6 – Feb 3)
+  if (mmdd >= 204 && mmdd < 306) mOffset = 0; // 寅
+  else if (mmdd >= 306 && mmdd < 405) mOffset = 1; // 卯
+  else if (mmdd >= 405 && mmdd < 506) mOffset = 2; // 辰
+  else if (mmdd >= 506 && mmdd < 606) mOffset = 3; // 巳
+  else if (mmdd >= 606 && mmdd < 707) mOffset = 4; // 午
+  else if (mmdd >= 707 && mmdd < 808) mOffset = 5; // 未
+  else if (mmdd >= 808 && mmdd < 908) mOffset = 6; // 申
+  else if (mmdd >= 908 && mmdd < 1008) mOffset = 7; // 酉
+  else if (mmdd >= 1008 && mmdd < 1107) mOffset = 8; // 戌
+  else if (mmdd >= 1107 && mmdd < 1207) mOffset = 9; // 亥
+  else if (mmdd >= 1207 || mmdd < 106) mOffset = 10; // 子
+  const monthBranchIdx = (mOffset + 2) % 12;
+  // 五虎遁月干：甲己丙作首(2), 乙庚戊為頭(4), 丙辛尋庚起(6), 丁壬壬位流(8), 戊癸甲上求(0)
+  const monthStemStart = [2, 4, 6, 8, 0][yearStemIdx % 5];
+  const monthStemIdx = (monthStemStart + mOffset) % 10;
+
+  // Day pillar via exact Julian Day Number (2000-01-01 JDN=2451545 -> 戊午 idx=54)
+  const jdn = gregorianToJdn(year, month, day);
+  const dayCycle = ((jdn + 49) % 60 + 60) % 60;
+  const dayStemIdx = dayCycle % 10;
+  const dayBranchIdx = dayCycle % 12;
+
+  // Hour pillar (12 時辰 + 五鼠遁時干)
+  let hourPillar = '未知時辰';
+  let hourStem = '';
+  let hourBranch = '';
+  const hasHour = Number.isInteger(hourNum) && hourNum >= 0 && hourNum <= 23;
+  if (hasHour) {
+    const hBranchIdx = Math.floor(((hourNum + 1) % 24) / 2); // 23-00 => 0(子)
+    const hourStemStart = [0, 2, 4, 6, 8][dayStemIdx % 5];
+    const hourStemIdx = (hourStemStart + hBranchIdx) % 10;
+    hourStem = HEAVENLY_STEMS[hourStemIdx];
+    hourBranch = EARTHLY_BRANCHES[hBranchIdx];
+    hourPillar = hourStem + hourBranch;
+  }
+
+  const yearPillar = HEAVENLY_STEMS[yearStemIdx] + EARTHLY_BRANCHES[yearBranchIdx];
+  const monthPillar = HEAVENLY_STEMS[monthStemIdx] + EARTHLY_BRANCHES[monthBranchIdx];
+  const dayPillar = HEAVENLY_STEMS[dayStemIdx] + EARTHLY_BRANCHES[dayBranchIdx];
+  const dayMaster = HEAVENLY_STEMS[dayStemIdx];
+  const dayMasterElement = STEM_ELEMENT[dayMaster];
+
+  const elements = { 金: 0, 木: 0, 水: 0, 火: 0, 土: 0 };
+  const chars = [
+    HEAVENLY_STEMS[yearStemIdx], EARTHLY_BRANCHES[yearBranchIdx],
+    HEAVENLY_STEMS[monthStemIdx], EARTHLY_BRANCHES[monthBranchIdx],
+    HEAVENLY_STEMS[dayStemIdx], EARTHLY_BRANCHES[dayBranchIdx],
+  ];
+  if (hasHour) chars.push(hourStem, hourBranch);
+  for (const ch of chars) {
+    const el = STEM_ELEMENT[ch] || BRANCH_ELEMENT[ch];
+    if (el) elements[el] += 1;
+  }
+
+  return {
+    birthDate: dateIso,
+    zodiac: ZODIAC_ANIMALS[yearBranchIdx],
+    yearPillar,
+    monthPillar,
+    dayPillar,
+    hourPillar,
+    dayMaster: `${dayMaster}（${dayMasterElement}）`,
+    elements,
+  };
+}
+
+app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const mode = body.mode === 'daily' ? 'daily' : 'chart';
+  const birthDate = String(body.birthDate || '').trim();
+  const gender = body.gender === '女' ? '女' : '男';
+  const question = String(body.question || '').trim().slice(0, 300);
+  const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.targetDate || '').trim())
+    ? String(body.targetDate).trim()
+    : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+
+  let hourNum = null;
+  if (body.birthHour !== undefined && body.birthHour !== null && body.birthHour !== '') {
+    const parsedH = Number(body.birthHour);
+    if (Number.isInteger(parsedH) && parsedH >= 0 && parsedH <= 23) hourNum = parsedH;
+  } else if (typeof body.birthTime === 'string' && /^\d{1,2}:\d{2}$/.test(body.birthTime.trim())) {
+    hourNum = parseInt(body.birthTime.split(':')[0], 10);
+  }
+
+  const chart = computeBaZiChart(birthDate, hourNum);
+  if (!chart) {
+    return res.status(400).json({ error: '請輸入正確嘅西曆出生日期（YYYY-MM-DD）。' });
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({ error: '後端未設定 GEMINI_API_KEY，暫時未能由 Master Vance 解盤。' });
+  }
+
+  const elStr = Object.entries(chart.elements).map(([k, v]) => `${k}${v}`).join('、');
+  const todayChart = computeBaZiChart(targetDate, 12);
+
+  try {
+    if (mode === 'daily') {
+      const dailySchema = {
+        type: 'object',
+        properties: {
+          score: { type: 'number' },
+          luckColor: { type: 'string' },
+          luckDir: { type: 'string' },
+          luckNumber: { type: 'string' },
+          suitable: { type: 'string' },
+          avoid: { type: 'string' },
+          report: { type: 'string' },
+        },
+        required: ['score', 'luckColor', 'luckDir', 'suitable', 'avoid', 'report'],
+      };
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        system_instruction:
+          '你係 OneCorp 風水命理師 Master Vance，精通傳統子平八字同流日干支生剋。用優雅自然嘅香港繁體中文回覆老闆 Alex，理性務實、唔迷信恐嚇，輸出嚴格 JSON。',
+        input:
+          `命主資料：Alex（${gender}），西曆出生 ${chart.birthDate}，生肖屬${chart.zodiac}\n` +
+          `四柱八字：年柱【${chart.yearPillar}】、月柱【${chart.monthPillar}】、日柱【${chart.dayPillar}】、時柱【${chart.hourPillar}】\n` +
+          `日主：${chart.dayMaster}｜五行分佈：${elStr}\n` +
+          `測算日期：${targetDate}（流日干支：${todayChart.yearPillar}年 ${todayChart.monthPillar}月 ${todayChart.dayPillar}日）\n` +
+          (question ? `老闆特別想問：${question}\n` : '') +
+          '請根據原局八字與今日流日干支作用，計算今日運程：\n' +
+          '- score：綜合運勢分數（55–98 整數）\n' +
+          '- luckColor：今日幸運顏色（簡短 2–6 字）\n' +
+          '- luckDir：今日吉方（例：東南／正北）\n' +
+          '- luckNumber：今日幸運數字（例：3、8）\n' +
+          '- suitable：今日宜（精簡 2–3 項）\n' +
+          '- avoid：今日忌（精簡 2–3 項）\n' +
+          '- report：第一行必為「結論先行：…」，其後分【事業與財運】【人緣與感情】【健康與心境】【Master Vance 溫馨提點】，精簡清晰。',
+        response_format: { type: 'text', mime_type: 'application/json', schema: dailySchema },
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+      const parsed = JSON.parse((interaction?.output_text || '{}').trim());
+      return res.json({
+        ok: true,
+        mode: 'daily',
+        targetDate,
+        todayPillar: `${todayChart.yearPillar}年 ${todayChart.monthPillar}月 ${todayChart.dayPillar}日`,
+        chart,
+        daily: {
+          score: Math.max(1, Math.min(100, Math.round(Number(parsed.score) || 78))),
+          luckColor: String(parsed.luckColor || '翠綠色').slice(0, 20),
+          luckDir: String(parsed.luckDir || '東南方').slice(0, 20),
+          luckNumber: String(parsed.luckNumber || '3、8').slice(0, 20),
+          suitable: String(parsed.suitable || '專注規劃、洽談合作').slice(0, 80),
+          avoid: String(parsed.avoid || '衝動消費、熬夜').slice(0, 80),
+          report: String(parsed.report || '').trim(),
+        },
+      });
+    }
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction:
+        '你係 OneCorp 風水命理師 Master Vance，精通子平八字與傳統命理。用自然香港繁體中文為老闆 Alex 進行專業八字詳批，語氣沉穩具啟發性、務實正面（唔恐嚇、只作文化與自我規劃參考）。\n' +
+        '格式：第一行必為「結論先行：一句話概括此命造核心格局與最大優勢。」\n' +
+        '之後分段落：\n【命局與日主性格】\n【五行喜忌與開運方向】\n【事業與財運格局】\n【感情人緣與健康養生】\n【2026 丙午流年重點與行動建議】',
+      input:
+        `命主資料：Alex（${gender}），西曆出生 ${chart.birthDate}，生肖屬${chart.zodiac}\n` +
+        `四柱八字：年柱【${chart.yearPillar}】、月柱【${chart.monthPillar}】、日柱【${chart.dayPillar}】、時柱【${chart.hourPillar}】\n` +
+        `日主：${chart.dayMaster}｜五行分佈：${elStr}\n` +
+        (question ? `老闆特別想了解：${question}` : '請幫老闆詳批一生八字格局與今年流年運勢。'),
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    });
+    const report = (interaction?.output_text || '').trim();
+    if (!report) return res.status(502).json({ error: 'Master Vance 暫時未能完成解盤，請稍後再試。' });
+    return res.json({ ok: true, mode: 'chart', chart, report });
+  } catch (err) {
+    console.error('Vance BaZi error:', err?.message || err);
+    return res.status(502).json({ error: 'Master Vance 排盤計算失敗，請稍後再試。' });
+  }
+});
 
 /* ---- 6. Existing Finnhub Endpoints ---- */
 app.get('/api/finnhub', requireFirebaseAuth, async (req, res) => {

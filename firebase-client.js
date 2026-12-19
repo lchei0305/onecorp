@@ -48,6 +48,8 @@ const ALLOWED_KEYS = new Set([
   'healthLogs',
   'pushPrefs',
   'agentMemories',
+  'paperPortfolio',
+  'baziProfile',
 ]);
 
 const LIST_LIMITS = {
@@ -68,6 +70,8 @@ const MAP_LIMITS = {
   dutyRan: 500,
   healthLogs: 400,
   pushPrefs: 20,
+  paperPortfolio: 40,
+  baziProfile: 40,
 };
 
 const OperationType = {
@@ -293,7 +297,7 @@ async function hydrateUserData(user) {
   const q = query(
     collection(db, 'users', uid, 'data'),
     where('ownerId', '==', uid),
-    limit(20)
+    limit(30)
   );
 
   let snap;
