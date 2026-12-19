@@ -1569,6 +1569,22 @@ app.post('/api/health/sync', requireShortcutToken, (req, res) => {
     syncedAt: new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' }),
   };
 
+  const hasAnyMetric =
+    entry.steps !== null ||
+    entry.activeKcal !== null ||
+    entry.weightKg !== null ||
+    entry.sleepHours !== null ||
+    entry.workoutMinutes !== null ||
+    Boolean(entry.workoutType);
+  if (!hasAnyMetric) {
+    return res.json({
+      ok: true,
+      ignored: true,
+      date: dateStr,
+      message: '未收到有效健康數值（如 iPhone 當時鎖咗機，Apple Health 會受私隱保護而讀唔到數）。',
+    });
+  }
+
   const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
   if (!pending.health || typeof pending.health !== 'object') pending.health = {};
   const prev = pending.health[dateStr] || {};

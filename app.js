@@ -1922,7 +1922,14 @@ window.__onecorpMergePendingHealth=incomingMap=>{
   let changed=false;
   for(const [dt,entry] of Object.entries(incomingMap)){
     if(!/^\d{4}-\d{2}-\d{2}$/.test(dt)||!entry||typeof entry!=="object")continue;
-    healthLogs[dt]=Object.assign({},healthLogs[dt]||{},entry);
+    const prev=healthLogs[dt]||{};
+    const merged={...prev,date:dt};
+    for(const k of ["steps","activeKcal","weightKg","sleepHours","workoutMinutes"]){
+      if(entry[k]!==null&&entry[k]!==undefined&&entry[k]!=="")merged[k]=entry[k];
+    }
+    if(entry.workoutType)merged.workoutType=entry.workoutType;
+    if(entry.syncedAt)merged.syncedAt=entry.syncedAt;
+    healthLogs[dt]=merged;
     changed=true;
   }
   if(changed)store.set("healthLogs",healthLogs);

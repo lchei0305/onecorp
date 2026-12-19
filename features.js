@@ -2222,11 +2222,11 @@
     } else {
       stepsHtml = `
         <ol>
-          <li>iPhone 原生「郵件（Mail）」App 登入你個 Gmail（收銀行／PayMe／AlipayHK 電郵）</li>
+          <li>iPhone 原生「郵件（Mail）」App 登入你個 Gmail（捷徑只由原生郵件 App 觸發，並非 Gmail App）</li>
           <li>開「捷徑」→「自動化」→「＋」→ 觸發揀<b>「電子郵件（Email）」</b></li>
-          <li>「主旨包含」填 <code>PayMe</code>、<code>AlipayHK</code> 或 <code>轉數快</code> → 揀<b>「立即執行」</b></li>
+          <li><b>PayMe 建議用「寄件人」</b>揀 PayMe 電郵地址（因為「你已向 XXX 過數」主旨冇 PayMe 字眼！）；或者「主旨包含」填 <code>過數</code>（另可加 <code>付款</code>、<code>AlipayHK</code>、<code>轉數快</code>）→ 揀<b>「立即執行」</b></li>
           <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b> → 方式揀 <b>POST</b></li>
-          <li>JSON 內文填 Key <code>text</code>，Value 揀變數<b>「捷徑輸入」</b>（全背景送去 Marcus 起草稿，自動防重複！）</li>
+          <li>JSON 內文填 Key <code>text</code>，Value 揀變數<b>「捷徑輸入」</b>（全背景送去 Marcus 起草稿，自動防重複並自動略過增值！）</li>
         </ol>`;
     }
 
