@@ -209,13 +209,22 @@ if(!r.ok){say("廣東話 TTS 後端未接好（"+r.status+"），已保留文字
 const url=URL.createObjectURL(await r.blob());
 const audio=new Audio(url);await audio.play();
 say("廣東話 podcast 播放中。");return true}
-const voices=speechSynthesis?.getVoices()||[];
+let voices=speechSynthesis?.getVoices()||[];
+if(!voices.length&&typeof speechSynthesis!=="undefined"){
+  await new Promise(res=>{
+    let done=false;
+    const fin=()=>{if(!done){done=true;res()}};
+    speechSynthesis.onvoiceschanged=fin;
+    setTimeout(fin,600);
+  });
+  voices=speechSynthesis.getVoices()||[];
+}
 const yue=voices.find(v=>/yue|zh[-_]HK|cantonese|廣東/i.test(v.lang+" "+v.name));
 if(yue){
 const u=new SpeechSynthesisUtterance(text);u.voice=yue;u.lang=yue.lang;
 speechSynthesis.cancel();speechSynthesis.speak(u);
 say("用緊裝置廣東話聲（"+yue.name+"）播放。");return true}
-say("未接廣東話 TTS、裝置亦冇廣東話聲：唔會用普通話扮廣東話。請下載文字稿，或喺 config.js 填 cantoneseTtsEndpoint。");
+say("你部手機／瀏覽器暫時未安裝廣東話離線語音，你可以直接撳「下載文字稿」保存廣東話逐字稿。");
 return false}
 window.OneCorpExport={downloadPPT,downloadPDF,downloadScript,podcastScript,speakCantonese,download};
 })();

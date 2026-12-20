@@ -1677,9 +1677,10 @@
     const paperPortfolio = typeof window.__onecorpGetPaperPortfolio === "function" ? window.__onecorpGetPaperPortfolio() : null;
     const morningBriefing = getMorningBriefingPrefs();
     const budgetStats = typeof window.__onecorpGetBudgetStats === "function" ? window.__onecorpGetBudgetStats() : null;
+    const priceAlerts = typeof window.__onecorpGetPriceAlerts === "function" ? window.__onecorpGetPriceAlerts() : [];
     await apiJson("/api/push/sync-reminders", {
       method: "POST",
-      body: { calendar, duties, commuteAlerts, watchSymbols, paperPortfolio, morningBriefing, budgetStats },
+      body: { calendar, duties, commuteAlerts, watchSymbols, paperPortfolio, morningBriefing, budgetStats, priceAlerts },
     });
   }
 

@@ -219,12 +219,16 @@ function addAgentMemories(items,sourceName){
   return added;
 }
 function parseMonthlyBudget(){
+  const direct=Number(String(memorySeed?.monthlyBudget??"").replace(/[^\d.]/g,""));
+  if(Number.isFinite(direct)&&direct>=100)return Math.round(direct);
+  // Legacy fallback: only parse memorySeed.budget if explicitly monthly (>= 3000) so "二人約 HK$500" never mis-triggers
   const raw=String(memorySeed?.budget||"").replace(/,/g,"");
-  const matches=raw.match(/\d+(?:\.\d+)?/g);
-  if(!matches)return 0;
-  for(const m of matches){
-    const n=Number(m);
-    if(Number.isFinite(n)&&n>=500)return Math.round(n);
+  if(/月|每月|monthly/i.test(raw)){
+    const matches=raw.match(/\d+(?:\.\d+)?/g)||[];
+    for(const m of matches){
+      const n=Number(m);
+      if(Number.isFinite(n)&&n>=3000)return Math.round(n);
+    }
   }
   return 0;
 }
@@ -709,9 +713,10 @@ async function createTask(colleague,text,viaSophie,imageAttachment){
     ? false
     : (typeof aiRes?.needsApproval==="boolean" ? aiRes.needsApproval : isRedLineTask(colleague,displayText));
   task.status=needApproval?"等你批准":"已完成";
-  store.set("tasks",tasks);renderAll();openReport(task);
+  const openInChat=Boolean(exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
+  store.set("tasks",tasks);renderAll();openReport(task,openInChat?"對話":"簡報");
   return task}
-async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment){
+async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,opts){
   const c=byId(task.colleague)||COLLEAGUES[0];
   const cleanFb=String(fbText||"").trim()||(imageAttachment?"（附上相片／截圖）":"");
   if(!Array.isArray(task.chatLog)||!task.chatLog.length){
@@ -724,11 +729,11 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment){
   task.chatLog.push({role:"boss",text:cleanFb,at:Date.now(),...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})});
   task.status="進行中";
   store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
-  let needApproval=isRedLineTask(c,task.text+" "+cleanFb);
+  let needApproval=opts?.forceStatus?false:isRedLineTask(c,task.text+" "+cleanFb);
   let replyText="";
   let pushSetup=null;
   try{
-    const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${cleanFb}」\n請按老闆意見修訂匯報；如果老闆要求推送通知、附上相片，或提出記帳／行程／打卡／長期習慣，系統會自動執行。`,false,imageAttachment);
+    const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${cleanFb}」\n請按老闆意見修訂匯報；如果老闆已經批准叫你繼續、要求推送通知、附上相片，或提出記帳／行程／打卡／長期習慣，請即時執行並直接俾下一步行動結果。`,false,imageAttachment);
     if(aiRes&&aiRes.text){
       const exec=executeAgentActions(aiRes.actions||[],cleanFb,c.id,false);
       if(exec.actionType)task.actionType=exec.actionType;
@@ -738,7 +743,7 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment){
       const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
       replyText=aiRes.text+execNote+memNote;
       task.report=replyText;
-      if(typeof aiRes.needsApproval==="boolean")needApproval=aiRes.needsApproval;
+      if(!opts?.forceStatus&&typeof aiRes.needsApproval==="boolean")needApproval=aiRes.needsApproval;
     }else{
       replyText="已按老闆意見修訂："+cleanFb;
       task.report+="\n"+replyText;
@@ -748,7 +753,22 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment){
     task.report+="\n"+replyText;
   }
   task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:true,...(pushSetup?{pushSetup}:{})});
-  task.status=needApproval?"等你批准":"已完成";store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
+  task.status=opts?.forceStatus||(needApproval?"等你批准":"已完成");
+  store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
+}
+async function approveTaskAndContinue(task,afterRender){
+  if(!task)return;
+  task.status="已批准";
+  store.set("tasks",tasks);
+  renderAll();
+  openReport(task,"對話");
+  await reviseTaskWithFeedback(
+    task,
+    "老闆已批准！請即時按呢個方案推進下一步，列出具體行動同幫我跟進。",
+    ()=>{if(afterRender)afterRender();openReport(task,"對話")},
+    null,
+    {forceStatus:"已批准"}
+  );
 }
 function runDuty(c){
   const map={claire:"每日簡報：今日待批准、記帳草稿同自動工作狀態一次過總結。",
@@ -1313,7 +1333,7 @@ function renderPeople(){
       if(rp)rp.onclick=()=>{reportPage=Math.max(0,reportPage-1);renderPeople()};
       if(rn)rn.onclick=()=>{reportPage=Math.min(slides.length-1,reportPage+1);renderPeople()};
       $$("[data-deck-dot]").forEach(d=>d.onclick=()=>{reportPage=Number(d.dataset.deckDot)||0;renderPeople()});
-      const ab=$("#approveBtn");if(ab)ab.onclick=()=>{if(last){last.status="已批准";store.set("tasks",tasks);renderAll();renderPeople()}};
+      const ab=$("#approveBtn");if(ab)ab.onclick=()=>{if(last)approveTaskAndContinue(last,()=>renderPeople())};
       const ofr=$("#openFullReportBtn");if(ofr&&last)ofr.onclick=()=>{reportPage=0;openReport(last,"簡報")};
     }
     if(peopleTab==="吩咐"){
@@ -1361,7 +1381,7 @@ function renderPeople(){
     });
     $$("[data-wk-approve]").forEach(b=>b.onclick=()=>{
       const t=tasks.find(x=>String(x.id)===String(b.dataset.wkApprove));
-      if(t){t.status="已批准";store.set("tasks",tasks);renderAll();renderPeople()}
+      if(t)approveTaskAndContinue(t,()=>renderPeople());
     });
   }
 }
@@ -1623,49 +1643,46 @@ function watchHtml(){
     }).join(""):""}
   </div>
 
-  <p class="warn">唔虛構股價、唔操作真實證券戶口。登入並設定 Finnhub Secret 後會顯示真價、來源同時間。</p>
-  ${watch.length?`<button class="primary" id="finnhubBtn" style="width:100%">更新盯盤報價（Finnhub）</button>`:""}
+  <p class="hint" style="margin:0 0 8px">所有關注股報價一律來自 Finnhub 即時接口（絕唔畫假走勢圖、絕唔虛構價位）。</p>
+  ${watch.length?`<button class="primary" id="finnhubBtn" style="width:100%">更新全部關注股即時報價（Finnhub）</button>`:""}
   <p class="hint" id="finnhubStatus"></p>
-  ${watch.length?watch.map((w,i)=>`<div class="card"><b>${esc(w.code)}</b> ${w.price?`<span>${esc(w.price)}（${esc(w.source||"Finnhub")}・${esc(w.at||"")}）</span>`:'<span class="warn">價格未能核實</span>'}
-   <div class="kv"><span>建議買入區</span><b>${esc(w.buy)}</b></div>
-   <div class="kv"><span>目標賣出價</span><b>${esc(w.target)}</b></div>
-   <div class="kv"><span>止蝕</span><b>${esc(w.stop)}</b></div>
-   <div class="kv"><span>注碼</span><b>${esc(w.position)}</b></div>
-   <div class="kv"><span>最壞虧損</span><b>${esc(w.worst)}</b></div>
-   <div class="kv"><span>風險</span><b>${esc(w.risk)}</b></div>
-   <canvas class="spark" width="640" height="220" style="width:100%"></canvas>
-   <small>實線：歷史趨勢（示意，未接 Finnhub）；虛線：預測趨勢同範圍，<b>預測唔係保證</b>。</small>
-   <br><button data-delstock="${i}">移除</button></div>`).join(""):`<p class="hint">未有盯盤股票，喺下面輸入代號自己加入。</p>`}
-  <div class="row"><input id="stockCode" placeholder="股票代號 例 NVDA、AAPL"><button class="primary" id="addStock">加入盯盤</button></div>`}
-function drawSparks(){$$(".spark").forEach(cv=>{const g=cv.getContext("2d");g.clearRect(0,0,640,220);
-  g.strokeStyle="#3a3a3c";g.lineWidth=1;
-  [40,90,140,190].forEach(y=>{g.beginPath();g.moveTo(50,y);g.lineTo(620,y);g.stroke()});
-  g.fillStyle="#aeaeb2";g.font="20px sans-serif";
-  g.fillText("歷史",60,30);g.fillStyle="#e3b45c";g.fillText("預測（唔係保證）",430,30);
-  g.fillStyle="#aeaeb2";g.fillText("今日",345,214);
-  const hist=[160,148,154,128,136,112,118,96];
-  g.strokeStyle="#14b8a6";g.lineWidth=4;g.setLineDash([]);g.beginPath();
-  hist.forEach((y,i)=>i?g.lineTo(60+i*42,y):g.moveTo(60,y));g.stroke();
-  g.fillStyle="rgba(227,180,92,.14)";g.beginPath();
-  g.moveTo(354,96);g.lineTo(610,44);g.lineTo(610,150);g.closePath();g.fill();
-  g.strokeStyle="#e3b45c";g.setLineDash([9,8]);g.lineWidth=3;
-  [[354,96,610,44],[354,96,610,96],[354,96,610,150]].forEach(l=>{
-    g.beginPath();g.moveTo(l[0],l[1]);g.lineTo(l[2],l[3]);g.stroke()});
-  g.setLineDash([])})}
+  ${watch.length?watch.map((w,i)=>{
+    const hasNum=typeof w.rawPrice==="number"&&Number.isFinite(w.rawPrice)&&w.rawPrice>0;
+    const hasRange=hasNum&&typeof w.high==="number"&&typeof w.low==="number"&&w.high>w.low;
+    const pctPos=hasRange?Math.max(4,Math.min(96,Math.round(((w.rawPrice-w.low)/(w.high-w.low))*100))):50;
+    const chgCls=typeof w.changePct==="number"?numCls(w.changePct):"";
+    return`<div class="card watch-real-card">
+      <div class="ledger-head" style="margin-bottom:6px">
+        <b style="font-size:17px">${esc(w.code)}</b>
+        ${w.price?`<span class="${chgCls}" style="font-weight:800;font-size:15px">${esc(w.price)}</span>`:'<span class="warn">未更新報價</span>'}
+      </div>
+      ${hasRange?`<div class="watch-range-wrap">
+        <div class="watch-range-labels"><small>日低 US$${fmtNum(w.low,2)}</small><small>日高 US$${fmtNum(w.high,2)}</small></div>
+        <div class="watch-range-track"><span class="watch-range-dot" style="left:${pctPos}%"></span></div>
+      </div>`:""}
+      <div class="kv"><span>前收市價</span><b>${typeof w.prevClose==="number"&&w.prevClose>0?"US$"+fmtNum(w.prevClose,2):"—"}</b></div>
+      <div class="kv"><span>來源與時間</span><b>${w.at?`${esc(w.source||"Finnhub")} · ${esc(w.at)}`:"按上面掣即時拉取"}</b></div>
+      <div class="btn-grid-2" style="margin-top:8px">
+        <button type="button" data-watch-addhold="${esc(w.code)}">轉入解套追蹤</button>
+        <button type="button" class="danger-ghost" data-delstock="${i}">移除關注</button>
+      </div>
+    </div>`;
+  }).join(""):`<p class="hint">未有關注股票，喺下面輸入美股代號（例如 NVDA、AAPL）加入。</p>`}
+  <div class="row"><input id="stockCode" placeholder="股票代號 例 NVDA、AAPL"><button class="primary" id="addStock">加入關注</button></div>`}
 async function refreshFinnhub(){
   const st=$("#finnhubStatus"),ep=window.ONECORP_CONFIG?.finnhubEndpoint;
-  if(!ep){if(st)st.textContent="未接 Finnhub 後端：價格未能核實，唔虛構。填 config.js finnhubEndpoint（key 放後端 Secret）後再試。";return}
-  if(st)st.textContent="Finnhub 更新緊…";
+  if(!ep){if(st)st.textContent="未接 Finnhub 後端，暫未能更新報價。";return}
+  if(st)st.textContent="Finnhub 即時更新緊…";
   try{const headers={};
     if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken();if(tok)headers.Authorization="Bearer "+tok}
     for(const w of watch){
       const r=await fetch(ep+"?symbol="+encodeURIComponent(w.code),{headers});
       const q=await r.json().catch(()=>({}));
       if(!r.ok)throw new Error(q.error||("Finnhub endpoint "+r.status));
-      w.price=q.price;w.source=q.source||"Finnhub";w.at=q.at||new Date().toLocaleString("zh-HK")}
+      w.price=q.price;w.rawPrice=q.rawPrice??null;w.changePct=q.changePct??null;w.prevClose=q.prevClose??null;w.high=q.high??null;w.low=q.low??null;w.source=q.source||"Finnhub";w.at=q.at||new Date().toLocaleString("zh-HK")}
     store.set("watch",watch);renderAll();
-    const st2=$("#finnhubStatus");if(st2)st2.textContent="已更新：來源 Finnhub，時間 "+new Date().toLocaleString("zh-HK");
-  }catch(e){if(st)st.textContent="Finnhub 更新失敗："+e.message+"（價格未能核實）"}}
+    const st2=$("#finnhubStatus");if(st2)st2.textContent="已更新真實報價（Finnhub · "+new Date().toLocaleString("zh-HK")+"）";
+  }catch(e){if(st)st.textContent="Finnhub 更新失敗："+e.message}}
 
 /* ---- 解套追蹤（Evelyn 盯盤 × Marcus 風控 × Claire 總結）---- */
 function curPrefix(c){return({USD:"US$",HKD:"HK$",CNY:"CN¥"})[c]||(String(c||"USD")+" ")}
@@ -1867,6 +1884,7 @@ function openHoldingForm(existing){
       expandedHoldingId=item.id;
     }
     store.set("holdings",holdings);
+    window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
     $("#sheet").classList.add("hidden");
     renderTools();
   };
@@ -1952,8 +1970,8 @@ function breakevenHtml(){
             <label><small>買入區下限</small><input data-al-low="${h.id}" type="number" step="any" min="0" placeholder="未設" value="${esc(h.alertBuyLow??"")}"></label>
             <label><small>買入區上限</small><input data-al-high="${h.id}" type="number" step="any" min="0" placeholder="未設" value="${esc(h.alertBuyHigh??"")}"></label>
           </div>
-          <button data-al-save="${h.id}" style="width:100%">儲存價位提醒</button>
-          <p class="be-disclaimer">價位建議同預測唔係投資保證；到價只喺 App 內提示，目前未接後端即時推送。</p>
+          <button data-al-save="${h.id}" style="width:100%">儲存並同步到價推播提醒</button>
+          <p class="be-disclaimer">已接通後台定時檢查（配合手機通知中心＋背景喚醒，到價即自動彈 iPhone 通知；只作提醒，絕唔自動買賣）。</p>
           <h4>持股相關新聞${h.newsAt?`（更新：${esc(h.newsAt)}）`:""}</h4>
           ${newsBlock}
           <h4>事件日曆（業績／派息／法說會）</h4>
@@ -2047,8 +2065,9 @@ function bindBreakeven(){
     h.alertBuyLow=readPos(`[data-al-low="${id}"]`);
     h.alertBuyHigh=readPos(`[data-al-high="${id}"]`);
     store.set("holdings",holdings);
+    window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
     renderTools();
-    const st=$("#beStatus");if(st)st.textContent=`已儲存 ${h.code} 價位提醒（只限 App 內提示）。`;
+    const st=$("#beStatus");if(st)st.textContent=`已儲存 ${h.code} 到價提醒並同步去後台推播引擎！`;
   });
   $$("[data-sim-shares],[data-sim-budget],[data-sim-px]").forEach(inp=>{
     const id=Number(inp.dataset.simShares||inp.dataset.simBudget||inp.dataset.simPx);
@@ -2077,34 +2096,46 @@ function bindBreakeven(){
     holdings=holdings.filter(x=>x.id!==id);
     if(expandedHoldingId===id)expandedHoldingId=null;
     store.set("holdings",holdings);
+    window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
     renderTools();
   });
 }
+const SERVER_DUTY_IDS=new Set(["claire","marcus","ryan"]);
 function moreHtml(c,duty){
   let extra="";
-  if(c.id==="alan")extra=alanBookReaderHtml()+`<div class="card"><h3>教材庫</h3>
-    <div class="slide"><small>第 ${slideIdx+1}／${SLIDES.length} 頁</small><b>${SLIDES[slideIdx][0]}</b><p>${SLIDES[slideIdx][1]}</p></div>
-    <div class="row" style="margin-top:10px"><button id="slidePrev">上一頁</button><button id="slideNext">下一頁</button></div>
-    <h4>Podcast（廣東話）</h4><p class="hint">有廣東話文字稿；錄音只經廣東話 TTS 接口生成，冇廣東話聲就唔出聲，唔用普通話扮廣東話。</p>${exportRowHtml()}</div>`;
+  if(c.id==="alan")extra=alanBookReaderHtml();
   if(c.id==="lucas")extra=window.OneCorpFeatures?window.OneCorpFeatures.lucasStudioHtml(episodes):"";
   if(c.id==="ryan")extra=window.OneCorpFeatures?window.OneCorpFeatures.ryanHealthHtml(healthLogs,fitness,todayKey()):"";
   if(c.id==="marcus")extra=moneyHtml();
   if(c.id==="evelyn")extra=watchHtml();
   if(c.id==="vance")extra=vanceBaziHtml();
-  return`<div class="card"><h3>自動工作</h3>
-   <div class="duty"><div><b>${c.duty}</b><br><small>${esc(duty.schedule)}</small></div>
-   <button class="switch ${duty.on?"on":""}" id="dutyToggle"><i></i></button></div>
-   <label><small>時間表</small><select id="dutySchedule">
-   ${["每日 08:30","每日","交易時段","每晚 21:00 對數","朝早訓練／20:00 check","全日跟進","每星期一 08:30"].map(s=>`<option ${s===duty.schedule?"selected":""}>${s}</option>`).join("")}
-   </select></label>
-   <button class="primary" id="dutyRun" style="width:100%">即刻做</button></div>${extra}`}
+  if(SERVER_DUTY_IDS.has(c.id)){
+    return`<div class="card"><h3>後台定時自動提醒</h3>
+     <div class="duty"><div><b>${c.duty}</b><br><small>每日 ${esc(duty.schedule)} 後台自動推播</small></div>
+     <button class="switch ${duty.on?"on":""}" id="dutyToggle"><i></i></button></div>
+     <label><small>每日推播時間（香港時間）</small><select id="dutySchedule">
+     ${["每日 08:00","每日 08:30","每日 12:30","每日 20:00","每晚 21:00 對數","每日 22:00"].map(s=>`<option ${s===duty.schedule?"selected":""}>${s}</option>`).join("")}
+     </select></label>
+     <button class="primary" id="dutyRun" style="width:100%">立即執行一次</button></div>${extra}`;
+  }
+  const bgHint=c.id==="evelyn"
+    ? "Evelyn 嘅背景自動推播由下面「自動模擬倉」同「關注股新聞／到價提醒」控制。"
+    : c.id==="nathan"
+      ? "Nathan 嘅背景實時巴士推播由「工具 → 巴士」收工提醒控制。"
+      : `${c.name} 屬於即時應召專員，有需要隨時撳下面即刻開工。`;
+  return`<div class="card"><h3>即時開工</h3>
+    <p class="hint" style="margin:0 0 10px">${bgHint}</p>
+    <button class="primary" id="dutyRun" style="width:100%">即刻叫 ${esc(c.name)} 開工</button></div>${extra}`;
+}
 function bindMore(c){
   const duty=duties.find(d=>d.id===c.id);
-  $("#dutyToggle").onclick=()=>{duty.on=!duty.on;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderPeople();renderAll()};
-  $("#dutySchedule").onchange=e=>{duty.schedule=e.target.value;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderAll()};
-  $("#dutyRun").onclick=()=>runDuty(c);
-  if(c.id==="alan"){bindAlanBookReader();const slidePages=SLIDES.map(s=>({title:s[0],lines:[s[1]]}));bindExport(byId("alan"),slidePages,"Dr. Alan 教學");$("#slidePrev").onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderPeople()};
-    $("#slideNext").onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;renderPeople()}}
+  const dt=$("#dutyToggle");
+  if(dt&&duty)dt.onclick=()=>{duty.on=!duty.on;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderPeople();renderAll()};
+  const ds=$("#dutySchedule");
+  if(ds&&duty)ds.onchange=e=>{duty.schedule=e.target.value;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderAll()};
+  const dr=$("#dutyRun");
+  if(dr)dr.onclick=()=>runDuty(c);
+  if(c.id==="alan"){bindAlanBookReader()}
   if(c.id==="lucas"&&window.OneCorpFeatures)window.OneCorpFeatures.bindLucasStudio(episodes,v=>store.set("episodes",v),renderPeople);
   if(c.id==="ryan"&&window.OneCorpFeatures)window.OneCorpFeatures.bindRyanHealth(healthLogs,v=>store.set("healthLogs",v),()=>{fitness[todayKey()]=!fitness[todayKey()];store.set("fitness",fitness)},todayKey(),()=>{renderPeople();renderAll()},(dt,done)=>{if(done)fitness[dt]=true;else delete fitness[dt];store.set("fitness",fitness)});
   if(c.id==="marcus")bindMoney(()=>renderPeople());
@@ -2207,7 +2238,10 @@ function moneyHtml(){
      <div class="chip-row">${[20,50,100,200].map(n=>`<button class="chip amt-chip" data-amt="${n}">HK$${n}</button>`).join("")}</div>
    </details>
 
-   <h4>待確認草稿（${drafts.length}）</h4><div id="draftList">
+   <div class="gmp-sec-head" style="margin:12px 0 6px">
+     <h4 style="margin:0">待確認草稿（${drafts.length}）</h4>
+     ${drafts.filter(d=>d.status!=="疑似重複").length>=2?`<button type="button" class="primary compact-btn" id="confirmAllDraftsBtn">✓ 一鍵全部確認（${drafts.filter(d=>d.status!=="疑似重複").length}）</button>`:""}
+   </div><div id="draftList">
    ${drafts.map(d=>{
      const k=txnKind(d);
      const isEditing=String(editingDraftId)===String(d.id);
@@ -2342,12 +2376,27 @@ function bindMoney(refresh){
     editingDraftId=null;
     store.set("drafts",drafts);renderAll();refresh();
   });
+  const caBtn=$("#confirmAllDraftsBtn");
+  if(caBtn)caBtn.onclick=()=>{
+    const ok=[],keep=[];
+    for(const d of drafts){
+      if(d.status==="疑似重複")keep.push(d);
+      else{d.kind=txnKind(d);d.status="已入帳";ok.push(d)}
+    }
+    if(!ok.length)return;
+    drafts=keep;
+    expenses=[...ok,...expenses].sort((a,b)=>(b.at||0)-(a.at||0));
+    editingDraftId=null;
+    store.set("drafts",drafts);store.set("expenses",expenses);
+    window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+    renderAll();refresh();
+  };
   $$("[data-confirm]").forEach(b=>b.onclick=()=>{const i=drafts.findIndex(d=>d.id==b.dataset.confirm);
     if(i<0)return;
     const item=drafts.splice(i,1)[0];item.kind=txnKind(item);item.status="已入帳";
     if(String(editingDraftId)===String(item.id))editingDraftId=null;
     expenses.unshift(item);expenses.sort((a,b)=>(b.at||0)-(a.at||0));
-    store.set("drafts",drafts);store.set("expenses",expenses);renderAll();refresh()});
+    store.set("drafts",drafts);store.set("expenses",expenses);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderAll();refresh()});
   $$("[data-drop]").forEach(b=>b.onclick=()=>{
     if(String(editingDraftId)===String(b.dataset.drop))editingDraftId=null;
     drafts=drafts.filter(d=>d.id!=b.dataset.drop);store.set("drafts",drafts);renderAll();refresh()});
@@ -2372,14 +2421,13 @@ function bindMoney(refresh){
     if(dt)e.at=hkDateToTs(dt,e.at);
     expenses.sort((a,b)=>(b.at||0)-(a.at||0));
     editingExpId=null;
-    store.set("expenses",expenses);renderAll();refresh();
+    store.set("expenses",expenses);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderAll();refresh();
   });
   $$("[data-del-exp]").forEach(b=>b.onclick=()=>{
     if(String(editingExpId)===String(b.dataset.delExp))editingExpId=null;
-    expenses=expenses.filter(e=>e.id!=b.dataset.delExp);store.set("expenses",expenses);renderAll();refresh()});
+    expenses=expenses.filter(e=>e.id!=b.dataset.delExp);store.set("expenses",expenses);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderAll();refresh()});
 }
 function bindWatch(refresh){
-  drawSparks();
   $$("[data-goto-be]").forEach(b=>b.onclick=openBreakevenTab);
   const fb=$("#finnhubBtn");if(fb)fb.onclick=refreshFinnhub;
   const syncServer=()=>window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
@@ -2489,8 +2537,12 @@ function bindWatch(refresh){
   if(nc)nc.onclick=()=>runNewsCheck(false);
   if(np)np.onclick=()=>runNewsCheck(true);
   const add=$("#addStock");if(add)add.onclick=()=>{const code=$("#stockCode").value.trim().toUpperCase();if(!code)return;
-    watch.unshift({code,buy:"待分析",target:"—",stop:"—",position:"—",worst:"—",risk:"待 Marcus 評估"});
+    if(!watch.some(x=>x.code===code))watch.unshift({code,price:"",rawPrice:null,changePct:null,prevClose:null,high:null,low:null,source:"",at:""});
     store.set("watch",watch);syncServer();renderAll();refresh()};
+  $$("[data-watch-addhold]").forEach(b=>b.onclick=()=>{
+    const code=String(b.dataset.watchAddhold||"").toUpperCase();
+    openHoldingForm({id:null,code,name:"",currency:"USD",shares:"",avgCost:"",buyFee:0,dividends:0});
+  });
   $$("[data-delstock]").forEach(b=>b.onclick=()=>{watch.splice(+b.dataset.delstock,1);store.set("watch",watch);syncServer();refresh()})}
 let _armedDelId=null,_armedDelTimer=null;
 function bindDeleteTaskBtn(btn,taskId,onDeleted){
@@ -2641,6 +2693,12 @@ function openReport(task,tab){
     <p class="rf-subtitle">${esc(firstLine)}</p>
     ${tabs}
     <div class="rf-content">${body}</div>
+    <div id="rfCoopPicker" class="rf-coop-picker hidden">
+      <div class="rf-coop-head"><span>揀一位同事接力協作：</span><button type="button" id="rfCoopClose" class="rf-coop-close">✕</button></div>
+      <div class="rf-coop-grid">
+        ${COLLEAGUES.filter(x=>x.id!==c.id).map(x=>`<button type="button" class="rf-coop-item" data-coop-to="${x.id}"><b>${esc(x.name)}</b><small>${esc(x.role)}</small></button>`).join("")}
+      </div>
+    </div>
     <div class="rf-bottom-bar">
       <button type="button" class="rf-coop-btn" id="rfCoopBtn">⇄ 合作</button>
       ${bottomRightBtn}
@@ -2651,15 +2709,18 @@ function openReport(task,tab){
   $("#rfBackBtn").onclick=closeSheetModal;
   $$("[data-rtab]").forEach(b=>b.onclick=()=>openReport(task,b.dataset.rtab));
   bindExport(c,reportPages(c,task),c.name+" 匯報");
-  const ab=$("#approveBtn");if(ab)ab.onclick=()=>{task.status="已批准";store.set("tasks",tasks);renderAll();openReport(task)};
+  const ab=$("#approveBtn");if(ab)ab.onclick=()=>approveTaskAndContinue(task);
   const roBtn=$("#reopenTaskBtn");if(roBtn)roBtn.onclick=()=>{task.status="等你批准";store.set("tasks",tasks);renderAll();openReport(task)};
   const ga=$("#goActionTool");if(ga)ga.onclick=()=>{closeSheetModal();if(task.actionType==="bus"&&window.OneCorpFeatures?.openQuickBusLookup){window.OneCorpFeatures.openQuickBusLookup(task.busLookup?.route||"",task.busLookup?.stopKeyword||"");return}window.__onecorpOpenToolTab(task.actionType==="ledger"?"money":task.actionType==="calendar"?"calendar":task.actionType==="bus"?"trip":"fitness")};
-  const coop=$("#rfCoopBtn");
-  if(coop)coop.onclick=()=>{
-    const nextCol=c.id==="evelyn"?byId("marcus"):c.id==="marcus"?byId("claire"):byId("claire");
+  const coop=$("#rfCoopBtn"),coopBox=$("#rfCoopPicker"),coopClose=$("#rfCoopClose");
+  if(coop&&coopBox)coop.onclick=()=>coopBox.classList.toggle("hidden");
+  if(coopClose&&coopBox)coopClose.onclick=()=>coopBox.classList.add("hidden");
+  $$("[data-coop-to]").forEach(btn=>btn.onclick=()=>{
+    const nextCol=byId(btn.dataset.coopTo);
     if(!nextCol)return;
-    createTask(nextCol,`接力合作（來自 ${c.name}）：請基於「${task.text}」嘅結論「${firstLine.slice(0,90)}」，從你嘅專業角度補充分析同建議。`);
-  };
+    if(coopBox)coopBox.classList.add("hidden");
+    createTask(nextCol,`接力合作（來自 ${c.name}）：請基於「${task.text}」嘅結論「${firstLine.slice(0,110)}」，從你（${nextCol.role}）嘅專業角度補充分析同下一步建議。`);
+  });
   if(reportTab==="簡報"){
     requestAnimationFrame(()=>{
       const st=$("#sheetPresentStage");
@@ -2797,15 +2858,23 @@ function renderAll(){
    <button class="danger-ghost task-del-btn" data-pend-del="${t.id}">刪除</button></div></div>`}).join(""):"";
   $$("[data-pend-view]").forEach(b=>b.onclick=()=>{reportPage=0;openReport(tasks.find(t=>t.id==b.dataset.pendView),"簡報")});
   $$("[data-pend-approve]").forEach(b=>b.onclick=()=>{const t=tasks.find(t=>t.id==b.dataset.pendApprove);
-   t.status="已批准";store.set("tasks",tasks);renderAll()});
+    if(t)approveTaskAndContinue(t)});
   $$("[data-pend-del]").forEach(b=>bindDeleteTaskBtn(b,b.dataset.pendDel))}
   {const tDay=todayKey(),todayEvs=calendarEvents.filter(e=>e.date===tDay),hToday=healthLogs[tDay]||{};
-  $("#todayBox").innerHTML=`
-   <div class="kv"><span>今日行事曆</span><b>${todayEvs.length?esc(todayEvs.map(e=>`${e.time} ${e.title}`).slice(0,2).join("、")):"暫無行程"}</b></div>
-   <div class="kv"><span>Claire 每日簡報</span><b>08:30 自動</b></div>
-   <div class="kv"><span>Evelyn 盯盤</span><b>${watch.length} 隻</b></div>
-   <div class="kv"><span>Marcus 對數</span><b>每晚 21:00（草稿 ${drafts.length}）</b></div>
-   <div class="kv"><span>Ryan 健身與健康</span><b>${fitness[tDay]?"已打卡 ✓":"未打卡"}${hToday.steps?`｜${Number(hToday.steps).toLocaleString()} 步`:""}</b></div>`;}
+   const mb=pushPrefs?.morningBriefing||{enabled:true,time:"08:00"};
+   const mbLabel=mb.enabled!==false?`每日 ${mb.time||"08:00"} 自動推播`:"已暫停（撳此設定）";
+   const mkDuty=duties.find(d=>d.id==="marcus");
+   $("#todayBox").innerHTML=`
+    <button type="button" class="kv kv-btn" data-today-go="calendar"><span>今日行事曆</span><b>${todayEvs.length?esc(todayEvs.map(e=>`${e.time} ${e.title}`).slice(0,2).join("、")):"暫無行程"} ›</b></button>
+    <button type="button" class="kv kv-btn" data-today-go="settings"><span>☀️ 晨早簡報（Claire）</span><b>${esc(mbLabel)} ›</b></button>
+    <button type="button" class="kv kv-btn" data-today-go="invest"><span>Evelyn 關注股／持股</span><b>${getAllTrackedSymbols().length} 隻 ›</b></button>
+    <button type="button" class="kv kv-btn" data-today-go="money"><span>Marcus 對數</span><b>${mkDuty?.on?esc(mkDuty.schedule):"手動"}（草稿 ${drafts.length}） ›</b></button>
+    <button type="button" class="kv kv-btn" data-today-go="fitness"><span>Ryan 健身與健康</span><b>${fitness[tDay]?"已打卡 ✓":"未打卡"}${hToday.steps?`｜${Number(hToday.steps).toLocaleString()} 步`:""} ›</b></button>`;
+   $$("[data-today-go]").forEach(b=>b.onclick=()=>{
+     const dest=b.dataset.todayGo;
+     if(dest==="settings")showView("settings");
+     else window.__onecorpOpenToolTab(dest);
+   });}
   if(!officeStarted&&window.OneCorp3D){officeStarted=true;
     OneCorp3D.initOffice($("#office3d"),COLLEAGUES,id=>colleagueSheet(byId(id)),()=>openPrivateCinema())}
   if($("#view-people")?.classList.contains("active"))renderPeople();
@@ -2827,41 +2896,71 @@ function renderAll(){
     :`<div class="card empty"><p>呢個篩選之下未有工作。</p><button class="primary" id="emptyGo">去吩咐同事做新工作</button></div>`;
   const eg=$("#emptyGo");if(eg)eg.onclick=()=>$("#sophieBtn").click();
   $$("[data-task-approve]").forEach(b=>b.onclick=()=>{const t=tasks.find(t=>t.id==b.dataset.taskApprove);
-    t.status="已批准";store.set("tasks",tasks);renderAll()});
+    if(t)approveTaskAndContinue(t)});
   $$("[data-task]").forEach(b=>b.onclick=()=>{reportPage=0;openReport(tasks.find(t=>t.id==b.dataset.task),"簡報")});
   $$("[data-task-del]").forEach(b=>bindDeleteTaskBtn(b,b.dataset.taskDel));
   renderTools();
   if($("#view-settings")?.classList.contains("active"))renderSettings()}
+let investSub="watch",extraToolSub="vance";
 function renderTools(){
-  const tabs=[["calendar","行事曆"],["money","Marcus 記帳"],["trip","Nathan 路線"],["lucas","Lucas 分鏡"],["breakeven","解套追蹤"],["watch","Evelyn 盯盤"],["fitness","Ryan 健身"],["vance","Vance 八字運程"],["duties","自動工作"]];
+  // Normalize deep-link aliases into 6 clean top-level tool tabs
+  if(toolTab==="breakeven"){toolTab="invest";investSub="breakeven"}
+  else if(toolTab==="watch"){toolTab="invest";investSub="watch"}
+  else if(toolTab==="lucas"||toolTab==="vance"||toolTab==="duties"){extraToolSub=toolTab;toolTab="extra"}
+  const tabs=[["calendar","行程"],["money","記帳"],["trip","巴士"],["invest","投資"],["fitness","健身"],["extra","更多工具"]];
   if(!tabs.some(([k])=>k===toolTab))toolTab="calendar";
   $("#toolTabs").innerHTML=tabs.map(([k,v])=>`<button class="chip ${k===toolTab?"on":""}" data-tool="${k}">${v}</button>`).join("");
   $$("[data-tool]").forEach(b=>b.onclick=()=>{toolTab=b.dataset.tool;renderTools()});
   const body=$("#toolBody");
   if(toolTab==="calendar"&&window.OneCorpFeatures){body.innerHTML=window.OneCorpFeatures.calendarHtml();window.OneCorpFeatures.bindCalendar(renderTools)}
   else if(toolTab==="money"){body.innerHTML=moneyHtml();bindMoney(renderTools)}
-  else if(toolTab==="breakeven"){body.innerHTML=breakevenHtml();bindBreakeven()}
   else if(toolTab==="trip"&&window.OneCorpFeatures){
     body.innerHTML=window.OneCorpFeatures.nathanRouteHtml(tasks.filter(t=>t.colleague==="nathan").slice(0,5));
     window.OneCorpFeatures.bindNathanRoute(renderTools,txt=>createTask(byId("nathan"),txt));
   }
-  else if(toolTab==="lucas"&&window.OneCorpFeatures){
-    body.innerHTML=window.OneCorpFeatures.lucasStudioHtml(episodes);
-    window.OneCorpFeatures.bindLucasStudio(episodes,v=>store.set("episodes",v),renderTools);
+  else if(toolTab==="invest"){
+    const subBar=`<div class="person-tabs" style="margin-bottom:12px">
+      <button type="button" data-invsub="watch" class="${investSub==="watch"?"on":""}">Evelyn 模擬倉與關注股</button>
+      <button type="button" data-invsub="breakeven" class="${investSub==="breakeven"?"on":""}">持股解套與到價提醒</button>
+    </div>`;
+    if(investSub==="breakeven"){
+      body.innerHTML=subBar+breakevenHtml();
+      bindBreakeven();
+    }else{
+      body.innerHTML=subBar+`<div class="card"><h3>Evelyn 盯盤 & 自動模擬倉</h3>${watchHtml()}</div>`;
+      bindWatch(renderTools);
+    }
+    $$("[data-invsub]").forEach(b=>b.onclick=()=>{investSub=b.dataset.invsub;renderTools()});
   }
   else if(toolTab==="fitness"&&window.OneCorpFeatures){
     body.innerHTML=window.OneCorpFeatures.ryanHealthHtml(healthLogs,fitness,todayKey());
     window.OneCorpFeatures.bindRyanHealth(healthLogs,v=>store.set("healthLogs",v),()=>{fitness[todayKey()]=!fitness[todayKey()];store.set("fitness",fitness)},todayKey(),()=>{renderTools();renderAll()},(dt,done)=>{if(done)fitness[dt]=true;else delete fitness[dt];store.set("fitness",fitness)});
   }
-  else if(toolTab==="watch"){body.innerHTML=`<div class="card"><h3>Evelyn 盯盤 & 自動模擬倉</h3>${watchHtml()}</div>`;bindWatch(renderTools)}
-  else if(toolTab==="vance"){body.innerHTML=vanceBaziHtml();bindVanceBazi(renderTools)}
-  else if(toolTab==="duties"){body.innerHTML=`<div class="card"><h3>自動工作</h3>
-    <p class="hint">有指令即刻做，冇指令都自己開工。每日 08:30 全公司自動工作；可開關、改時間、即刻做。</p>
-    ${duties.map((d,i)=>{const c=byId(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}</small></div>
-    <div class="row" style="flex:0 0 auto;align-items:center"><button class="compact-btn" data-run="${i}">即刻做</button>
-    <button class="switch ${d.on?"on":""}" data-duty="${i}"><i></i></button></div></div>`}).join("")}</div>`;
-    $$("[data-duty]").forEach(b=>b.onclick=()=>{const d=duties[+b.dataset.duty];d.on=!d.on;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderTools()});
-    $$("[data-run]").forEach(b=>b.onclick=()=>runDuty(byId(duties[+b.dataset.run].id)))}}
+  else if(toolTab==="extra"){
+    const subBar=`<div class="person-tabs" style="margin-bottom:12px">
+      <button type="button" data-exsub="vance" class="${extraToolSub==="vance"?"on":""}">Vance 八字</button>
+      <button type="button" data-exsub="lucas" class="${extraToolSub==="lucas"?"on":""}">Lucas 分鏡</button>
+      <button type="button" data-exsub="duties" class="${extraToolSub==="duties"?"on":""}">定時推播</button>
+    </div>`;
+    if(extraToolSub==="lucas"&&window.OneCorpFeatures){
+      body.innerHTML=subBar+window.OneCorpFeatures.lucasStudioHtml(episodes);
+      window.OneCorpFeatures.bindLucasStudio(episodes,v=>store.set("episodes",v),renderTools);
+    }else if(extraToolSub==="duties"){
+      const realDuties=duties.map((d,i)=>({d,i})).filter(({d})=>SERVER_DUTY_IDS.has(d.id));
+      body.innerHTML=subBar+`<div class="card"><h3>後台定時自動工作</h3>
+        <p class="hint">以下 3 位同事接通咗後台定時推播（每日晨早簡報可去「設定」調整；巴士提醒喺「巴士」、模擬倉同到價提醒喺「投資」控制），絕無裝飾開關。</p>
+        ${realDuties.map(({d,i})=>{const c=byId(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}</small></div>
+        <div class="row" style="flex:0 0 auto;align-items:center"><button class="compact-btn" data-run="${i}">即刻做</button>
+        <button class="switch ${d.on?"on":""}" data-duty="${i}"><i></i></button></div></div>`}).join("")}</div>`;
+      $$("[data-duty]").forEach(b=>b.onclick=()=>{const d=duties[+b.dataset.duty];d.on=!d.on;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderTools()});
+      $$("[data-run]").forEach(b=>b.onclick=()=>runDuty(byId(duties[+b.dataset.run].id)));
+    }else{
+      body.innerHTML=subBar+vanceBaziHtml();
+      bindVanceBazi(renderTools);
+    }
+    $$("[data-exsub]").forEach(b=>b.onclick=()=>{extraToolSub=b.dataset.exsub;renderTools()});
+  }
+}
 function renderSettings(){
   const body=$("#settingsBody");if(!body)return;
   const isStandalone=window.matchMedia("(display-mode: standalone)").matches||window.navigator.standalone===true;
@@ -2907,7 +3006,8 @@ function renderSettings(){
    <div class="card"><h3>公司記憶（AI 同事長期記憶）</h3>
     <p class="hint">你同任何同事傾計、俾意見，或者喺 Nathan 儲存下班巴士時，AI 同事都會自動記住你嘅習慣同重要事項，下次對話自動應用並同步去 Firestore。</p>
     <label><small>唔食咩／忌口</small><input id="memAvoid" placeholder="自己填，例：唔食辣／唔食海鮮" value="${esc(memorySeed.avoid)}"></label>
-    <label><small>預算偏好</small><input id="memBudget" placeholder="自己填，例：二人約 HK$500" value="${esc(memorySeed.budget)}"></label>
+    <label><small>每月總開支預算（HK$，純數字・用於 Marcus 預警同首頁速覽）</small><input id="memMonthlyBudget" type="number" step="500" min="0" inputmode="numeric" placeholder="例：15000（留空則唔設上限）" value="${esc(memorySeed.monthlyBudget??"")}"></label>
+    <label><small>日常餐飲／消費偏好</small><input id="memBudget" placeholder="自己填，例：二人約 HK$500" value="${esc(memorySeed.budget)}"></label>
     <label><small>回覆風格／喜好</small><input id="memStyle" placeholder="自己填，例：精簡卡片、結論先行" value="${esc(memorySeed.style)}"></label>
     <button class="primary" id="memSave" style="width:100%">儲存固定偏好</button>
     <p class="hint" id="memSavedNote"></p>
@@ -2964,8 +3064,19 @@ function renderSettings(){
   if(sp)sp.onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderSettings();const d=document.querySelectorAll(".settings-acc")[2];if(d)d.open=true};
   if(sn)sn.onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;renderSettings();const d=document.querySelectorAll(".settings-acc")[2];if(d)d.open=true};
   if($("#pwaInstallBtn"))$("#pwaInstallBtn").onclick=async()=>{const p=window.__deferredInstallPrompt;if(!p)return;await p.prompt();await p.userChoice;window.__deferredInstallPrompt=null;renderSettings()};
-  $("#memSave").onclick=()=>{memorySeed={avoid:$("#memAvoid").value,budget:$("#memBudget").value,style:$("#memStyle").value};
-    store.set("memory",memorySeed);const n=$("#memSavedNote");if(n)n.textContent="固定偏好已儲存並同步！"};
+  $("#memSave").onclick=()=>{
+    const mbNum=Number(String($("#memMonthlyBudget")?.value||"").replace(/[^\d.]/g,""));
+    memorySeed={
+      avoid:$("#memAvoid").value,
+      monthlyBudget:Number.isFinite(mbNum)&&mbNum>0?Math.round(mbNum):"",
+      budget:$("#memBudget").value,
+      style:$("#memStyle").value
+    };
+    store.set("memory",memorySeed);
+    window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+    renderAll();
+    const n=$("#memSavedNote");if(n)n.textContent="固定偏好與每月預算已儲存並同步！";
+  };
   $$("[data-mem-del]").forEach(b=>b.onclick=()=>{const i=Number(b.dataset.memDel);if(!Number.isInteger(i))return;agentMemories.splice(i,1);store.set("agentMemories",agentMemories);renderSettings()});
   const mqAdd=$("#memQuickAdd");
   if(mqAdd)mqAdd.onclick=()=>{const v=($("#memQuickIn")?.value||"").trim();if(!v)return;addAgentMemories([{category:"重要事項",text:v}],"老闆手動");renderSettings()};
@@ -3165,6 +3276,15 @@ window.__onecorpRememberFact=(category,text,source)=>addAgentMemories([{category
 window.__onecorpGetPushPrefs=()=>pushPrefs;
 window.__onecorpSavePushPrefs=v=>{pushPrefs=v||{};store.set("pushPrefs",pushPrefs)};
 window.__onecorpGetBudgetStats=()=>getMonthlyBudgetStats();
+window.__onecorpGetPriceAlerts=()=>(holdings||[]).map(h=>({
+  id:h.id,
+  code:h.code,
+  currency:h.currency||"USD",
+  alertTarget:h.alertTarget||null,
+  alertStop:h.alertStop||null,
+  alertBuyLow:h.alertBuyLow||null,
+  alertBuyHigh:h.alertBuyHigh||null,
+})).filter(h=>h.alertTarget||h.alertStop||(h.alertBuyLow&&h.alertBuyHigh));
 window.__onecorpOpenSheet=openSheet;
 window.__onecorpRenderAll=renderAll;
 window.__onecorpOpenToolTab=tab=>{
@@ -3213,9 +3333,10 @@ window.__onecorpMergePendingHealth=incomingMap=>{
 renderAll();
 const qs=new URLSearchParams(location.search),imp=qs.get("import");
 if(imp){toolTab="money";showView("tools");addDraft(imp,true);renderAll()}
-const splash=$("#splash"),hide=()=>{if(!splash.isConnected)return;splash.style.opacity=0;setTimeout(()=>splash.remove(),480)};
+const splash=$("#splash"),hide=()=>{if(!splash.isConnected)return;splash.style.opacity=0;setTimeout(()=>splash.remove(),320)};
 splash.onclick=hide;
-if(qs.has("preview")||imp||qs.get("view")||qs.get("tool")){splash.remove();
+const splashSeen=sessionStorage.getItem("onecorp_splash_seen")==="1";
+if(qs.has("preview")||imp||qs.get("view")||qs.get("tool")||splashSeen){splash.remove();
   const pc=byId(qs.get("present"));if(pc)colleagueSheet(pc,qs.get("tab")||"簡報");
   if(qs.get("view"))showView(qs.get("view"));
   if(qs.get("tool")){
@@ -3225,7 +3346,7 @@ if(qs.has("preview")||imp||qs.get("view")||qs.get("tool")){splash.remove();
   }
   if(qs.get("task")){const t=tasks.find(x=>x.id==qs.get("task"));if(t)openReport(t,qs.get("rtab")||"簡報")}
   if(qs.get("wsub")){workSub=qs.get("wsub");renderPeople()}}
-else setTimeout(hide,2900);
+else{sessionStorage.setItem("onecorp_splash_seen","1");setTimeout(hide,550)}
 if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
 /* 自動工作排程：app 開住時每分鐘檢查，到鐘自動開工（冇指令都做） */
 setInterval(()=>{

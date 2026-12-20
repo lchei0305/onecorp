@@ -2899,6 +2899,27 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
       }
     : (existing.budgetStats && typeof existing.budgetStats === 'object' ? existing.budgetStats : null);
 
+  const rawPriceAlerts = Array.isArray(body.priceAlerts) ? body.priceAlerts : null;
+  const numPos = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 10000) / 10000 : null;
+  };
+  const priceAlerts = rawPriceAlerts
+    ? rawPriceAlerts
+        .filter((h) => h && /^[A-Z0-9.\-]{1,16}$/.test(String(h.code || '').trim().toUpperCase()))
+        .slice(0, 20)
+        .map((h) => ({
+          id: String(h.id || h.code).slice(0, 40),
+          code: String(h.code).trim().toUpperCase(),
+          currency: String(h.currency || 'USD').slice(0, 6),
+          alertTarget: numPos(h.alertTarget),
+          alertStop: numPos(h.alertStop),
+          alertBuyLow: numPos(h.alertBuyLow),
+          alertBuyHigh: numPos(h.alertBuyHigh),
+        }))
+        .filter((h) => h.alertTarget || h.alertStop || (h.alertBuyLow && h.alertBuyHigh))
+    : (Array.isArray(existing.priceAlerts) ? existing.priceAlerts : []);
+
   writeRuntimeJson('reminders.json', {
     events,
     duties,
@@ -2907,6 +2928,7 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
     paperPortfolio,
     morningBriefing,
     budgetStats,
+    priceAlerts,
     sent: existing.sent && typeof existing.sent === 'object' ? existing.sent : {},
     updatedAt: new Date().toISOString(),
   });
@@ -2915,6 +2937,7 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
     eventsCount: events.length,
     commuteAlertsCount: commuteAlerts.length,
     watchSymbolsCount: watchSymbols.length,
+    priceAlertsCount: priceAlerts.length,
     morningBriefing,
   });
 });
@@ -3170,6 +3193,42 @@ async function handleCronWake(req, res) {
         }
       } catch (err) {
         console.error('Cron stock news error:', sym, err?.message || err);
+      }
+    }
+  }
+
+  // 4b) Check Holdings Price Alerts (Target / Stop / Buy Zone) & send real Web Push alerts
+  const priceAlerts = Array.isArray(state.priceAlerts) ? state.priceAlerts : [];
+  let priceAlertsChecked = 0;
+  if (fhKey && priceAlerts.length) {
+    for (const pa of priceAlerts.slice(0, 10)) {
+      try {
+        priceAlertsChecked++;
+        const q = await fetchFinnhubQuoteRaw(pa.code, fhKey);
+        if (!q || !(q.price > 0)) continue;
+        const hits = [];
+        if (pa.alertTarget && q.price >= pa.alertTarget) {
+          hits.push({ kind: 'target', msg: `已觸及目標價 ${pa.alertTarget}（現價 ${q.price.toFixed(2)}）` });
+        }
+        if (pa.alertStop && q.price <= pa.alertStop) {
+          hits.push({ kind: 'stop', msg: `已跌穿止蝕價 ${pa.alertStop}（現價 ${q.price.toFixed(2)}）` });
+        }
+        if (pa.alertBuyLow && pa.alertBuyHigh && q.price >= pa.alertBuyLow && q.price <= pa.alertBuyHigh) {
+          hits.push({ kind: 'buy', msg: `已進入買入區 ${pa.alertBuyLow}–${pa.alertBuyHigh}（現價 ${q.price.toFixed(2)}）` });
+        }
+        for (const h of hits) {
+          const dedupeKey = `priceAlert:${pa.code}:${h.kind}:${hkDate}`;
+          if (sentMap[dedupeKey]) continue;
+          const r = await dispatchWebPush({
+            title: `Evelyn 到價提醒：${pa.code}`,
+            body: `${h.msg}｜只作提醒，買賣由你決定。`,
+            url: '/?view=tools&tool=breakeven',
+          });
+          if (r.sent > 0) sentCount += r.sent;
+          sentMap[dedupeKey] = nowUtcMs;
+        }
+      } catch (err) {
+        console.error('Cron price alert error:', pa.code, err?.message || err);
       }
     }
   }
@@ -3890,6 +3949,9 @@ app.get('/api/finnhub', requireFirebaseAuth, async (req, res) => {
       rawPrice: q.c,
       changePct: typeof q.dp === 'number' && Number.isFinite(q.dp) ? q.dp : null,
       prevClose: typeof q.pc === 'number' && Number.isFinite(q.pc) ? q.pc : null,
+      high: typeof q.h === 'number' && Number.isFinite(q.h) ? q.h : null,
+      low: typeof q.l === 'number' && Number.isFinite(q.l) ? q.l : null,
+      open: typeof q.o === 'number' && Number.isFinite(q.o) ? q.o : null,
       source: 'Finnhub',
       at: new Date().toLocaleString('zh-HK'),
     });
