@@ -218,6 +218,22 @@ function addAgentMemories(items,sourceName){
   }
   return added;
 }
+function parseMonthlyBudget(){
+  const raw=String(memorySeed?.budget||"").replace(/,/g,"");
+  const matches=raw.match(/\d+(?:\.\d+)?/g);
+  if(!matches)return 0;
+  for(const m of matches){
+    const n=Number(m);
+    if(Number.isFinite(n)&&n>=500)return Math.round(n);
+  }
+  return 0;
+}
+function getMonthlyBudgetStats(){
+  const curMonth=hkMonthKey(Date.now());
+  const cf=calcCashflow(expenses,curMonth);
+  const budget=parseMonthlyBudget();
+  return {month:curMonth,spend:Math.round((cf.expense||0)*100)/100,income:Math.round((cf.income||0)*100)/100,budget};
+}
 function buildAgentContext(){
   const parts=[];
   const today=todayKey();
@@ -234,18 +250,191 @@ function buildAgentContext(){
   if(Array.isArray(watch)&&watch.length){
     parts.push("觀察名單："+watch.slice(0,8).map(w=>w.code).filter(Boolean).join("、"));
   }
-  const hToday=healthLogs&&healthLogs[today];
-  if(hToday&&(hToday.steps||hToday.weight||fitness[today])){
-    parts.push(`今日健康：${fitness[today]?"已運動打卡":"未打卡"}${hToday.steps?`，${hToday.steps}步`:""}${hToday.weight?`，體重${hToday.weight}kg`:""}`);
+  if(paperPortfolio&&Number(paperPortfolio.initialCash)>0){
+    const pm=calcPaperMetrics(paperPortfolio);
+    parts.push(`Evelyn 模擬倉：淨值 US$${pm.equity.toFixed(0)}（總回報 ${pm.retPct>=0?"+":""}${pm.retPct.toFixed(1)}%｜持倉 ${(paperPortfolio.positions||[]).length} 隻｜風格：${paperPortfolio.style||"平衡"}）`);
   }
-  const curMonth=hkMonthKey(Date.now());
-  const cf=calcCashflow(expenses,curMonth);
-  if(cf.income||cf.expense){
-    parts.push(`本月（${curMonth}）收支：收入 ${money(cf.income)}、開支 ${money(cf.expense)}、淨結餘 ${cf.net>=0?"+":"-"}${money(Math.abs(cf.net))}`);
+  if(baziProfile&&baziProfile.birthDate){
+    const ch=baziProfile.lastChart;
+    parts.push(`Master Vance 八字檔案：出生 ${baziProfile.birthDate}${ch?.dayPillar?`（日柱 ${ch.dayPillar}・生肖${ch.zodiac||""}）`:""}`);
+  }
+  const hToday=healthLogs&&healthLogs[today];
+  if(hToday&&(hToday.steps||hToday.weight||hToday.weightKg||fitness[today])){
+    const wt=hToday.weightKg||hToday.weight;
+    parts.push(`今日健康：${fitness[today]?"已運動打卡":"未打卡"}${hToday.steps?`，${hToday.steps}步`:""}${wt?`，體重${wt}kg`:""}`);
+  }
+  const bs=getMonthlyBudgetStats();
+  if(bs.income||bs.expense||bs.spend||bs.budget){
+    const net=bs.income-bs.spend;
+    const budgetStr=bs.budget>0?`｜月預算 ${money(bs.budget)}（已用 ${Math.round((bs.spend/bs.budget)*100)}%）`:"";
+    parts.push(`本月（${bs.month}）收支：收入 ${money(bs.income)}、開支 ${money(bs.spend)}、淨結餘 ${net>=0?"+":"-"}${money(Math.abs(net))}${budgetStr}`);
   }
   const recent=tasks.slice(0,4).map(t=>`${byId(t.colleague)?.name||t.colleague}：「${String(t.text||"").slice(0,36)}」(${t.status})`);
-  if(recent.length)parts.push("最近任務："+recent.join("；"));
-  return parts.join("\n").slice(0,1500);
+  if(recent.length)parts.push("最近跨部門任務："+recent.join("；"));
+  return parts.join("\n").slice(0,2200);
+}
+
+/* ---- 廣東話語音落 Order & 相片壓縮附件共用工具 ---- */
+let _activeSpeechRec=null;
+function bindVoiceDictation(btn,textarea,hintEl){
+  if(!btn||!textarea)return;
+  const SpeechRec=window.SpeechRecognition||window.webkitSpeechRecognition;
+  let rec=null;
+  let listening=false;
+  let baseText="";
+  const setHint=msg=>{if(hintEl)hintEl.textContent=msg||""};
+  const stopRec=()=>{
+    listening=false;
+    btn.classList.remove("listening");
+    btn.setAttribute("aria-pressed","false");
+    try{rec?.stop()}catch{}
+    if(_activeSpeechRec===rec)_activeSpeechRec=null;
+  };
+  btn.onclick=()=>{
+    if(!SpeechRec){
+      setHint("呢個瀏覽器暫未支援語音轉文字，可直接用鍵盤咪高峰語音輸入。");
+      return;
+    }
+    if(listening){
+      stopRec();
+      setHint("");
+      return;
+    }
+    try{_activeSpeechRec?.stop?.()}catch{}
+    rec=new SpeechRec();
+    rec.lang="zh-HK";
+    rec.interimResults=true;
+    rec.continuous=false;
+    rec.maxAlternatives=1;
+    baseText=(textarea.value||"").trim();
+    listening=true;
+    _activeSpeechRec=rec;
+    btn.classList.add("listening");
+    btn.setAttribute("aria-pressed","true");
+    setHint("🎙 聽緊你講廣東話…講完自動停，或者再撳咪高峰停止");
+    rec.onresult=e=>{
+      let transcript="";
+      for(let i=0;i<e.results.length;i++){
+        transcript+=e.results[i][0]?.transcript||"";
+      }
+      const clean=transcript.trim();
+      if(clean){
+        textarea.value=baseText?(baseText+" "+clean):clean;
+      }
+    };
+    rec.onerror=e=>{
+      const code=e?.error||"";
+      if(code==="not-allowed"||code==="service-not-allowed"){
+        setHint("未獲咪高峰權限，請喺瀏覽器／系統設定允許 OneCorp 使用咪高峰。");
+      }else if(code!=="aborted"&&code!=="no-speech"){
+        setHint("語音辨識未能完成，請再撳咪高峰試一次。");
+      }
+      stopRec();
+    };
+    rec.onend=()=>{
+      listening=false;
+      btn.classList.remove("listening");
+      btn.setAttribute("aria-pressed","false");
+      if(_activeSpeechRec===rec)_activeSpeechRec=null;
+      if(hintEl&&hintEl.textContent.startsWith("🎙"))setHint("");
+      textarea.focus();
+    };
+    try{
+      rec.start();
+    }catch{
+      stopRec();
+      setHint("無法啟動咪高峰，請再試一次。");
+    }
+  };
+}
+function compressChatImage(file){
+  return new Promise((resolve,reject)=>{
+    if(!file||!file.type||!file.type.startsWith("image/")){
+      reject(new Error("請揀圖片檔案（JPG／PNG／WebP）"));
+      return;
+    }
+    const reader=new FileReader();
+    reader.onerror=()=>reject(new Error("讀取相片失敗"));
+    reader.onload=()=>{
+      const img=new Image();
+      img.onerror=()=>reject(new Error("無法解析呢張相片"));
+      img.onload=()=>{
+        const maxDim=1280;
+        let w=img.naturalWidth||img.width;
+        let h=img.naturalHeight||img.height;
+        if(w>maxDim||h>maxDim){
+          const scale=maxDim/Math.max(w,h);
+          w=Math.max(1,Math.round(w*scale));
+          h=Math.max(1,Math.round(h*scale));
+        }
+        const cv=document.createElement("canvas");
+        cv.width=w;cv.height=h;
+        const ctx=cv.getContext("2d");
+        ctx.drawImage(img,0,0,w,h);
+        const fullDataUrl=cv.toDataURL("image/jpeg",0.82);
+        const base64=fullDataUrl.replace(/^data:image\/jpeg;base64,/,"");
+
+        // Compact 240px thumbnail for chatLog persistence (keeps localStorage & Firestore tiny)
+        const tMax=240;
+        let tw=w,th=h;
+        if(tw>tMax||th>tMax){
+          const ts=tMax/Math.max(tw,th);
+          tw=Math.max(1,Math.round(tw*ts));
+          th=Math.max(1,Math.round(th*ts));
+        }
+        const tcv=document.createElement("canvas");
+        tcv.width=tw;tcv.height=th;
+        tcv.getContext("2d").drawImage(img,0,0,tw,th);
+        const thumbUrl=tcv.toDataURL("image/jpeg",0.72);
+
+        resolve({
+          mimeType:"image/jpeg",
+          data:base64,
+          thumbUrl,
+          name:String(file.name||"相片.jpg").slice(0,40),
+        });
+      };
+      img.src=String(reader.result||"");
+    };
+    reader.readAsDataURL(file);
+  });
+}
+function bindImageAttach(btn,fileInput,previewEl,onChange){
+  if(!btn||!fileInput||!previewEl)return{get:()=>null,clear:()=>{}};
+  let current=null;
+  const renderPrev=()=>{
+    if(!current){
+      previewEl.classList.remove("show");
+      previewEl.innerHTML="";
+      btn.classList.remove("has-file");
+      return;
+    }
+    btn.classList.add("has-file");
+    previewEl.classList.add("show");
+    previewEl.innerHTML=`<img src="${esc(current.thumbUrl)}" alt="已附相片"><span class="composer-attach-meta">已附相片：${esc(current.name)}</span><button type="button" class="composer-attach-clear" aria-label="移除相片">✕</button>`;
+    const clr=previewEl.querySelector(".composer-attach-clear");
+    if(clr)clr.onclick=()=>{current=null;fileInput.value="";renderPrev();if(onChange)onChange(null)};
+  };
+  btn.onclick=()=>fileInput.click();
+  fileInput.onchange=async()=>{
+    const f=fileInput.files&&fileInput.files[0];
+    if(!f)return;
+    try{
+      current=await compressChatImage(f);
+      renderPrev();
+      if(onChange)onChange(current);
+    }catch(err){
+      current=null;
+      fileInput.value="";
+      renderPrev();
+      previewEl.classList.add("show");
+      previewEl.innerHTML=`<span class="composer-attach-meta" style="color:#fca5a5">${esc(err?.message||"處理相片失敗")}</span>`;
+    }
+  };
+  return{
+    get:()=>current,
+    clear:()=>{current=null;fileInput.value="";renderPrev();if(onChange)onChange(null)},
+  };
 }
 
 /* ---- 後端喚醒（減低 Render 休眠導致 iOS Safari Load failed）---- */
@@ -260,9 +449,13 @@ warmBackend(true);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)warmBackend(false)});
 
 /* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
-async function askGemini(colleague,prompt,viaSophie){
+async function askGemini(colleague,prompt,viaSophie,imageAttachment){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
-  const payload=JSON.stringify({colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext()});
+  const bodyObj={colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext()};
+  if(imageAttachment&&imageAttachment.data){
+    bodyObj.image={mimeType:imageAttachment.mimeType||"image/jpeg",data:imageAttachment.data};
+  }
+  const payload=JSON.stringify(bodyObj);
   let lastErr=null;
   for(let attempt=0;attempt<2;attempt++){
     const headers={"Content-Type":"application/json"};
@@ -363,12 +556,14 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
   let busLookup=null;
   let pushSetup=null;
   let hasLedger=false;
+  let addedExpense=false;
   for(const act of (actions||[])){
     if(!act||typeof act!=="object")continue;
     if(act.type==="ledger"&&Number(act.amount)>0){
       hasLedger=true;
       actionType="ledger";
       const k=act.kind==="income"?"income":"expense";
+      if(k==="expense")addedExpense=true;
       const ts=act.date&&act.date!==todayKey()?hkDateToTs(act.date,Date.now()):Date.now();
       const item={
         id:Date.now()+Math.floor(Math.random()*999),
@@ -438,6 +633,7 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
     if(parsed&&!parsed.ignore&&Number(parsed.amount)>0){
       actionType="ledger";
       const k=txnKind(parsed);
+      if(k==="expense")addedExpense=true;
       const item={
         id:Date.now()+Math.floor(Math.random()*999),
         amount:Math.round(Number(parsed.amount)*100)/100,
@@ -453,6 +649,19 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
       notes.push(`✅ Marcus 已入帳：${k==="income"?"+":"-"}${money(item.amount)}「${item.merchant}」（可隨時去 Marcus 帳本改／刪）`);
     }
   }
+  /* Cross-department guardrail: Marcus → Claire automatic budget alert at >=80% / >=100% */
+  if(addedExpense){
+    const bs=getMonthlyBudgetStats();
+    if(bs.budget>0){
+      const pct=Math.round((bs.spend/bs.budget)*100);
+      if(pct>=100){
+        notes.push(`⚠️ 跨部門聯動（Marcus → Claire）：本月開支已達 ${money(bs.spend)}，超出預算 ${money(bs.budget)}（${pct}%），Claire 建議嚟緊餐廳同行程優先揀高性價比選項。`);
+      }else if(pct>=80){
+        notes.push(`💡 跨部門聯動（Marcus → Claire）：本月開支已達預算 ${pct}%（${money(bs.spend)} / ${money(bs.budget)}），餘下日子幫你睇緊啲預算。`);
+      }
+    }
+    window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+  }
   /* Local Cantonese fallback: if directed to Nathan for bus schedules and Gemini didn't emit BUS_LOOKUP */
   if(!busLookup&&colleagueId==="nathan"&&/巴士|班次|幾時有車|下一班|九巴|城巴|查車|到站/.test(String(rawText||""))){
     const rm=String(rawText||"").toUpperCase().match(/\b([A-Z]{0,2}\d{1,3}[A-Z]{0,2})\b/);
@@ -462,20 +671,21 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
   }
   return {notes,actionType,busLookup,pushSetup};
 }
-async function createTask(colleague,text,viaSophie){
-  const task={id:Date.now(),colleague:colleague.id,text,at:Date.now(),status:"進行中",report:"",feedback:[],chatLog:[],relay:relayFor(colleague,text),viaSophie:Boolean(viaSophie)};
+async function createTask(colleague,text,viaSophie,imageAttachment){
+  const displayText=String(text||"").trim()||(imageAttachment?"（附上相片／截圖）":"");
+  const task={id:Date.now(),colleague:colleague.id,text:displayText,at:Date.now(),status:"進行中",report:"",feedback:[],chatLog:[],relay:relayFor(colleague,displayText),viaSophie:Boolean(viaSophie)};
   tasks.unshift(task);store.set("tasks",tasks);renderAll();
   let aiRes=null,geminiErr=null;
-  try{aiRes=await askGemini(colleague,text,viaSophie)}catch(e){geminiErr=e;console.warn(e)}
+  try{aiRes=await askGemini(colleague,String(text||"").trim(),viaSophie,imageAttachment)}catch(e){geminiErr=e;console.warn(e)}
   if(viaSophie&&aiRes?.routedColleague){
     const target=byId(aiRes.routedColleague);
     if(target){
       colleague=target;
       task.colleague=target.id;
-      task.relay=relayFor(target,text);
+      task.relay=relayFor(target,displayText);
     }
   }
-  const exec=executeAgentActions(aiRes?.actions||[],text,colleague.id,viaSophie);
+  const exec=executeAgentActions(aiRes?.actions||[],displayText,colleague.id,viaSophie);
   if(exec.actionType)task.actionType=exec.actionType;
   if(exec.busLookup)task.busLookup=exec.busLookup;
   const execNote=exec.notes.length?"\n"+exec.notes.join("\n"):"";
@@ -487,36 +697,40 @@ async function createTask(colleague,text,viaSophie){
   }else if(geminiErr){
     task.report=(exec.notes.length
       ? `結論先行：${viaSophie?"Sophie 已轉交 "+colleague.name+" 處理並完成！":colleague.name+" 已即時幫你記低！"}${execNote}\n（備註：未能連線後端 Gemini：${geminiErr.message}）`
-      : `結論先行：未能呼叫後端 Gemini（${geminiErr.message}）。\n吩咐內容：「${text}」已交俾 ${colleague.name}${viaSophie?"（經 Sophie 分派）":""}。${relayTxt}`);
+      : `結論先行：未能呼叫後端 Gemini（${geminiErr.message}）。\n吩咐內容：「${displayText}」已交俾 ${colleague.name}${viaSophie?"（經 Sophie 分派）":""}。${relayTxt}`);
   }else{
-    task.report=`結論先行：已收到「${text}」，${colleague.name} 跟進完成。${execNote}${relayTxt}`;
+    task.report=`結論先行：已收到「${displayText}」，${colleague.name} 跟進完成。${execNote}${relayTxt}`;
   }
-  task.chatLog=[{role:"agent",text:task.report,at:Date.now(),...(exec.pushSetup?{pushSetup:exec.pushSetup}:{})}];
+  task.chatLog=[
+    ...(imageAttachment?.thumbUrl?[{role:"boss",text:displayText,imgPreview:imageAttachment.thumbUrl,at:task.at}]:[]),
+    {role:"agent",text:task.report,at:Date.now(),...(exec.pushSetup?{pushSetup:exec.pushSetup}:{})}
+  ];
   const needApproval=exec.actionType
     ? false
-    : (typeof aiRes?.needsApproval==="boolean" ? aiRes.needsApproval : isRedLineTask(colleague,text));
+    : (typeof aiRes?.needsApproval==="boolean" ? aiRes.needsApproval : isRedLineTask(colleague,displayText));
   task.status=needApproval?"等你批准":"已完成";
   store.set("tasks",tasks);renderAll();openReport(task);
   return task}
-async function reviseTaskWithFeedback(task,fbText,afterRender){
+async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment){
   const c=byId(task.colleague)||COLLEAGUES[0];
+  const cleanFb=String(fbText||"").trim()||(imageAttachment?"（附上相片／截圖）":"");
   if(!Array.isArray(task.chatLog)||!task.chatLog.length){
     task.chatLog=[
       ...(task.report?[{role:"agent",text:task.report,at:task.at||Date.now()}]:[]),
       ...(task.feedback||[]).map(f=>({role:"boss",text:f,at:Date.now()}))
     ];
   }
-  task.feedback.push(fbText);
-  task.chatLog.push({role:"boss",text:fbText,at:Date.now()});
+  task.feedback.push(cleanFb);
+  task.chatLog.push({role:"boss",text:cleanFb,at:Date.now(),...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})});
   task.status="進行中";
   store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
-  let needApproval=isRedLineTask(c,task.text+" "+fbText);
+  let needApproval=isRedLineTask(c,task.text+" "+cleanFb);
   let replyText="";
   let pushSetup=null;
   try{
-    const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${fbText}」\n請按老闆意見修訂匯報；如果老闆要求推送通知或提出記帳／行程／打卡／長期習慣，系統會自動執行。`,false);
+    const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${cleanFb}」\n請按老闆意見修訂匯報；如果老闆要求推送通知、附上相片，或提出記帳／行程／打卡／長期習慣，系統會自動執行。`,false,imageAttachment);
     if(aiRes&&aiRes.text){
-      const exec=executeAgentActions(aiRes.actions||[],fbText,c.id,false);
+      const exec=executeAgentActions(aiRes.actions||[],cleanFb,c.id,false);
       if(exec.actionType)task.actionType=exec.actionType;
       if(exec.pushSetup)pushSetup=exec.pushSetup;
       const execNote=exec.notes.length?"\n"+exec.notes.join("\n"):"";
@@ -526,11 +740,11 @@ async function reviseTaskWithFeedback(task,fbText,afterRender){
       task.report=replyText;
       if(typeof aiRes.needsApproval==="boolean")needApproval=aiRes.needsApproval;
     }else{
-      replyText="已按老闆意見修訂："+fbText;
+      replyText="已按老闆意見修訂："+cleanFb;
       task.report+="\n"+replyText;
     }
   }catch{
-    replyText="已按老闆意見修訂："+fbText;
+    replyText="已按老闆意見修訂："+cleanFb;
     task.report+="\n"+replyText;
   }
   task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:true,...(pushSetup?{pushSetup}:{})});
@@ -1035,8 +1249,15 @@ function renderPeople(){
     ${c.id==="vance"?vanceBaziHtml():""}
     <div class="wide-chat-card">
       <div class="chip-row">${quickMap.map(x=>`<button type="button" class="chip order-chip">${esc(x)}</button>`).join("")}</div>
+      <div class="composer-voice-hint" id="orderVoiceHint"></div>
+      <div class="composer-attach-preview" id="orderAttachPrev"></div>
+      <input type="file" id="orderImgInput" accept="image/*" hidden>
       <div class="chat-composer">
-        <textarea id="orderText" rows="2" placeholder="吩咐 ${esc(c.name)}…例如：${esc(quickMap[0])}"></textarea>
+        <div class="composer-tools">
+          <button type="button" class="composer-icon-btn" id="orderMicBtn" aria-label="廣東話語音輸入" title="廣東話語音輸入">🎙</button>
+          <button type="button" class="composer-icon-btn" id="orderImgBtn" aria-label="附上相片或截圖" title="附上相片或截圖">📷</button>
+        </div>
+        <textarea id="orderText" rows="2" placeholder="吩咐 ${esc(c.name)}…講廣東話或傳相都得"></textarea>
         <button type="button" class="chat-send-btn" id="orderBtn">➤ 發送</button>
       </div>
     </div>`;
@@ -1099,20 +1320,24 @@ function renderPeople(){
       $$(".order-chip").forEach(b=>b.onclick=()=>{const inp=$("#orderText");if(inp){inp.value=b.textContent;inp.focus()}});
       const ob=$("#orderBtn");
       const oi=$("#orderText");
+      bindVoiceDictation($("#orderMicBtn"),oi,$("#orderVoiceHint"));
+      const orderAttach=bindImageAttach($("#orderImgBtn"),$("#orderImgInput"),$("#orderAttachPrev"));
       const sendOrder=async()=>{
         if(!ob||ob.disabled)return;
         const v=(oi?.value||"").trim();
-        if(!v){oi?.focus();return}
+        const img=orderAttach.get();
+        if(!v&&!img){oi?.focus();return}
         const origLabel=ob.textContent;
         ob.disabled=true;
         ob.textContent="處理緊…";
         const sp=$("#colleagueBody .speech-box");
-        const ack=`收到！${c.name} 正在理解你嘅意思並即時查資料處理，請等幾秒…`;
+        const ack=`收到！${c.name} 正在理解你嘅意思${img?"同睇緊你張相":""}並即時處理，請等幾秒…`;
         if(sp)sp.textContent=ack;
         if(window.OneCorp3D?.speak)window.OneCorp3D.speak(ack);
         try{
           if(oi)oi.value="";
-          await createTask(c,v);
+          orderAttach.clear();
+          await createTask(c,v,false,img);
         }catch(err){
           if(sp)sp.textContent=`未能發送：${err?.message||"請檢查連線後再試"}`;
           if(oi&&!oi.value)oi.value=v;
@@ -2358,7 +2583,8 @@ function openReport(task,tab){
         ];
     const chatBubbles=turns.map((turn,idx)=>{
       if(turn.role==="boss"){
-        return`<div class="chat-msg boss"><div class="chat-sender">Alex（老闆）</div><div class="chat-text">${fmtRichText(turn.text)}</div></div>`;
+        const imgTag=turn.imgPreview?`<img class="chat-img-thumb" src="${esc(turn.imgPreview)}" alt="附上相片">`:"";
+        return`<div class="chat-msg boss"><div class="chat-sender">Alex（老闆）</div>${imgTag}<div class="chat-text">${fmtRichText(turn.text)}</div></div>`;
       }
       const pushBtn=turn.pushSetup
         ? `<div style="margin-top:10px"><button type="button" class="primary chat-push-enable-btn" data-push-turn="${idx}" style="width:100%;min-height:42px;font-size:14px">🔔 開啟手機通知並即刻推送</button><div class="hint" data-push-turn-msg="${idx}" style="margin:6px 0 0"></div></div>`
@@ -2371,8 +2597,15 @@ function openReport(task,tab){
       <div class="chat-thread">${chatBubbles.join("")}</div>
       <div class="chat-bottom-dock">
         <div class="chip-row chat-chips">${["幫我推送通知","5分鐘後提我","精簡啲重點","再搵多啲選擇","做得好，繼續"].map(x=>`<button type="button" class="chip fb-chip">${x}</button>`).join("")}</div>
+        <div class="composer-voice-hint" id="fbVoiceHint"></div>
+        <div class="composer-attach-preview" id="fbAttachPrev"></div>
+        <input type="file" id="fbImgInput" accept="image/*" hidden>
         <div class="chat-composer">
-          <textarea id="fbText" rows="2" placeholder="畀意見／叫 ${esc(c.name)} 改…例如：幫我推送通知 / 5分鐘後提我"></textarea>
+          <div class="composer-tools">
+            <button type="button" class="composer-icon-btn" id="fbMicBtn" aria-label="廣東話語音輸入" title="廣東話語音輸入">🎙</button>
+            <button type="button" class="composer-icon-btn" id="fbImgBtn" aria-label="附上相片或截圖" title="附上相片或截圖">📷</button>
+          </div>
+          <textarea id="fbText" rows="2" placeholder="畀意見／叫 ${esc(c.name)} 改…講廣東話或傳相都得"></textarea>
           <button type="button" class="chat-send-btn" id="fbBtn">➤ 叫佢改</button>
         </div>
       </div>
@@ -2474,13 +2707,17 @@ function openReport(task,tab){
     });
     const fb=$("#fbBtn");
     const fi=$("#fbText");
+    bindVoiceDictation($("#fbMicBtn"),fi,$("#fbVoiceHint"));
+    const fbAttach=bindImageAttach($("#fbImgBtn"),$("#fbImgInput"),$("#fbAttachPrev"));
     const sendFb=async()=>{
       if(!fb||fb.disabled)return;
       const v=(fi?.value||"").trim();
-      if(!v){fi?.focus();return}
+      const img=fbAttach.get();
+      if(!v&&!img){fi?.focus();return}
       fb.disabled=true;fb.textContent="處理緊…";
       if(fi)fi.value="";
-      try{await reviseTaskWithFeedback(task,v,()=>openReport(task,"對話"))}
+      fbAttach.clear();
+      try{await reviseTaskWithFeedback(task,v,()=>openReport(task,"對話"),img)}
       finally{if(document.body.contains(fb)){fb.disabled=false;fb.textContent="➤ 叫佢改"}}
     };
     if(fb)fb.onclick=sendFb;
@@ -2503,6 +2740,54 @@ function renderAll(){
    <div class="stat"><b>11</b><span>同事在座</span></div>
    <div class="stat"><b>${pending}</b><span>等你批准</span></div>
    <div class="stat"><b>${drafts.length}</b><span>記帳草稿</span></div>`;
+  {const gEl=$("#todayGlanceBar");
+   if(gEl){
+     const collapsed=localStorage.getItem("onecorp_glance_collapsed")==="1";
+     const bs=getMonthlyBudgetStats();
+     const pct=bs.budget>0?Math.round((bs.spend/bs.budget)*100):0;
+     const spendCls=bs.budget>0?(pct>=100?"neg":pct>=80?"warn":""):"";
+     const spendSub=bs.budget>0?`預算 ${pct}%`:(drafts.length?`${drafts.length} 筆待確認`:"Marcus 帳本");
+     const hasPaper=paperPortfolio&&Number(paperPortfolio.initialCash)>0;
+     const pm=hasPaper?calcPaperMetrics(paperPortfolio):null;
+     const paperVal=hasPaper?`${pm.retPct>=0?"+":""}${pm.retPct.toFixed(1)}%`:"未啟用";
+     const paperCls=hasPaper?(pm.retPct>=0?"pos":"neg"):"";
+     const paperSub=hasPaper?`US$${pm.equity.toFixed(0)}`:`${watch.length} 隻關注股`;
+     const todayIso=todayKey();
+     const nextEv=(calendarEvents||[]).filter(e=>e&&e.date>=todayIso).sort((a,b)=>`${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`))[0];
+     const evVal=nextEv?`${nextEv.date===todayIso?"今日":nextEv.date.slice(5)} ${nextEv.time||""}`:"今日空檔";
+     const evSub=nextEv?nextEv.title:"撳入睇行事曆";
+     gEl.innerHTML=`<div class="hq-glance-card ${collapsed?"is-collapsed":""}">
+       <div class="hq-glance-head">
+         <span class="hq-glance-label">今日速覽</span>
+         <button type="button" class="hq-glance-toggle" id="glanceToggleBtn">${collapsed?"展開 ＋":"收起 −"}</button>
+       </div>
+       ${collapsed?"":`<div class="hq-glance-grid">
+         <button type="button" class="glance-tile" id="glanceSpendBtn">
+           <span class="glance-k">本月開支</span>
+           <span class="glance-v ${spendCls}">${money(bs.spend)}</span>
+           <span class="glance-sub">${esc(spendSub)}</span>
+         </button>
+         <button type="button" class="glance-tile" id="glancePaperBtn">
+           <span class="glance-k">模擬倉回報</span>
+           <span class="glance-v ${paperCls}">${esc(paperVal)}</span>
+           <span class="glance-sub">${esc(paperSub)}</span>
+         </button>
+         <button type="button" class="glance-tile" id="glanceCalBtn">
+           <span class="glance-k">下個行程</span>
+           <span class="glance-v">${esc(evVal)}</span>
+           <span class="glance-sub">${esc(evSub)}</span>
+         </button>
+       </div>`}
+     </div>`;
+     const tg=$("#glanceToggleBtn");
+     if(tg)tg.onclick=()=>{localStorage.setItem("onecorp_glance_collapsed",collapsed?"0":"1");renderAll()};
+     const sb=$("#glanceSpendBtn");
+     if(sb)sb.onclick=()=>colleagueSheet(byId("marcus"),"簡報");
+     const pb=$("#glancePaperBtn");
+     if(pb)pb.onclick=()=>colleagueSheet(byId("evelyn"),"簡報");
+     const cb=$("#glanceCalBtn");
+     if(cb)cb.onclick=()=>window.__onecorpOpenToolTab("calendar");
+   }}
   {const pend=tasks.filter(t=>t.status==="等你批准").slice(0,3);
   $("#pendingBox").innerHTML=pend.length?`<h3 style="margin-top:16px">等你批准</h3>`+pend.map(t=>{const c=byId(t.colleague);
    return`<div class="task attention"><div class="task-who">${c?`<img class="mini-avatar" src="${colleaguePortraitUrl(c.id)}" alt="${esc(c.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}<b>${c?esc(c.name)+"・"+esc(c.role):""}</b></div>${esc(t.text)}
@@ -2785,11 +3070,18 @@ $("#sophieBtn").onclick=()=>{
   if(typeof closePrivateCinema==="function")closePrivateCinema(true);
   openSheet(`<div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
   <div class="present-name">Sophie<span>秘書</span></div></div>
-  <div class="speech-box" id="sophieSpeech">Alex，直接用日常廣東話講想做咩，我會理解並即時分派俾最啱嘅同事查資料同處理！</div>
+  <div class="speech-box" id="sophieSpeech">Alex，直接講廣東話、打字或者影張相俾我，我會即時分派俾最啱嘅同事查資料同處理！</div>
   <div class="wide-chat-card">
     <div class="chip-row">${["961過海兆麟站未來30分鐘班次","收到朋友過數38蚊","食午飯洗咗65蚊","銅鑼灣搵高分日本菜","NVDA今日咩表現","算今日運程"].map(x=>`<button type="button" class="chip sophie-chip">${x}</button>`).join("")}</div>
+    <div class="composer-voice-hint" id="sophieVoiceHint"></div>
+    <div class="composer-attach-preview" id="sophieAttachPrev"></div>
+    <input type="file" id="sophieImgInput" accept="image/*" hidden>
     <div class="chat-composer">
-      <textarea id="sophieText" rows="2" placeholder="直接用日常廣東話講，例：我要搭961過海，喺兆麟站上巴士，查未來30分鐘班次"></textarea>
+      <div class="composer-tools">
+        <button type="button" class="composer-icon-btn" id="sophieMicBtn" aria-label="廣東話語音輸入" title="廣東話語音輸入">🎙</button>
+        <button type="button" class="composer-icon-btn" id="sophieImgBtn" aria-label="附上單據／書封／股票圖" title="附上相片或截圖">📷</button>
+      </div>
+      <textarea id="sophieText" rows="2" placeholder="講廣東話、打字或傳相（單據／書封／股票圖／餐牌）"></textarea>
       <button type="button" class="chat-send-btn" id="sophieGo">➤ 交低</button>
     </div>
   </div>`);
@@ -2801,22 +3093,30 @@ $("#sophieBtn").onclick=()=>{
   $$(".sophie-chip").forEach(b=>b.onclick=()=>{const inp=$("#sophieText");if(inp){inp.value=b.textContent;inp.focus()}});
   const btn=$("#sophieGo");
   const inp=$("#sophieText");
+  bindVoiceDictation($("#sophieMicBtn"),inp,$("#sophieVoiceHint"));
+  const sophieAttach=bindImageAttach($("#sophieImgBtn"),$("#sophieImgInput"),$("#sophieAttachPrev"));
   const sendSophie=async()=>{
     if(!btn||btn.disabled)return;
     const v=(inp?.value||"").trim();
-    if(!v){inp?.focus();return}
+    const img=sophieAttach.get();
+    if(!v&&!img){inp?.focus();return}
     const origLabel=btn.textContent;
     btn.disabled=true;
     btn.textContent="處理緊…";
     const sp=$("#sophieSpeech");
-    const guess=assign(v);
-    const ack=`收到！我即刻幫你分派俾 ${guess?.name||"專責同事"} 即時查實時資料同處理，請等幾秒…`;
+    const guess=v?assign(v):byId("claire");
+    const ack=img
+      ? "收到你張相！我即刻幫你辨識內容並分派俾最啱嘅專責同事處理，請等幾秒…"
+      : `收到！我即刻幫你分派俾 ${guess?.name||"專責同事"} 即時查實時資料同處理，請等幾秒…`;
     if(sp)sp.textContent=ack;
     if(window.OneCorp3D?.speak)window.OneCorp3D.speak(ack);
     try{
-      await createTask(guess,v,true);
+      if(inp)inp.value="";
+      sophieAttach.clear();
+      await createTask(guess,v,true,img);
     }catch(err){
       if(sp)sp.textContent=`暫時未能發送（${err?.message||"請檢查連線"}），請再試一次。`;
+      if(inp&&!inp.value)inp.value=v;
     }finally{
       if(document.body.contains(btn)){btn.disabled=false;btn.textContent=origLabel}
     }
@@ -2862,7 +3162,9 @@ window.__onecorpSetCommuteAlerts=v=>{commuteAlerts=Array.isArray(v)?v:[];store.s
 window.__onecorpGetDuties=()=>duties;
 window.__onecorpGetMemory=()=>memorySeed;
 window.__onecorpRememberFact=(category,text,source)=>addAgentMemories([{category,text}],source);
+window.__onecorpGetPushPrefs=()=>pushPrefs;
 window.__onecorpSavePushPrefs=v=>{pushPrefs=v||{};store.set("pushPrefs",pushPrefs)};
+window.__onecorpGetBudgetStats=()=>getMonthlyBudgetStats();
 window.__onecorpOpenSheet=openSheet;
 window.__onecorpRenderAll=renderAll;
 window.__onecorpOpenToolTab=tab=>{

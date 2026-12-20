@@ -1643,6 +1643,31 @@
     syncRemindersToServer().catch(() => {});
   }
 
+  function getMorningBriefingPrefs() {
+    const prefs = typeof window.__onecorpGetPushPrefs === "function" ? window.__onecorpGetPushPrefs() : null;
+    const mb = prefs && typeof prefs.morningBriefing === "object" ? prefs.morningBriefing : null;
+    return {
+      enabled: mb ? mb.enabled !== false : true,
+      time: mb && /^\d{2}:\d{2}$/.test(String(mb.time || "")) ? String(mb.time) : "08:00",
+    };
+  }
+
+  function saveMorningBriefingPrefs(nextMb) {
+    const prev = typeof window.__onecorpGetPushPrefs === "function" ? (window.__onecorpGetPushPrefs() || {}) : {};
+    const merged = {
+      ...prev,
+      morningBriefing: {
+        enabled: nextMb.enabled !== false,
+        time: /^\d{2}:\d{2}$/.test(String(nextMb.time || "")) ? String(nextMb.time) : "08:00",
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    if (typeof window.__onecorpSavePushPrefs === "function") {
+      window.__onecorpSavePushPrefs(merged);
+    }
+    return merged.morningBriefing;
+  }
+
   async function syncRemindersToServer() {
     if (typeof window.__onecorpIsVerifiedOwner !== "function" || !window.__onecorpIsVerifiedOwner()) return;
     const calendar = getCalendarEvents();
@@ -1650,9 +1675,11 @@
     const commuteAlerts = getCommuteAlerts();
     const watchSymbols = typeof window.__onecorpGetWatchSymbols === "function" ? window.__onecorpGetWatchSymbols() : [];
     const paperPortfolio = typeof window.__onecorpGetPaperPortfolio === "function" ? window.__onecorpGetPaperPortfolio() : null;
+    const morningBriefing = getMorningBriefingPrefs();
+    const budgetStats = typeof window.__onecorpGetBudgetStats === "function" ? window.__onecorpGetBudgetStats() : null;
     await apiJson("/api/push/sync-reminders", {
       method: "POST",
-      body: { calendar, duties, commuteAlerts, watchSymbols, paperPortfolio },
+      body: { calendar, duties, commuteAlerts, watchSymbols, paperPortfolio, morningBriefing, budgetStats },
     });
   }
 
@@ -1902,13 +1929,15 @@
       ? `${location.origin}/api/cron/run?token=${pushUi.tokens.cronToken}`
       : "";
 
+    const mb = getMorningBriefingPrefs();
+
     return `
       <div class="card">
         <div class="gmp-sec-head">
           <h3>手機通知中心推送</h3>
           <span class="be-role-tag ${perm === "granted" && pushUi.subscribed ? "evelyn" : "marcus"}">${perm === "granted" && pushUi.subscribed ? "已開啟" : "未開啟"}</span>
         </div>
-        <p class="hint">行事曆提醒、Marcus 捷徑草稿、08:30／20:00／21:00 每日工作提醒，直接彈喺 iPhone 通知中心。</p>
+        <p class="hint">行事曆提醒、每日晨早簡報、Marcus 捷徑草稿同每日工作提醒，直接彈喺 iPhone 通知中心。</p>
         ${
           isIOS && !isStandalone
             ? `<div class="attention-box" style="margin:6px 0 10px"><b>iPhone 必做一步</b><br><small>Apple 規定必須先喺 Safari 撳底部「分享」→「加入主畫面」，再用主畫面 OneCorp 圖示打開，先可以開啟通知中心推送。</small></div>`
@@ -1921,9 +1950,22 @@
         </div>
         ${pushUi.status ? `<p class="hint" id="pushStatusMsg" style="margin-top:8px">${esc(pushUi.status)}</p>` : `<p class="hint" id="pushStatusMsg" style="margin-top:6px"></p>`}
 
-        <details class="conv" style="margin-top:10px">
+        <div class="mb-box" style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.08)">
+          <div class="gmp-sec-head" style="margin-bottom:6px">
+            <h4 style="margin:0;font-size:14.5px">☀️ 每日老闆晨早簡報</h4>
+            <button type="button" class="chip ${mb.enabled ? "on" : ""}" id="mbToggleBtn" style="min-height:32px;padding:4px 12px;font-size:12.5px">${mb.enabled ? "已開啟" : "已暫停"}</button>
+          </div>
+          <p class="hint" style="margin:0 0 8px">每日指定時間由 Claire 綜合今日行程、Master Vance 流日運勢、Evelyn 模擬倉回報同 Marcus 本月開支，一封過推俾你。</p>
+          <div class="row" style="align-items:center;gap:8px">
+            <label style="flex:0 0 auto;display:flex;align-items:center;gap:6px;margin:0"><small style="white-space:nowrap">推送時間</small><input type="time" id="mbTimeInput" value="${esc(mb.time)}" style="width:auto;min-height:40px;padding:6px 10px;margin:0"></label>
+            <button type="button" class="primary" id="mbTestPushBtn" style="flex:1">立即試推晨早簡報</button>
+          </div>
+          ${pushUi.mbStatus ? `<p class="hint" style="margin:8px 0 0;color:#5eead4">${esc(pushUi.mbStatus)}</p>` : ""}
+        </div>
+
+        <details class="conv" style="margin-top:12px">
           <summary>免費背景定時喚醒設定（cron-job.org・免 Firebase Blaze）</summary>
-          <p class="hint">免費網站（如 cron-job.org）每 5 分鐘自動 ping 下面連結，喚醒伺服器檢查你嘅行事曆並彈手機通知，完全免費！</p>
+          <p class="hint">免費網站（如 cron-job.org）每 5 分鐘自動 ping 下面連結，喚醒伺服器檢查你嘅行事曆同晨早簡報並彈手機通知，完全免費！</p>
           ${
             cronUrl
               ? `<p><code id="cronWakeUrl" style="word-break:break-all;color:#5eead4;font-size:12px">${esc(cronUrl)}</code></p>
@@ -1998,7 +2040,8 @@
           pushUi.subscribed = true;
           pushUi.status = "已成功連接手機通知中心！你可以撳「測試彈出通知」試下。";
           if (typeof window.__onecorpSavePushPrefs === "function") {
-            window.__onecorpSavePushPrefs({ enabled: true, updatedAt: new Date().toISOString() });
+            const prevPrefs = typeof window.__onecorpGetPushPrefs === "function" ? (window.__onecorpGetPushPrefs() || {}) : {};
+            window.__onecorpSavePushPrefs({ ...prevPrefs, enabled: true, updatedAt: new Date().toISOString() });
           }
         } catch (err) {
           pushUi.status = "開啟通知失敗：" + err.message;
@@ -2016,6 +2059,54 @@
           pushUi.status = `測試通知已送達（${res.sent || 1} 部裝置）！如果 App 開住未見橫幅，可下拉通知中心或返主畫面再撳試下。`;
         } catch (err) {
           pushUi.status = err.message;
+        }
+        refresh();
+      };
+    }
+
+    const mbToggleBtn = document.getElementById("mbToggleBtn");
+    const mbTimeInput = document.getElementById("mbTimeInput");
+    const mbTestPushBtn = document.getElementById("mbTestPushBtn");
+    if (mbToggleBtn) {
+      mbToggleBtn.onclick = async () => {
+        const cur = getMorningBriefingPrefs();
+        const saved = saveMorningBriefingPrefs({ ...cur, enabled: !cur.enabled });
+        pushUi.mbStatus = saved.enabled ? `已開啟每日 ${saved.time} 晨早簡報自動推送。` : "已暫停每日晨早簡報推送。";
+        syncRemindersToServer().catch(() => {});
+        refresh();
+      };
+    }
+    if (mbTimeInput) {
+      mbTimeInput.onchange = async () => {
+        const cur = getMorningBriefingPrefs();
+        const val = /^\d{2}:\d{2}$/.test(mbTimeInput.value) ? mbTimeInput.value : "08:00";
+        saveMorningBriefingPrefs({ ...cur, time: val });
+        pushUi.mbStatus = `已更新晨早簡報時間為每日 ${val}（香港時間）。`;
+        syncRemindersToServer().catch(() => {});
+        refresh();
+      };
+    }
+    if (mbTestPushBtn) {
+      mbTestPushBtn.onclick = async () => {
+        try {
+          pushUi.mbStatus = "Claire 整合緊今日晨早簡報並推送…";
+          refresh();
+          await syncRemindersToServer().catch(() => {});
+          const calendar = getCalendarEvents();
+          const paperPortfolio = typeof window.__onecorpGetPaperPortfolio === "function" ? window.__onecorpGetPaperPortfolio() : null;
+          const budgetStats = typeof window.__onecorpGetBudgetStats === "function" ? window.__onecorpGetBudgetStats() : null;
+          const res = await apiJson("/api/morning-briefing/push", {
+            method: "POST",
+            body: { calendar, paperPortfolio, budgetStats },
+          });
+          const bodyPreview = res?.briefing?.body || "";
+          if (res?.push?.sent > 0) {
+            pushUi.mbStatus = `已送達手機（${res.push.sent} 部裝置）：${bodyPreview}`;
+          } else {
+            pushUi.mbStatus = `簡報已整理（未開啟手機訂閱，請先撳上面「開啟通知中心提醒」）：${bodyPreview}`;
+          }
+        } catch (err) {
+          pushUi.mbStatus = "試推失敗：" + err.message;
         }
         refresh();
       };

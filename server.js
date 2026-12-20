@@ -622,7 +622,8 @@ app.use((req, res, next) => {
   next();
 });
 
-// Larger JSON body limit ONLY for shortcut intake (optional receipt image OCR) and Dr. Alan PDF/book summaries
+// Larger JSON body limit for multimodal Gemini chat photos, shortcut intake (receipt OCR) and Dr. Alan PDF/book summaries
+app.use('/api/gemini', express.json({ limit: '8mb' }));
 app.use('/api/shortcut/intake', express.json({ limit: '4mb' }));
 app.use('/api/alan/read-book', express.json({ limit: '16mb' }));
 app.use('/api', express.json({ limit: '128kb' }));
@@ -1016,13 +1017,25 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     });
   const contextText =
     typeof body.context === 'string' && body.context.trim()
-      ? body.context.trim().slice(0, 1800)
+      ? body.context.trim().slice(0, 2400)
       : '';
 
-  if (!prompt) {
-    return res.status(400).json({ error: '請輸入吩咐內容。' });
+  // Optional multimodal photo/screenshot attachment (base64 JPEG/PNG/WebP)
+  let attachedImage = null;
+  if (body.image && typeof body.image === 'object') {
+    const rawMime = String(body.image.mimeType || body.image.mime_type || 'image/jpeg').trim().toLowerCase();
+    const rawData = String(body.image.data || '').replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim();
+    const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    if (allowedMimes.has(rawMime) && rawData && rawData.length <= 6_500_000) {
+      attachedImage = { mimeType: rawMime, data: rawData };
+    }
   }
-  if (prompt.length > 4000) {
+  const effectivePrompt = prompt || (attachedImage ? '請幫我睇清楚呢張相／截圖，辨識重點同按需要幫我處理。' : '');
+
+  if (!effectivePrompt) {
+    return res.status(400).json({ error: '請輸入吩咐內容或附上相片。' });
+  }
+  if (effectivePrompt.length > 4000) {
     return res.status(400).json({ error: '吩咐內容過長（上限 4000 字）。' });
   }
 
@@ -1062,9 +1075,18 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
   const baseSections = [];
   if (memoryLines.length) baseSections.push(`公司固定偏好：\n${memoryLines.join('\n')}`);
-  if (agentMemories.length) baseSections.push(`老闆已記住習慣同事項：\n- ${agentMemories.join('\n- ')}`);
-  if (contextText) baseSections.push(`老闆實時近況（來自 OneCorp 紀錄）：\n${contextText}`);
+  if (agentMemories.length) baseSections.push(`OneCorp 全體 11 位同事共享嘅老闆長期記憶：\n- ${agentMemories.join('\n- ')}`);
+  if (contextText) baseSections.push(`跨部門實時公司近況（行事曆、收支預算、模擬投資、健康、八字、近期任務）：\n${contextText}`);
   baseSections.push(`目前香港時間：${todayIso} ${hkTimeStr}（尋日：${yesterdayIso}｜聽日：${tomorrowIso}）`);
+  if (attachedImage) baseSections.push(`【老闆附上一張相片／截圖】：請仔細閱讀相中文字、銀碼、日期、商戶、書名、股票代號、數據或食物，準確辨識同處理。`);
+
+  const buildMultimodalInput = (textContent) =>
+    attachedImage
+      ? [
+          { type: 'image', mime_type: attachedImage.mimeType, data: attachedImage.data },
+          { type: 'text', text: textContent },
+        ]
+      : textContent;
 
   /* ---- Stage 1: Smart Natural-Language Understanding, Routing & Live Tool Selection ---- */
   const routerSchema = {
@@ -1162,15 +1184,22 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `4. calendarActions：只要約咗人、提醒幾點做咩、聽日/後日有咩事，抽出日程（YYYY-MM-DD，HH:MM 24小時制）。\n` +
     `5. healthAction：只要講做完運動、跑步、做gym、報步數或上磅體重，設 hasAction=true 並填數值及日期（支援尋日/今日）。\n` +
     `6. pushAction：OneCorp 具備真實手機 Web Push 推送通知功能！只要老闆要求「推送通知」「推播」「彈通知」「提我」「提醒我」「push」，就設 send=true，寫簡短 title 同 body；如果叫即刻推就 delayMinutes=0，如果講「X分鐘後提我」就設 delayMinutes=X。\n` +
-    `7. learnedMemories：只有值得長期記住嘅習慣/喜好/重要事項先填（最多 2 條）；一次性問巴士班次或一次性消費唔好加入記憶。\n` +
-    `8. needsApproval：只有真正涉及紅線操作（實際股票買賣／大額轉帳／落實訂座訂車）先係 true，所有日常查班次、查股價新聞、記帳、加行程、打卡、推送通知、傾計、問建議全部係 false！`;
+    `7. 圖片／截圖智能辨識（如果老闆附咗相片）：\n` +
+    `   - 收據／單據／餐單帳單／PayMe・FPS 過數截圖 → routedColleague="marcus"，並直接從相片抽出銀碼、商戶、日期填入 ledgerActions！\n` +
+    `   - 書本封面／書頁／文章／筆記截圖 → routedColleague="alan"。\n` +
+    `   - 股票走勢圖／K線圖／券商持倉截圖 → routedColleague="evelyn"（如認到美股代號，順便填 stockSymbols 同 toolType="stock_intel"）。\n` +
+    `   - 餐廳餐牌／美食相／旅遊地點截圖 → routedColleague="claire"。\n` +
+    `   - 巴士站牌／路線圖 → routedColleague="nathan"。\n` +
+    `   - 運動紀錄／體重磅／Apple Health 截圖 → routedColleague="ryan"，並抽出步數／體重填入 healthAction！\n` +
+    `8. learnedMemories：只有值得全公司同事長期記住嘅習慣/喜好/重要事項先填（最多 2 條）；一次性問巴士班次或一次性消費唔好加入記憶。\n` +
+    `9. needsApproval：只有真正涉及紅線操作（實際股票買賣／大額轉帳／落實訂座訂車）先係 true，所有日常查班次、查股價新聞、記帳、睇相分析、加行程、打卡、推送通知、傾計、問建議全部係 false！`;
 
   let plan = null;
   try {
     const rInt = await ai.interactions.create({
       model: 'gemini-helium',
       system_instruction: routerSystem,
-      input: `${baseSections.join('\n\n')}\n\n老闆原話：${prompt}`,
+      input: buildMultimodalInput(`${baseSections.join('\n\n')}\n\n老闆原話：${effectivePrompt}`),
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -1259,15 +1288,15 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   let busDirectionHint = String(plan?.busDirectionHint || '').trim();
   let busWindowMinutes = Number(plan?.busWindowMinutes) || 30;
 
-  if (toolType === 'none' && /巴士|班次|幾時有車|下一班|九巴|城巴|過海|到站|上巴士|搭\s*[A-Za-z]?\d{1,3}[A-Za-z]?/.test(prompt)) {
-    const rm = prompt.toUpperCase().match(/(?:^|[^0-9A-Z])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z])/);
+  if (toolType === 'none' && /巴士|班次|幾時有車|下一班|九巴|城巴|過海|到站|上巴士|搭\s*[A-Za-z]?\d{1,3}[A-Za-z]?/.test(effectivePrompt)) {
+    const rm = effectivePrompt.toUpperCase().match(/(?:^|[^0-9A-Z])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z])/);
     if (rm && sanitizeBusRoute(rm[1])) {
       toolType = 'bus_eta';
       busRoute = sanitizeBusRoute(rm[1]);
       if (viaSophie) targetColleagueId = 'nathan';
-      const stopM = prompt.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,10}?)(?:巴士站|總站|站|上車|上巴士)/);
+      const stopM = effectivePrompt.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,10}?)(?:巴士站|總站|站|上車|上巴士)/);
       if (stopM && !busStopKeyword) busStopKeyword = stopM[1];
-      const winM = prompt.match(/(\d{1,2})\s*分鐘/);
+      const winM = effectivePrompt.match(/(\d{1,2})\s*分鐘/);
       if (winM) busWindowMinutes = Number(winM[1]) || 30;
     }
   }
@@ -1281,7 +1310,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         stopKeyword: busStopKeyword,
         directionHint: busDirectionHint,
         windowMinutes: busWindowMinutes,
-        fullPrompt: prompt,
+        fullPrompt: effectivePrompt,
       });
       if (busRes) {
         liveToolReport = busRes.summary;
@@ -1324,8 +1353,8 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   }
 
   /* Detect push request from Stage-1 NLU OR explicit Cantonese regex on latest turn */
-  const latestFbMatch = prompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
-  const latestTurnText = latestFbMatch ? latestFbMatch[1] : prompt;
+  const latestFbMatch = effectivePrompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
+  const latestTurnText = latestFbMatch ? latestFbMatch[1] : effectivePrompt;
   const wantsPushByRegex =
     !/(?:唔使|不用|唔好|不要|取消)(?:幫我)?(?:推送|推播|通知|提醒)/.test(latestTurnText) &&
     /(?:推送|推播|通知我|彈通知|push\b|到站前.*提|分鐘後.*提|提醒我)/i.test(latestTurnText);
@@ -1425,21 +1454,22 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     '2. 聰明理解日常口語，唔好死板要求老闆跟固定指令格式，亦唔好將已經查到嘅實時數據推返俾老闆自己去查！\n' +
     '3. 如果下面提供了【官方實時數據／搜尋結果】，必須直接引用當中嘅真實分鐘、時間、站名、價錢、新聞或餐廳，清楚分點列俾老闆睇（精簡卡片式，唔好長篇大論）。\n' +
     '4. 如果下面列咗【系統已自動執行動作】，直接自然確認真實結果（入帳／加行事曆／打卡／已即時推送通知／已預約推送／未開訂閱請撳下面按鈕一鍵開啟）；絕對唔好話「冇權限觸發手機 Push Notification」，因為 OneCorp 本身就支援真實手機推送！\n' +
-    '5. 排版極度重要：嚴禁輸出任何 Markdown 星號符號（唔好用 **粗體**、* 項目符號 或 ### 標題）！一律用乾淨純文字、全形冒號同「• 」分點換行。\n' +
-    '6. 唔好虛構未提供嘅實時數據；如實話事但主動俾最實用嘅下一步建議。唔好輸出任何 [[...]] 標記。';
+    '5. 跨部門主動聯動與共享記憶：你同 OneCorp 其餘 10 位同事共享上述記憶同公司近況。若果相關（例如本月開支逼近或超出預算、今日行事曆有撞期、忌口偏好、或者附圖中有值得其他同事跟進嘅重點），主動自然提一句提醒老闆，展現真正一間公司嘅團隊默契。\n' +
+    '6. 排版極度重要：嚴禁輸出任何 Markdown 星號符號（唔好用 **粗體**、* 項目符號 或 ### 標題）！一律用乾淨純文字、全形冒號同「• 」分點換行。\n' +
+    '7. 唔好虛構未提供嘅實時數據；如實話事但主動俾最實用嘅下一步建議。唔好輸出任何 [[...]] 標記。';
 
   const stage2Sections = [...baseSections];
   if (liveToolReport) stage2Sections.push(liveToolReport);
   if (autoExecutedSummary.length) {
     stage2Sections.push(`【系統已自動執行動作】\n- ${autoExecutedSummary.join('\n- ')}`);
   }
-  stage2Sections.push(`老闆 Alex 嘅說話：${prompt}`);
+  stage2Sections.push(`老闆 Alex 嘅說話：${effectivePrompt}`);
 
   try {
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       system_instruction: responseSystem,
-      input: stage2Sections.join('\n\n'),
+      input: buildMultimodalInput(stage2Sections.join('\n\n')),
       generation_config: { thinking_level: 'low' },
       store: false,
     });
@@ -2849,12 +2879,34 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
     ? sanitizePaperPortfolio(body.paperPortfolio)
     : (existing.paperPortfolio && typeof existing.paperPortfolio === 'object' ? existing.paperPortfolio : null);
 
+  const rawMb = body.morningBriefing && typeof body.morningBriefing === 'object' ? body.morningBriefing : null;
+  const morningBriefing = rawMb
+    ? {
+        enabled: rawMb.enabled !== false,
+        time: /^\d{2}:\d{2}$/.test(String(rawMb.time || '')) ? String(rawMb.time) : '08:00',
+      }
+    : (existing.morningBriefing && typeof existing.morningBriefing === 'object'
+        ? existing.morningBriefing
+        : { enabled: true, time: '08:00' });
+
+  const rawBudget = body.budgetStats && typeof body.budgetStats === 'object' ? body.budgetStats : null;
+  const budgetStats = rawBudget
+    ? {
+        month: String(rawBudget.month || '').slice(0, 10),
+        spend: Math.max(0, Math.round((Number(rawBudget.spend) || 0) * 100) / 100),
+        income: Math.max(0, Math.round((Number(rawBudget.income) || 0) * 100) / 100),
+        budget: Math.max(0, Math.round((Number(rawBudget.budget) || 0) * 100) / 100),
+      }
+    : (existing.budgetStats && typeof existing.budgetStats === 'object' ? existing.budgetStats : null);
+
   writeRuntimeJson('reminders.json', {
     events,
     duties,
     commuteAlerts,
     watchSymbols,
     paperPortfolio,
+    morningBriefing,
+    budgetStats,
     sent: existing.sent && typeof existing.sent === 'object' ? existing.sent : {},
     updatedAt: new Date().toISOString(),
   });
@@ -2863,7 +2915,85 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
     eventsCount: events.length,
     commuteAlertsCount: commuteAlerts.length,
     watchSymbolsCount: watchSymbols.length,
+    morningBriefing,
   });
+});
+
+function buildMorningBriefingPayload(state, hkDate) {
+  const events = Array.isArray(state?.events) ? state.events : [];
+  const todayEvs = events
+    .filter((e) => e && e.date === hkDate)
+    .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+
+  const parts = [];
+  if (todayEvs.length) {
+    const evStr = todayEvs
+      .slice(0, 2)
+      .map((e) => `${e.time} ${e.title}`)
+      .join('、');
+    parts.push(`日程：${evStr}${todayEvs.length > 2 ? ` 等${todayEvs.length}項` : ''}`);
+  } else {
+    parts.push('日程：今日暫無排程');
+  }
+
+  const chart = computeBaZiChart(hkDate, 8);
+  if (chart && chart.dayPillar) {
+    const elemCounts = Object.entries(chart.elements || {}).sort((a, b) => b[1] - a[1]);
+    const topElem = elemCounts[0]?.[0] || '';
+    parts.push(`運勢：${chart.dayPillar}日${topElem ? `（${topElem}旺・宜穩中求進）` : ''}`);
+  }
+
+  const pp = state?.paperPortfolio && Number(state.paperPortfolio.initialCash) > 0
+    ? sanitizePaperPortfolio(state.paperPortfolio)
+    : null;
+  if (pp) {
+    const posVal = (pp.positions || []).reduce(
+      (s, p) => s + Number(p.shares || 0) * Number(p.lastPrice || p.avgCost || 0),
+      0
+    );
+    const eq = Math.round((Number(pp.cash || 0) + posVal) * 100) / 100;
+    const pct = pp.initialCash > 0 ? (((eq - pp.initialCash) / pp.initialCash) * 100).toFixed(1) : '0.0';
+    parts.push(`模擬倉：${Number(pct) >= 0 ? '+' : ''}${pct}%（US$${eq.toFixed(0)}）`);
+  }
+
+  const bs = state?.budgetStats;
+  const curMonth = hkDate.slice(0, 7);
+  if (bs && (!bs.month || bs.month === curMonth) && (bs.spend > 0 || bs.budget > 0)) {
+    if (bs.budget > 0) {
+      const pct = Math.round((bs.spend / bs.budget) * 100);
+      parts.push(`本月開支：HK$${Math.round(bs.spend).toLocaleString()}（佔預算${pct}%）`);
+    } else {
+      parts.push(`本月開支：HK$${Math.round(bs.spend).toLocaleString()}`);
+    }
+  }
+
+  const mmdd = `${Number(hkDate.slice(5, 7))}/${Number(hkDate.slice(8, 10))}`;
+  return {
+    title: `☀️ 早晨 Alex・OneCorp 晨早簡報（${mmdd}）`,
+    body: parts.join('｜').slice(0, 220),
+    url: '/?view=office',
+    sections: parts,
+  };
+}
+
+app.post('/api/morning-briefing/push', requireFirebaseAuth, async (req, res) => {
+  const hkNow = new Date(Date.now() + 8 * 3600 * 1000);
+  const hkDate = hkNow.toISOString().slice(0, 10);
+  const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const mergedState = {
+    ...state,
+    ...(Array.isArray(body.calendar) ? { events: body.calendar } : {}),
+    ...(body.paperPortfolio && typeof body.paperPortfolio === 'object' ? { paperPortfolio: body.paperPortfolio } : {}),
+    ...(body.budgetStats && typeof body.budgetStats === 'object' ? { budgetStats: body.budgetStats } : {}),
+  };
+  const briefing = buildMorningBriefingPayload(mergedState, hkDate);
+  const pushRes = await dispatchWebPush({
+    title: briefing.title,
+    body: briefing.body,
+    url: briefing.url,
+  }).catch((e) => ({ sent: 0, total: 0, lastError: e?.message || '推送失敗' }));
+  return res.json({ ok: true, briefing, push: pushRes });
 });
 
 async function handleCronWake(req, res) {
@@ -2911,7 +3041,30 @@ async function handleCronWake(req, res) {
     }
   }
 
-  // 2) Check daily duties reminders (Claire 08:30, Ryan 20:00, Marcus 21:00)
+  // 2) Daily Morning Briefing Auto-Push (Claire + Vance + Evelyn + Marcus consolidated brief)
+  const mb = state.morningBriefing && typeof state.morningBriefing === 'object'
+    ? state.morningBriefing
+    : { enabled: true, time: '08:00' };
+  if (mb.enabled !== false) {
+    const mbMatch = String(mb.time || '08:00').match(/^(\d{2}):(\d{2})$/);
+    if (mbMatch) {
+      const mbTargetMin = parseInt(mbMatch[1], 10) * 60 + parseInt(mbMatch[2], 10);
+      const mbDiff = hkMinOfDay - mbTargetMin;
+      const mbKey = `morning:${hkDate}`;
+      if (mbDiff >= 0 && mbDiff <= 14 && !sentMap[mbKey]) {
+        const briefing = buildMorningBriefingPayload(state, hkDate);
+        const r = await dispatchWebPush({
+          title: briefing.title,
+          body: briefing.body,
+          url: briefing.url,
+        });
+        if (r.sent > 0) sentCount += r.sent;
+        sentMap[mbKey] = nowUtcMs;
+      }
+    }
+  }
+
+  // 2b) Check daily duties reminders (Claire 08:30, Ryan 20:00, Marcus 21:00)
   const dutyCopy = {
     claire: { title: 'Claire 每日簡報（08:30）', body: '早晨 Alex！今日行程同待批准項目已準備好。', url: '/?view=tasks' },
     ryan: { title: 'Coach Ryan 習慣 Check（20:00）', body: '今日運動同 Apple Health 步數點呀？記得打卡！', url: '/?view=tools&tool=fitness' },
