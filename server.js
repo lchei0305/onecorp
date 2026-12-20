@@ -571,15 +571,382 @@ app.use('/api/shortcut/intake', express.json({ limit: '4mb' }));
 app.use('/api/alan/read-book', express.json({ limit: '16mb' }));
 app.use('/api', express.json({ limit: '128kb' }));
 
-/* ---- 1. Gemini General Colleague API ---- */
+/* ---- 1. Gemini Smart Natural-Language Colleague Orchestrator + Live Tools ---- */
+const COLLEAGUE_PROFILES = {
+  claire: { name: 'Claire', role: '幕僚長', duty: '每日簡報、餐廳搜尋、行程日程安排、一般行政總結' },
+  marcus: { name: 'Marcus', role: '財務長', duty: '記帳、收支入帳、過數回水、出糧、開支預算與財務分析' },
+  evelyn: { name: 'Evelyn', role: '投資長', duty: '股票報價與新聞、盯盤、解套追蹤、模擬投資策略' },
+  nathan: { name: 'Nathan', role: '營運長', duty: '香港九巴／城巴實時班次、幾時有車、地鐵交通與出行路線' },
+  ryan: { name: 'Coach Ryan', role: '健身教練', duty: '運動打卡、跑步健身計劃、步數、體重與睡眠健康管理' },
+  lucas: { name: 'Lucas', role: '編劇導演', duty: '短劇劇本、分鏡設計、Google Flow 影片提示詞' },
+  alan: { name: 'Dr. Alan', role: '私人導師', duty: '睇書列重點、PDF／電子書摘要、知識講解與學習輔導' },
+  vance: { name: 'Master Vance', role: '風水師', duty: '八字命盤、每日運程、擇日、風水與流日參考' },
+  victoria: { name: 'Victoria', role: 'Career Coach', duty: '事業發展、轉工策略、面試模擬、履歷優化與談薪' },
+  harrison: { name: 'Dr. Harrison', role: '心理醫生', duty: '情緒傾訴、減壓疏導、睡眠焦慮與心理支援' },
+  sophie: { name: 'Sophie', role: '秘書', duty: '總務接待、理解老闆口語指令並分派最合適同事即時跟進' },
+};
+
+const STOCK_NAME_MAP = {
+  輝達: 'NVDA', 英偉達: 'NVDA', nvidia: 'NVDA', nvda: 'NVDA',
+  蘋果: 'AAPL', apple: 'AAPL', aapl: 'AAPL',
+  特斯拉: 'TSLA', tesla: 'TSLA', tsla: 'TSLA',
+  微軟: 'MSFT', microsoft: 'MSFT', msft: 'MSFT',
+  谷歌: 'GOOGL', google: 'GOOGL', alphabet: 'GOOGL', googl: 'GOOGL', goog: 'GOOG',
+  亞馬遜: 'AMZN', amazon: 'AMZN', amzn: 'AMZN',
+  meta: 'META', facebook: 'META', fb: 'META',
+  台積電: 'TSM', tsmc: 'TSM', tsm: 'TSM',
+  netflix: 'NFLX', nflx: 'NFLX',
+  amd: 'AMD', intel: 'INTC', intc: 'INTC',
+  palantir: 'PLTR', pltr: 'PLTR',
+  coinbase: 'COIN', coin: 'COIN',
+  標普: 'SPY', spy: 'SPY', voo: 'VOO',
+  納指: 'QQQ', qqq: 'QQQ',
+  比特幣: 'IBIT', btc: 'IBIT',
+};
+
+function hkDateShifted(baseIso, deltaDays) {
+  const m = String(baseIso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const baseMs = m
+    ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    : Date.now() + 8 * 3600 * 1000;
+  return new Date(baseMs + deltaDays * 86400000).toISOString().slice(0, 10);
+}
+
+function normalizeStopQuery(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/(?:巴士總站|巴士站|總站|車站|站)$/g, '')
+    .replace(/[\s()（）【】「」'".,，。]/g, '')
+    .toLowerCase();
+}
+
+function scoreStopNameMatch(stopNameTc, stopNameEn, keyword) {
+  const cleanKey = normalizeStopQuery(keyword);
+  if (!cleanKey) return 0;
+  const tcClean = String(stopNameTc || '').replace(/[\s()（）【】「」'".,，。]/g, '').toLowerCase();
+  const enClean = String(stopNameEn || '').toLowerCase();
+  if (tcClean === cleanKey) return 120;
+  if (tcClean.startsWith(cleanKey)) return 100;
+  if (tcClean.includes(cleanKey)) return 85;
+  if (enClean.includes(cleanKey)) return 80;
+  // Character-overlap score for partial HK colloquial names (e.g., 兆麟 vs 兆麟苑)
+  let hit = 0;
+  for (const ch of cleanKey) {
+    if (tcClean.includes(ch)) hit += 1;
+  }
+  const ratio = hit / cleanKey.length;
+  if (cleanKey.length >= 2 && ratio >= 0.65) return Math.round(50 + ratio * 25);
+  return 0;
+}
+
+function scoreBusDirection(origName, destName, directionHint, fullPrompt) {
+  const hint = `${directionHint || ''} ${fullPrompt || ''}`.toLowerCase();
+  const orig = String(origName || '').toLowerCase();
+  const dest = String(destName || '').toLowerCase();
+  let score = 0;
+
+  const hkIslandRe = /灣仔|會展|銅鑼灣|中環|金鐘|北角|太古|柴灣|西環|上環|跑馬地|天后|炮台山|鰂魚涌|香港|港澳碼頭|堅尼地城|小西灣|赤柱|香港仔|鴨脷洲|西灣河|筲箕灣|摩頓臺|交易廣場|中環碼頭|勵德邨/;
+  const ntWestRe = /屯門|山景|友愛|安定|良景|田景|大興|蝴蝶|三聖|寶田|元朗|天水圍|洪水橋|朗屏|兆康|富泰|欣田|菁田/;
+  const kowloonRe = /旺角|尖沙咀|油麻地|佐敦|紅磡|觀塘|九龍|深水埗|長沙灣|荔枝角|美孚|黃大仙|鑽石山|九龍灣|牛頭角|藍田|啟德|土瓜灣|何文田|將軍澳|調景嶺|康城|坑口|寶琳/;
+  const ntEastRe = /沙田|大圍|馬鞍山|大埔|粉嶺|上水|火炭|荃灣|葵涌|葵芳|青衣|東涌|機場|博覽館|港珠澳/;
+
+  const wantsHkIsland = /過海|港島|香港島|出港島|過香港/.test(hint) || hkIslandRe.test(hint);
+  if (wantsHkIsland) {
+    if (hkIslandRe.test(dest)) score += 60;
+    if (hkIslandRe.test(orig) && !hkIslandRe.test(dest)) score -= 40;
+  }
+
+  const hintClean = String(directionHint || '').trim().toLowerCase();
+  if (hintClean && dest.includes(hintClean)) score += 75;
+  if (hintClean && orig.includes(hintClean) && !dest.includes(hintClean)) score -= 30;
+
+  if (/返屯門|去屯門|入屯門|返山景|返元朗|入元朗|返天水圍/.test(hint) && ntWestRe.test(dest)) score += 60;
+  if (/去九龍|出九龍|去旺角|去尖沙咀|去觀塘|去將軍澳/.test(hint) && kowloonRe.test(dest)) score += 50;
+  if (/去機場|入機場|去沙田|去大埔|去荃灣|去東涌/.test(hint) && ntEastRe.test(dest)) score += 50;
+
+  return score;
+}
+
+async function liveLookupBusEta({ route, stopKeyword, directionHint, windowMinutes = 30, fullPrompt = '' }) {
+  const cleanRoute = sanitizeBusRoute(route);
+  if (!cleanRoute) return null;
+  const winMins = Math.max(10, Math.min(90, Number(windowMinutes) || 30));
+
+  const candidates = [];
+  const searchTasks = [];
+
+  for (const dir of ['outbound', 'inbound']) {
+    searchTasks.push(
+      fetchJsonSafe(`${KMB_BASE}/route/${encodeURIComponent(cleanRoute)}/${dir}/1`, 7000)
+        .then((j) => {
+          const d = j?.data;
+          if (d && d.route && (d.dest_tc || d.dest_en)) {
+            candidates.push({
+              company: 'KMB',
+              companyLabel: '九巴／龍運',
+              route: String(d.route),
+              direction: dir,
+              serviceType: String(d.service_type || '1'),
+              origName: String(d.orig_tc || d.orig_en || ''),
+              destName: String(d.dest_tc || d.dest_en || ''),
+            });
+          }
+        })
+        .catch(() => {})
+    );
+  }
+
+  searchTasks.push(
+    fetchJsonSafe(`${CTB_BASE}/route/CTB/${encodeURIComponent(cleanRoute)}`, 7000)
+      .then(async (j) => {
+        const d = j?.data;
+        if (!d || !d.route) return;
+        const [outStops, inStops] = await Promise.all([
+          fetchJsonSafe(`${CTB_BASE}/route-stop/CTB/${encodeURIComponent(cleanRoute)}/outbound`, 6500).catch(() => null),
+          fetchJsonSafe(`${CTB_BASE}/route-stop/CTB/${encodeURIComponent(cleanRoute)}/inbound`, 6500).catch(() => null),
+        ]);
+        if (Array.isArray(outStops?.data) && outStops.data.length > 0) {
+          candidates.push({
+            company: 'CTB',
+            companyLabel: '城巴',
+            route: String(d.route),
+            direction: 'outbound',
+            serviceType: '1',
+            origName: String(d.orig_tc || d.orig_en || ''),
+            destName: String(d.dest_tc || d.dest_en || ''),
+            prefetchedStops: outStops.data,
+          });
+        }
+        if (Array.isArray(inStops?.data) && inStops.data.length > 0) {
+          candidates.push({
+            company: 'CTB',
+            companyLabel: '城巴',
+            route: String(d.route),
+            direction: 'inbound',
+            serviceType: '1',
+            origName: String(d.dest_tc || d.dest_en || ''),
+            destName: String(d.orig_tc || d.orig_en || ''),
+            prefetchedStops: inStops.data,
+          });
+        }
+      })
+      .catch(() => {})
+  );
+
+  await Promise.all(searchTasks);
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      route: cleanRoute,
+      stopKeyword: stopKeyword || '',
+      summary: `官方九巴及城巴實時 API 搵唔到路線 ${cleanRoute}（可能係小巴／港鐵巴士／路線號碼有誤）。`,
+    };
+  }
+
+  candidates.forEach((c) => {
+    c.dirScore = scoreBusDirection(c.origName, c.destName, directionHint, fullPrompt);
+  });
+  candidates.sort((a, b) => b.dirScore - a.dirScore);
+
+  const hasKmb = candidates.some((c) => c.company === 'KMB');
+  const kmbMap = hasKmb ? await getKmbStopMap().catch(() => new Map()) : new Map();
+
+  // Inspect top candidates (up to 4) to find the exact stop match + best direction
+  const toCheck = candidates.slice(0, 4);
+  const stopMatches = [];
+
+  for (const cand of toCheck) {
+    let rawStops = [];
+    if (cand.company === 'KMB') {
+      const rs = await fetchJsonSafe(
+        `${KMB_BASE}/route-stop/${encodeURIComponent(cand.route)}/${cand.direction}/${encodeURIComponent(cand.serviceType)}`,
+        7000
+      ).catch(() => null);
+      rawStops = Array.isArray(rs?.data) ? rs.data : [];
+    } else if (cand.company === 'CTB') {
+      rawStops = Array.isArray(cand.prefetchedStops) ? cand.prefetchedStops : [];
+    }
+    if (!rawStops.length) continue;
+
+    let resolvedStops = [];
+    if (cand.company === 'KMB') {
+      resolvedStops = rawStops.map((s) => {
+        const info = kmbMap.get(String(s.stop)) || { nameTc: String(s.stop), nameEn: '' };
+        return { seq: Number(s.seq) || 0, stopId: String(s.stop), nameTc: info.nameTc, nameEn: info.nameEn };
+      });
+    } else {
+      const batch = rawStops.slice(0, 45);
+      resolvedStops = await Promise.all(
+        batch.map(async (s) => {
+          const info = await getCtbStopName(String(s.stop)).catch(() => ({ nameTc: String(s.stop), nameEn: '' }));
+          return { seq: Number(s.seq) || 0, stopId: String(s.stop), nameTc: info.nameTc, nameEn: info.nameEn };
+        })
+      );
+    }
+
+    cand.resolvedStops = resolvedStops;
+    if (stopKeyword) {
+      let bestStop = null;
+      let bestScore = 0;
+      for (const st of resolvedStops) {
+        const sc = scoreStopNameMatch(st.nameTc, st.nameEn, stopKeyword);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestStop = st;
+        }
+      }
+      if (bestStop && bestScore >= 50) {
+        stopMatches.push({
+          cand,
+          stop: bestStop,
+          stopScore: bestScore,
+          totalScore: bestScore + cand.dirScore,
+        });
+      }
+    }
+  }
+
+  // If stopKeyword matched at least one direction, pick highest totalScore and fetch live ETA!
+  if (stopMatches.length > 0) {
+    stopMatches.sort((a, b) => b.totalScore - a.totalScore);
+    const winner = stopMatches[0];
+    const eta = await fetchLiveBusEta({
+      company: winner.cand.company,
+      route: winner.cand.route,
+      direction: winner.cand.direction,
+      stopId: winner.stop.stopId,
+      serviceType: winner.cand.serviceType,
+      stopSeq: winner.stop.seq,
+    }).catch(() => null);
+
+    if (eta) {
+      const inWin = eta.arrivals.filter((a) => a.mins <= winMins);
+      const fmtOne = (a) =>
+        `${a.mins <= 0 ? '即將到站' : `${a.mins} 分鐘後`}（預計 ${a.hkTime}${a.remark ? `，${a.remark}` : ''}）`;
+      const lines = [
+        `【官方實時巴士到站數據（查詢時間 ${eta.checkedAt} 香港時間）】`,
+        `路線：${winner.cand.companyLabel} ${winner.cand.route}`,
+        `方向：${winner.cand.origName} → ${winner.cand.destName}`,
+        `上車站：${winner.stop.nameTc}（第 ${winner.stop.seq} 站）`,
+      ];
+      if (inWin.length > 0) {
+        lines.push(`未來 ${winMins} 分鐘內班次（共 ${inWin.length} 班）：`);
+        inWin.forEach((a, idx) => lines.push(`  第 ${idx + 1} 班：${fmtOne(a)}`));
+      } else {
+        lines.push(`未來 ${winMins} 分鐘內暫未有到站班次。`);
+        if (eta.arrivals.length > 0) {
+          lines.push(`之後最近班次：${eta.arrivals.slice(0, 2).map(fmtOne).join('；')}`);
+        } else if (eta.remark) {
+          lines.push(`官方備註：${eta.remark}`);
+        } else {
+          lines.push('官方 API 暫無實時班次（可能已過尾班車或暫停服務）。');
+        }
+      }
+      return {
+        ok: true,
+        route: winner.cand.route,
+        stopKeyword: winner.stop.nameTc,
+        summary: lines.join('\n'),
+      };
+    }
+  }
+
+  // Fallback: no stopKeyword or stop not found -> list real directions & first stops
+  const top = candidates[0];
+  const sampleStops = (top.resolvedStops || []).slice(0, 10).map((s) => `${s.seq}.${s.nameTc}`).join('、');
+  const dirList = candidates.slice(0, 2).map((c) => `${c.companyLabel} ${c.route}（${c.origName} → ${c.destName}）`).join('；');
+  return {
+    ok: true,
+    route: top.route,
+    stopKeyword: stopKeyword || '',
+    summary:
+      `【官方巴士路線資料】搵到路線：${dirList}。` +
+      (stopKeyword
+        ? `但喺「${top.origName} → ${top.destName}」沿線未精準對到「${stopKeyword}」站名。`
+        : '老闆未講上車站名，未能查單一車站實時分鐘。') +
+      (sampleStops ? `\n主要沿線車站例子：${sampleStops}。` : ''),
+  };
+}
+
+async function liveLookupStocks(rawSymbols) {
+  const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
+  if (!fhKey) return null;
+  const cleaned = [];
+  for (const item of Array.isArray(rawSymbols) ? rawSymbols : []) {
+    const s = String(item || '').trim();
+    if (!s) continue;
+    const mapped = STOCK_NAME_MAP[s.toLowerCase()] || STOCK_NAME_MAP[s] || s.toUpperCase().replace(/[^A-Z0-9.]/g, '');
+    if (mapped && !cleaned.includes(mapped) && cleaned.length < 3) cleaned.push(mapped);
+  }
+  if (!cleaned.length) return null;
+
+  const blocks = await Promise.all(
+    cleaned.map(async (sym) => {
+      const [q, news] = await Promise.all([
+        fetchFinnhubQuoteRaw(sym, fhKey).catch(() => null),
+        fetchFinnhubCompanyNews(sym, fhKey, 4).catch(() => []),
+      ]);
+      if (!q && !news.length) return `${sym}：暫未能從 Finnhub 取得實時報價。`;
+      const parts = [];
+      if (q) {
+        const sign = q.changePct >= 0 ? '+' : '';
+        parts.push(`${sym} 現價 US$${q.price}（${sign}${q.changePct}%｜日內高 US$${q.high}／低 US$${q.low}｜昨收 US$${q.prevClose}）`);
+      }
+      if (news.length) {
+        parts.push('最新新聞：' + news.slice(0, 3).map((n) => `「${n.headline}」（${n.source}）`).join('；'));
+      }
+      return parts.join('\n');
+    })
+  );
+  return `【Finnhub 實時美股報價與最新新聞】\n${blocks.join('\n\n')}`;
+}
+
+async function liveLookupPlaces(placeQuery) {
+  const apiKey = getMapsApiKey();
+  const q = String(placeQuery || '').trim();
+  if (!apiKey || !q) return null;
+  try {
+    const r = await fetch('https://places.googleapis.com/v1/places:searchText', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask':
+          'places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.currentOpeningHours.openNow,places.googleMapsUri',
+      },
+      body: JSON.stringify({
+        textQuery: q.includes('香港') || q.includes('Hong Kong') ? q : `${q} 香港`,
+        languageCode: 'zh-HK',
+        regionCode: 'HK',
+        maxResultCount: 5,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const data = await r.json().catch(() => null);
+    const list = Array.isArray(data?.places) ? data.places : [];
+    if (!list.length) return null;
+    const lines = list.slice(0, 5).map((p, idx) => {
+      const name = p?.displayName?.text || '未知地點';
+      const rating = p?.rating ? `${p.rating}★（${p.userRatingCount || 0} 評價）` : '未有評分';
+      const open = p?.currentOpeningHours?.openNow === true ? '營業中' : p?.currentOpeningHours?.openNow === false ? '休息中' : '';
+      const addr = p?.formattedAddress || '';
+      return `${idx + 1}. ${name}｜${rating}${open ? `｜${open}` : ''}｜${addr}`;
+    });
+    return `【Google Maps 實時地點搜尋結果（「${q}」）】\n${lines.join('\n')}`;
+  } catch {
+    return null;
+  }
+}
+
 app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-  const role = typeof body.role === 'string' && body.role.trim()
+  const reqRole = typeof body.role === 'string' && body.role.trim()
     ? body.role.trim().slice(0, 80)
     : '同事';
-  const colleague = typeof body.colleague === 'string'
-    ? body.colleague.trim().slice(0, 40)
+  const reqColleague = typeof body.colleague === 'string'
+    ? body.colleague.trim().toLowerCase().slice(0, 40)
     : '';
   const memory = sanitizeMemory(body.memory);
   const rawAgentMem = Array.isArray(body.agentMemories) ? body.agentMemories : [];
@@ -593,7 +960,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     });
   const contextText =
     typeof body.context === 'string' && body.context.trim()
-      ? body.context.trim().slice(0, 1600)
+      ? body.context.trim().slice(0, 1800)
       : '';
 
   if (!prompt) {
@@ -611,178 +978,329 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   }
 
   const viaSophie = Boolean(body.viaSophie);
+  const hkNow = new Date(Date.now() + 8 * 3600 * 1000);
   const todayIso = typeof body.todayIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.todayIso.trim())
     ? body.todayIso.trim()
-    : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    : hkNow.toISOString().slice(0, 10);
+  const yesterdayIso = hkDateShifted(todayIso, -1);
+  const tomorrowIso = hkDateShifted(todayIso, 1);
+  const hkTimeStr = new Date().toLocaleTimeString('zh-HK', {
+    timeZone: 'Asia/Hong_Kong',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const hkHour = hkNow.getUTCHours();
 
-  const colleagueDirectory =
-    '公司 11 位同事名單（id：專長）：\n' +
-    '- claire（幕僚長）：每日簡報、餐廳搜尋、行程總結、一般行政安排\n' +
-    '- marcus（財務長）：一切記帳、收支、過數、回水、出糧、開支預算、財務風險\n' +
-    '- evelyn（投資長）：股票盯盤、解套追蹤、持股分析、投資策略\n' +
-    '- nathan（營運長）：香港巴士班次、查車、幾時有車、地鐵路線、交通、下班巴士、出行規劃\n' +
-    '- ryan（健身教練）：運動訓練、跑步、健身打卡、步數／體重／睡眠健康\n' +
-    '- lucas（編劇導演）：短劇劇本、分鏡、Google Flow Prompt\n' +
-    '- alan（私人導師）：幫老闆睇書列重點、閱讀PDF／電子書摘要、學習解釋、教材、知識講解\n' +
-    '- vance（風水師）：風水、擇日、運程\n' +
-    '- victoria（Career Coach）：工作事業、轉工、面試、履歷\n' +
-    '- harrison（心理醫生）：情緒壓力、心情傾訴、心理支援\n' +
-    '- sophie（秘書）：純粹問公司點用或未指定專項嘅雜務';
+  const allowedCats = new Set(['習慣', '通勤', '喜好', '日程', '財務', '健康', '重要事項']);
+  const allowedColleagues = new Set(Object.keys(COLLEAGUE_PROFILES));
 
-  const systemInstruction =
-    (viaSophie
-      ? `你係 OneCorp 秘書 Sophie，同時會即時分派並由最合適嘅專責同事直接落手處理老闆 Alex 嘅吩咐（今日香港日期：${todayIso}）。\n${colleagueDirectory}\n` +
-        '分派規則：請根據老闆真正語意（包括香港廣東話口語，例如「收到朋友過數38蚊」「頭先食飯洗咗65蚊」必屬 marcus；「查961班次」「幾時有車」「巴士點搭」必屬 nathan（營運長，唔係 marcus）；「聽晚7點食飯提我」屬 claire；「跑咗5K」屬 ryan），喺回覆最尾輸出隱藏標記：[[ASSIGN: 同事id]]，並直接以該專責同事嘅專業角度簡潔匯報處理結果（第一句可寫「結論先行：Sophie 已轉交 Nathan 幫你查車…」）。\n'
-      : `你係 OneCorp 嘅${role}${colleague ? `（${colleague}）` : ''}，用自然香港繁體中文（廣東話口語／書面適中）回覆老闆 Alex（今日香港日期：${todayIso}）。\n`) +
-    '格式：第一行一定係「結論先行：…」，其後精簡分點、卡片式匯報，唔好長篇大論。\n' +
-    '長期記憶能力：一定要主動參考「老闆已記住習慣」同「老闆實時近況」（下班時間、常搭巴士、行程、持股、收支），唔好當自己唔記得。\n' +
-    '實際執行動作（重要！只要老闆講到以下事項，必須喺回覆最尾另起新行輸出對應隱藏標記，App 會自動寫入系統，唔會只講唔做）：\n' +
-    '1. 記帳動作（開支／收入／朋友過數／回水／出糧／買嘢食飯）：\n' +
-    '   [[LEDGER: expense或income | 純數字金額 | 簡短商戶或項目名稱 | YYYY-MM-DD]]\n' +
-    '   例子：老闆講「啱啱收到朋友過數38蚊」→ 輸出 [[LEDGER: income | 38 | 朋友過數 | ' + todayIso + ']]；\n' +
-    '   例子：老闆講「頭先茶餐廳食咗62.5蚊」→ 輸出 [[LEDGER: expense | 62.5 | 茶餐廳 | ' + todayIso + ']]。\n' +
-    '   （注意：PayMe／AlipayHK／八達通增值屬內部轉帳，唔好輸出 LEDGER。）\n' +
-    '2. 行事曆動作（約咗人、提醒幾點做咩、日程）：\n' +
-    '   [[CALENDAR: YYYY-MM-DD | HH:MM | 行程標題 | 地點(無就留空)]]\n' +
-    '3. 運動健康打卡動作（做完運動、跑步、打卡、報體重步數）：\n' +
-    '   [[HEALTH: done或none | 步數(無就留空) | 體重kg(無就留空)]]\n' +
-    '4. 查巴士實時班次動作（老闆問香港巴士班次／幾時有車／下一班）：\n' +
-    '   [[BUS_LOOKUP: 路線號碼(如961、268X，冇講就留空) | 車站或地區關鍵字(冇就留空)]]\n' +
-    '   （注意：如果老闆只係一次性問班次，唔好輸出 MEMORY_ADD 記住呢條線，除非老闆明確叫記住常搭。）\n' +
-    '5. 長期記憶動作（值得長期記住嘅習慣、喜好、作息、重要事項，每次最多 2 條，冇就唔好輸出）：\n' +
-    '   [[MEMORY_ADD: 類別 | 一句精簡內容]]（類別限選：習慣、通勤、喜好、日程、財務、健康、重要事項）\n' +
-    '6. 需唔需要老闆「批准」（非常重要！）：\n' +
-    '   只有真正涉及「紅線決策」（例如：買賣股票／加注建議、幫手訂餐廳／訂車、大額財務調動、要老闆拍板先可以繼續嘅方案）先輸出 [[NEEDS_APPROVAL: yes]]；\n' +
-    '   一般日常記帳、加行事曆、運動打卡、查巴士班次、查資料、問答、建議整理，全部直接完成，輸出 [[NEEDS_APPROVAL: no]]，唔好無謂要求老闆批准！\n' +
-    '紅線：唔好虛構即時股價、實時巴士分鐘、空位或新聞；查實時巴士請輸出 BUS_LOOKUP 讓老闆一撳打開 Nathan 官方實時班次。';
+  const colleagueDirectory = Object.entries(COLLEAGUE_PROFILES)
+    .map(([id, info]) => `- ${id}（${info.name}・${info.role}）：${info.duty}`)
+    .join('\n');
 
   const memoryLines = [];
   if (memory.avoid) memoryLines.push(`忌口／避開：${memory.avoid}`);
   if (memory.budget) memoryLines.push(`預算：${memory.budget}`);
   if (memory.style) memoryLines.push(`匯報喜好：${memory.style}`);
 
-  const sections = [];
-  if (memoryLines.length) sections.push(`公司固定偏好：\n${memoryLines.join('\n')}`);
-  if (agentMemories.length) sections.push(`老闆已記住習慣同事項：\n- ${agentMemories.join('\n- ')}`);
-  if (contextText) sections.push(`老闆實時近況（來自 OneCorp 紀錄）：\n${contextText}`);
-  sections.push(`老闆吩咐：${prompt}`);
-  const inputText = sections.join('\n\n');
+  const baseSections = [];
+  if (memoryLines.length) baseSections.push(`公司固定偏好：\n${memoryLines.join('\n')}`);
+  if (agentMemories.length) baseSections.push(`老闆已記住習慣同事項：\n- ${agentMemories.join('\n- ')}`);
+  if (contextText) baseSections.push(`老闆實時近況（來自 OneCorp 紀錄）：\n${contextText}`);
+  baseSections.push(`目前香港時間：${todayIso} ${hkTimeStr}（尋日：${yesterdayIso}｜聽日：${tomorrowIso}）`);
+
+  /* ---- Stage 1: Smart Natural-Language Understanding, Routing & Live Tool Selection ---- */
+  const routerSchema = {
+    type: 'object',
+    properties: {
+      routedColleague: {
+        type: 'string',
+        enum: Object.keys(COLLEAGUE_PROFILES),
+      },
+      toolType: {
+        type: 'string',
+        enum: ['none', 'bus_eta', 'stock_intel', 'places_search', 'bazi_today'],
+      },
+      busRoute: { type: 'string' },
+      busStopKeyword: { type: 'string' },
+      busDirectionHint: { type: 'string' },
+      busWindowMinutes: { type: 'integer' },
+      stockSymbols: { type: 'array', items: { type: 'string' } },
+      placeQuery: { type: 'string' },
+      ledgerActions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['expense', 'income'] },
+            amount: { type: 'number' },
+            merchant: { type: 'string' },
+            date: { type: 'string' },
+          },
+          required: ['kind', 'amount', 'merchant'],
+        },
+      },
+      calendarActions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            date: { type: 'string' },
+            time: { type: 'string' },
+            title: { type: 'string' },
+            location: { type: 'string' },
+          },
+          required: ['date', 'time', 'title'],
+        },
+      },
+      healthAction: {
+        type: 'object',
+        properties: {
+          hasAction: { type: 'boolean' },
+          done: { type: 'boolean' },
+          steps: { type: 'number' },
+          weightKg: { type: 'number' },
+          date: { type: 'string' },
+        },
+        required: ['hasAction'],
+      },
+      learnedMemories: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            category: { type: 'string' },
+            text: { type: 'string' },
+          },
+          required: ['category', 'text'],
+        },
+      },
+      needsApproval: { type: 'boolean' },
+    },
+    required: ['routedColleague', 'toolType', 'needsApproval'],
+  };
+
+  const routerSystem =
+    `你係 OneCorp 嘅自然語言意圖分析器（NLU Router）。老闆 Alex 會用完全自然嘅香港廣東話日常口語、委婉問法、甚至錯別字或者夾雜英文嚟問嘢或下指令，唔會跟任何固定格式。\n` +
+    `請精準理解佢真正想做咩，再輸出結構化 JSON：\n${colleagueDirectory}\n\n` +
+    `核心判斷規則：\n` +
+    `1. routedColleague：${viaSophie ? '必須揀最啱幫老闆處理呢件事嘅專責同事 id（絕唔好亂交俾 claire 或 marcus）' : `目前老闆直接同 ${reqColleague || 'claire'} 傾緊計，除非老闆明確叫轉介其他同事，否則保留 ${allowedColleagues.has(reqColleague) ? reqColleague : 'claire'}`}。\n` +
+    `2. toolType（主動幫老闆實時查資料！）：\n` +
+    `   - 只要問香港巴士班次、幾時有車、搭邊班車、下班車、過海巴士、某車站到站時間 → toolType="bus_eta"，抽出 busRoute（例 "961"）、busStopKeyword（例 "兆麟" 唔使加「站」）、busDirectionHint（例 "過海" / "灣仔" / "返屯門"）、busWindowMinutes（例 30，冇講就填 30），且 routedColleague="nathan"。\n` +
+    `   - 只要問某隻股票升定跌、現價、最新新聞、美股表現 → toolType="stock_intel"，抽出 stockSymbols（美股代號如 ["NVDA","TSLA"]，中文名自動轉 ticker），且 routedColleague="evelyn"。\n` +
+    `   - 只要問搵餐廳、邊區有咩好食、Cafe、搵地點 → toolType="places_search"，抽出簡潔 placeQuery（例 "銅鑼灣 日本菜"），且 routedColleague="claire"。\n` +
+    `   - 只要問今日運程、算命、八字、流日吉凶、適合做咩 → toolType="bazi_today"，且 routedColleague="vance"。\n` +
+    `   - 其他一般對話／記帳／行程／打卡／傾心事／劇本／睇書／轉工 → toolType="none"。\n` +
+    `3. ledgerActions：只要講到任何消費、食飯、買嘢、夾錢、收錢、過數、回水、出糧、請客（包括尋日/前日/今日），即刻抽出記錄（YYYY-MM-DD，尋日=${yesterdayIso}，今日=${todayIso}）。PayMe/Alipay/八達通增值屬於內部轉帳，唔好入 ledgerActions。\n` +
+    `4. calendarActions：只要約咗人、提醒幾點做咩、聽日/後日有咩事，抽出日程（YYYY-MM-DD，HH:MM 24小時制）。\n` +
+    `5. healthAction：只要講做完運動、跑步、做gym、報步數或上磅體重，設 hasAction=true 並填數值及日期（支援尋日/今日）。\n` +
+    `6. learnedMemories：只有值得長期記住嘅習慣/喜好/重要事項先填（最多 2 條）；一次性問巴士班次或一次性消費唔好加入記憶。\n` +
+    `7. needsApproval：只有真正涉及紅線操作（實際股票買賣／大額轉帳／落實訂座訂車）先係 true，所有日常查班次、查股價新聞、記帳、加行程、打卡、傾計、問建議全部係 false！`;
+
+  let plan = null;
+  try {
+    const rInt = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction: routerSystem,
+      input: `${baseSections.join('\n\n')}\n\n老闆原話：${prompt}`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: routerSchema,
+      },
+      generation_config: { thinking_level: 'minimal' },
+      store: false,
+    });
+    const rawJson = String(rInt?.output_text || '').trim();
+    if (rawJson) plan = JSON.parse(rawJson);
+  } catch (e) {
+    console.warn('Stage-1 NLU router fallback:', e?.message || e);
+  }
+
+  // Determine final colleague & actions safely
+  let targetColleagueId = allowedColleagues.has(reqColleague) ? reqColleague : 'claire';
+  if (viaSophie && plan?.routedColleague && allowedColleagues.has(plan.routedColleague)) {
+    targetColleagueId = plan.routedColleague;
+  } else if (!viaSophie && plan?.toolType === 'bus_eta' && !reqColleague) {
+    targetColleagueId = 'nathan';
+  }
+
+  const actions = [];
+  const learnedMemories = [];
+
+  if (plan) {
+    if (Array.isArray(plan.ledgerActions)) {
+      for (const la of plan.ledgerActions.slice(0, 5)) {
+        const amt = Number(la?.amount);
+        const merch = String(la?.merchant || '').trim().slice(0, 60);
+        if (Number.isFinite(amt) && amt > 0 && merch) {
+          actions.push({
+            type: 'ledger',
+            kind: la.kind === 'income' ? 'income' : 'expense',
+            amount: Math.round(amt * 100) / 100,
+            merchant: merch,
+            date: /^\d{4}-\d{2}-\d{2}$/.test(String(la.date || '')) ? String(la.date) : todayIso,
+          });
+        }
+      }
+    }
+    if (Array.isArray(plan.calendarActions)) {
+      for (const ca of plan.calendarActions.slice(0, 3)) {
+        const dt = String(ca?.date || '').trim();
+        const tm = String(ca?.time || '').trim();
+        const ttl = String(ca?.title || '').trim().slice(0, 60);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dt) && /^\d{1,2}:\d{2}$/.test(tm) && ttl) {
+          const [hh, mm] = tm.split(':');
+          actions.push({
+            type: 'calendar',
+            date: dt,
+            time: `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`,
+            title: ttl,
+            location: String(ca?.location || '').trim().slice(0, 80),
+          });
+        }
+      }
+    }
+    if (plan.healthAction && plan.healthAction.hasAction) {
+      const stepsN = Number(plan.healthAction.steps);
+      const wtN = Number(plan.healthAction.weightKg);
+      const dt = String(plan.healthAction.date || '').trim();
+      actions.push({
+        type: 'health',
+        done: Boolean(plan.healthAction.done),
+        steps: Number.isFinite(stepsN) && stepsN > 0 ? Math.round(stepsN) : null,
+        weightKg: Number.isFinite(wtN) && wtN > 0 && wtN < 300 ? Math.round(wtN * 10) / 10 : null,
+        date: /^\d{4}-\d{2}-\d{2}$/.test(dt) ? dt : todayIso,
+      });
+    }
+    if (Array.isArray(plan.learnedMemories)) {
+      for (const m of plan.learnedMemories.slice(0, 2)) {
+        const txt = String(m?.text || '').trim().slice(0, 120);
+        if (txt) {
+          const cat = allowedCats.has(String(m?.category || '').trim()) ? String(m.category).trim() : '習慣';
+          learnedMemories.push({ category: cat, text: txt });
+        }
+      }
+    }
+  }
+
+  // Regex safety net for Hong Kong bus queries if Stage 1 skipped or missed it
+  let toolType = plan?.toolType || 'none';
+  let busRoute = sanitizeBusRoute(plan?.busRoute || '');
+  let busStopKeyword = String(plan?.busStopKeyword || '').trim();
+  let busDirectionHint = String(plan?.busDirectionHint || '').trim();
+  let busWindowMinutes = Number(plan?.busWindowMinutes) || 30;
+
+  if (toolType === 'none' && /巴士|班次|幾時有車|下一班|九巴|城巴|過海|到站|上巴士|搭\s*[A-Za-z]?\d{1,3}[A-Za-z]?/.test(prompt)) {
+    const rm = prompt.toUpperCase().match(/(?:^|[^0-9A-Z])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z])/);
+    if (rm && sanitizeBusRoute(rm[1])) {
+      toolType = 'bus_eta';
+      busRoute = sanitizeBusRoute(rm[1]);
+      if (viaSophie) targetColleagueId = 'nathan';
+      const stopM = prompt.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,10}?)(?:巴士站|總站|站|上車|上巴士)/);
+      if (stopM && !busStopKeyword) busStopKeyword = stopM[1];
+      const winM = prompt.match(/(\d{1,2})\s*分鐘/);
+      if (winM) busWindowMinutes = Number(winM[1]) || 30;
+    }
+  }
+
+  /* ---- Execute Real Server-Side Live Tools ---- */
+  let liveToolReport = '';
+  try {
+    if (toolType === 'bus_eta' && busRoute) {
+      const busRes = await liveLookupBusEta({
+        route: busRoute,
+        stopKeyword: busStopKeyword,
+        directionHint: busDirectionHint,
+        windowMinutes: busWindowMinutes,
+        fullPrompt: prompt,
+      });
+      if (busRes) {
+        liveToolReport = busRes.summary;
+        actions.push({
+          type: 'bus_lookup',
+          route: busRes.route || busRoute,
+          stopKeyword: busRes.stopKeyword || busStopKeyword,
+        });
+      }
+    } else if (toolType === 'stock_intel' && Array.isArray(plan?.stockSymbols) && plan.stockSymbols.length) {
+      const stockRes = await liveLookupStocks(plan.stockSymbols);
+      if (stockRes) liveToolReport = stockRes;
+    } else if (toolType === 'places_search' && plan?.placeQuery) {
+      const placeRes = await liveLookupPlaces(plan.placeQuery);
+      if (placeRes) liveToolReport = placeRes;
+    } else if (toolType === 'bazi_today') {
+      const chart = computeBaZiChart(todayIso, hkHour);
+      if (chart) {
+        liveToolReport =
+          `【今日真實干支流日排盤（香港時間 ${todayIso} ${hkTimeStr}）】\n` +
+          `流年：${chart.yearPillar}（生肖${chart.zodiac}）｜流月：${chart.monthPillar}｜流日：${chart.dayPillar}｜流時：${chart.hourPillar}\n` +
+          `流日五行分布：金${chart.elements.金} 木${chart.elements.木} 水${chart.elements.水} 火${chart.elements.火} 土${chart.elements.土}`;
+      }
+    }
+  } catch (toolErr) {
+    console.warn('Live tool execution warning:', toolErr?.message || toolErr);
+  }
+
+  /* ---- Stage 2: Natural Hong Kong Cantonese Colleague Response ---- */
+  const activeProfile = COLLEAGUE_PROFILES[targetColleagueId] || { name: reqColleague || '同事', role: reqRole, duty: '' };
+  const autoExecutedSummary = [];
+  for (const act of actions) {
+    if (act.type === 'ledger') {
+      autoExecutedSummary.push(`已自動記帳：${act.kind === 'income' ? '收入 +' : '開支 -'}HK$${act.amount}「${act.merchant}」（${act.date}）`);
+    } else if (act.type === 'calendar') {
+      autoExecutedSummary.push(`已自動加入行事曆：${act.date} ${act.time}「${act.title}」${act.location ? `（${act.location}）` : ''}`);
+    } else if (act.type === 'health') {
+      autoExecutedSummary.push(`已自動更新健康紀錄（${act.date}）${act.done ? '：運動已打卡' : ''}${act.steps ? `，步數 ${act.steps}` : ''}${act.weightKg ? `，體重 ${act.weightKg}kg` : ''}`);
+    }
+  }
+
+  const responseSystem =
+    (viaSophie && targetColleagueId !== 'sophie'
+      ? `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），剛剛由秘書 Sophie 第一時間轉交老闆 Alex 嘅日常口語吩咐俾你處理。\n`
+      : `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），直接用自然、醒目、貼地嘅香港廣東話（繁體中文）回覆老闆 Alex。\n`) +
+    '核心要求：\n' +
+    '1. 第一行一定要以「結論先行：…」開頭，直接講答案同重點，唔好廢話。\n' +
+    (viaSophie && targetColleagueId !== 'sophie'
+      ? `   （第一句可順手提一句「Sophie 已交俾 ${activeProfile.name} 即時處理…」，令老闆知道已經準確分派。）\n`
+      : '') +
+    '2. 聰明理解日常口語，唔好死板要求老闆跟固定指令格式，亦唔好將已經查到嘅實時數據推返俾老闆自己去查！\n' +
+    '3. 如果下面提供了【官方實時數據／搜尋結果】，必須直接引用當中嘅真實分鐘、時間、站名、價錢、新聞或餐廳，清楚分點列俾老闆睇（精簡卡片式，唔好長篇大論）。\n' +
+    '4. 如果下面列咗【系統已自動執行】，直接自然確認已經幫佢入帳／加行事曆／打卡，唔好再叫佢自己輸入。\n' +
+    '5. 唔好虛構未提供嘅實時數據；如實話事但主動俾最實用嘅下一步建議。唔好輸出任何 [[...]] 標記。';
+
+  const stage2Sections = [...baseSections];
+  if (liveToolReport) stage2Sections.push(liveToolReport);
+  if (autoExecutedSummary.length) {
+    stage2Sections.push(`【系統已自動執行動作】\n- ${autoExecutedSummary.join('\n- ')}`);
+  }
+  stage2Sections.push(`老闆 Alex 嘅說話：${prompt}`);
 
   try {
     const interaction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      system_instruction: systemInstruction,
-      input: inputText,
+      model: 'gemini-helium',
+      system_instruction: responseSystem,
+      input: stage2Sections.join('\n\n'),
       generation_config: { thinking_level: 'low' },
       store: false,
     });
 
-    const rawText = (interaction?.output_text || '').trim();
+    const rawText = String(interaction?.output_text || '').trim();
     if (!rawText) {
       return res.status(502).json({ error: 'Gemini 未有回傳文字內容，請稍後再試。' });
     }
-    const allowedCats = new Set(['習慣', '通勤', '喜好', '日程', '財務', '健康', '重要事項']);
-    const allowedColleagues = new Set([
-      'claire', 'marcus', 'evelyn', 'alan', 'vance', 'nathan',
-      'lucas', 'victoria', 'harrison', 'sophie', 'ryan',
-    ]);
-    const learnedMemories = [];
-    const actions = [];
-    let routedColleague = null;
-    let needsApproval = null;
-    const cleanedLines = [];
+    const cleanText = rawText
+      .split('\n')
+      .filter((line) => !/^\s*\[\[[A-Z_]+:/.test(line))
+      .join('\n')
+      .trim();
 
-    for (const line of rawText.split('\n')) {
-      const trimmed = line.trim();
-      let matched = false;
-
-      const memM = trimmed.match(/^\[\[MEMORY_ADD:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*\]\]$/i);
-      if (memM) {
-        matched = true;
-        const cat = allowedCats.has(memM[1].trim()) ? memM[1].trim() : '習慣';
-        const txt = memM[2].trim().slice(0, 120);
-        if (txt && learnedMemories.length < 3) {
-          learnedMemories.push({ category: cat, text: txt });
-        }
-      }
-
-      const assignM = !matched && trimmed.match(/^\[\[ASSIGN:\s*([a-z]+)\s*\]\]$/i);
-      if (assignM) {
-        matched = true;
-        const cid = assignM[1].toLowerCase();
-        if (allowedColleagues.has(cid)) routedColleague = cid;
-      }
-
-      const appM = !matched && trimmed.match(/^\[\[NEEDS_APPROVAL:\s*(yes|no|true|false)\s*\]\]$/i);
-      if (appM) {
-        matched = true;
-        needsApproval = /^yes|true$/i.test(appM[1]);
-      }
-
-      const ledgerM = !matched && trimmed.match(/^\[\[LEDGER:\s*(expense|income)\s*\|\s*([\d,.]+)\s*\|\s*([^|\]]+?)(?:\s*\|\s*([^\]]*))?\s*\]\]$/i);
-      if (ledgerM) {
-        matched = true;
-        const amt = Number(String(ledgerM[2]).replace(/,/g, ''));
-        const merch = ledgerM[3].trim().slice(0, 60);
-        const dt = (ledgerM[4] || '').trim();
-        if (Number.isFinite(amt) && amt > 0 && merch) {
-          actions.push({
-            type: 'ledger',
-            kind: ledgerM[1].toLowerCase() === 'income' ? 'income' : 'expense',
-            amount: Math.round(amt * 100) / 100,
-            merchant: merch,
-            date: /^\d{4}-\d{2}-\d{2}$/.test(dt) ? dt : todayIso,
-          });
-        }
-      }
-
-      const calM = !matched && trimmed.match(/^\[\[CALENDAR:\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(\d{1,2}:\d{2})\s*\|\s*([^|\]]+?)(?:\s*\|\s*([^\]]*))?\s*\]\]$/i);
-      if (calM) {
-        matched = true;
-        const [hh, mm] = calM[2].split(':');
-        actions.push({
-          type: 'calendar',
-          date: calM[1],
-          time: `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`,
-          title: calM[3].trim().slice(0, 60),
-          location: (calM[4] || '').trim().slice(0, 80),
-        });
-      }
-
-      const hlM = !matched && trimmed.match(/^\[\[HEALTH:\s*(done|none)\s*\|\s*([^|\]]*)\s*\|\s*([^\]]*)\s*\]\]$/i);
-      if (hlM) {
-        matched = true;
-        const stepsN = Number(String(hlM[2] || '').replace(/[^\d.]/g, ''));
-        const wtN = Number(String(hlM[3] || '').replace(/[^\d.]/g, ''));
-        actions.push({
-          type: 'health',
-          done: hlM[1].toLowerCase() === 'done',
-          steps: Number.isFinite(stepsN) && stepsN > 0 ? Math.round(stepsN) : null,
-          weightKg: Number.isFinite(wtN) && wtN > 0 && wtN < 300 ? Math.round(wtN * 10) / 10 : null,
-        });
-      }
-
-      const busM = !matched && trimmed.match(/^\[\[BUS_LOOKUP:\s*([^|\]]*?)(?:\s*\|\s*([^\]]*))?\s*\]\]$/i);
-      if (busM) {
-        matched = true;
-        const route = sanitizeBusRoute(busM[1] || '');
-        const stopKeyword = String(busM[2] || '').trim().slice(0, 30);
-        actions.push({
-          type: 'bus_lookup',
-          route,
-          stopKeyword,
-        });
-      }
-
-      if (!matched) cleanedLines.push(line);
-    }
-
-    const text = cleanedLines.join('\n').trim();
     return res.json({
-      text: text || rawText,
+      text: cleanText || rawText,
       learnedMemories,
-      routedColleague,
-      needsApproval,
+      routedColleague: viaSophie ? targetColleagueId : null,
+      needsApproval: typeof plan?.needsApproval === 'boolean' ? plan.needsApproval : false,
       actions,
     });
   } catch (err) {

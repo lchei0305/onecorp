@@ -316,8 +316,15 @@ async function askGemini(colleague,prompt,viaSophie){
 }
 function assign(text){
   const low=String(text||"").toLowerCase();
-  if(/(\d+(?:\.\d+)?\s*(?:蚊|元|港幣|hkd)|\$\s*\d)/i.test(low)&&/收|過數|回水|洗咗|使咗|買咗|食咗|飲咗|畀咗|比咗|付|出糧|記帳|入帳|開支|收入|夾錢|payme|alipay|八達通|轉帳|轉賬|fps/i.test(low))return byId("marcus");
-  if(/巴士|班次|幾時有車|下一班|九巴|城巴|小巴|查車|港鐵|地鐵|搭車/.test(low))return byId("nathan");
+  if(/(\d+(?:\.\d+)?\s*(?:蚊|元|港幣|hkd)|\$\s*\d)/i.test(low)&&/收|過數|回水|洗咗|使咗|買咗|食咗|飲咗|畀咗|比咗|付|出糧|記帳|入帳|開支|收入|夾錢|夾返|payme|alipay|八達通|轉帳|轉賬|fps/i.test(low))return byId("marcus");
+  if(/巴士|班次|幾時有車|下一班|九巴|城巴|小巴|查車|港鐵|地鐵|搭車|過海|上巴士|上車|到站|兆麟/.test(low))return byId("nathan");
+  if(/運程|算命|八字|風水|吉時|流日|生肖/.test(low))return byId("vance");
+  if(/股票|買賣|投資|盯盤|解套|大市|美股|新聞|輝達|蘋果|特斯拉|nvda|tsla|aapl|msft|googl|qqq|spy/i.test(low))return byId("evelyn");
+  if(/壓力|唔開心|失眠|焦慮|好煩|傾心事|情緒|瞓唔著/.test(low))return byId("harrison");
+  if(/轉工|面試|履歷|\bcv\b|人工|升職|見工/i.test(low))return byId("victoria");
+  if(/跑步|健身|做gym|減肥|體重|步數|打卡|運動|上磅/i.test(low))return byId("ryan");
+  if(/劇本|分鏡|拍片|短劇|flow/i.test(low))return byId("lucas");
+  if(/睇書|摘要|pdf|解釋|學習|讀書/i.test(low))return byId("alan");
   let best=null,score=0;
   for(const c of COLLEAGUES){const s=c.keys.filter(k=>low.includes(k)).length;if(s>score){score=s;best=c}}
   return best||byId("claire")}
@@ -384,7 +391,7 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
       notes.push(`✅ 已加入行事曆：${ev.date} ${ev.time}「${ev.title}」`);
     }else if(act.type==="health"){
       actionType=actionType||"fitness";
-      const tk=todayKey();
+      const tk=/^\d{4}-\d{2}-\d{2}$/.test(String(act.date||""))?String(act.date):todayKey();
       if(act.done){fitness[tk]=true;store.set("fitness",fitness)}
       if(act.steps||act.weightKg){
         healthLogs[tk]=Object.assign({date:tk},healthLogs[tk]||{},{
@@ -394,7 +401,7 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
         });
         store.set("healthLogs",healthLogs);
       }
-      notes.push(`✅ Ryan 已記錄今日健康${act.done?"（已打卡 ✓）":""}${act.steps?`・${act.steps} 步`:""}${act.weightKg?`・${act.weightKg} kg`:""}`);
+      notes.push(`✅ Ryan 已記錄 ${tk===todayKey()?"今日":tk} 健康${act.done?"（已打卡 ✓）":""}${act.steps?`・${act.steps} 步`:""}${act.weightKg?`・${act.weightKg} kg`:""}`);
     }else if(act.type==="bus_lookup"){
       actionType=actionType||"bus";
       busLookup={route:String(act.route||"").toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,8),stopKeyword:String(act.stopKeyword||"").trim().slice(0,30)};
@@ -820,11 +827,16 @@ function renderPeopleRoster(){
       return`<button data-id="${x.id}" class="roster-pill-btn ${x.id===selectedId?"on":""}"><span class="roster-name">${esc(x.name)}</span>${n?`<span class="cnt">${n}</span>`:""}</button>`}).join("");
     $$("#peopleList [data-id]").forEach(b=>b.onclick=()=>{selectedId=b.dataset.id;peopleTab="簡報";reportPage=0;workToolsOpen=false;renderPeople();window.scrollTo(0,0)});
     peopleListBuilt=true;
+    const initActive=list.querySelector(".roster-pill-btn.on");
+    if(initActive&&initActive.scrollIntoView)requestAnimationFrame(()=>initActive.scrollIntoView({behavior:"auto",inline:"center",block:"nearest"}));
     return;
   }
+  let activeBtn=null;
   $$("#peopleList [data-id]").forEach(b=>{
     const id=b.dataset.id,n=pendingBy(id);
-    b.classList.toggle("on",id===selectedId);
+    const isOn=id===selectedId;
+    b.classList.toggle("on",isOn);
+    if(isOn)activeBtn=b;
     let badge=b.querySelector(".cnt");
     if(n){
       if(!badge){badge=document.createElement("span");badge.className="cnt";b.appendChild(badge)}
@@ -833,6 +845,9 @@ function renderPeopleRoster(){
       badge.remove();
     }
   });
+  if(activeBtn&&activeBtn.scrollIntoView){
+    activeBtn.scrollIntoView({behavior:"smooth",inline:"center",block:"nearest"});
+  }
 }
 function alanBookReaderHtml(){
   return`<div class="card"><h3>Dr. Alan 幫你睇書列重點</h3>
@@ -1020,8 +1035,16 @@ function renderPeople(){
   }
   $("#colleagueBody").innerHTML=tabs+body;
   $$("[data-ptab]").forEach(b=>b.onclick=()=>{peopleTab=b.dataset.ptab;reportPage=0;renderPeople()});
+  const sheetOpen=!$("#sheet")?.classList.contains("hidden");
   if(peopleTab==="簡報"||peopleTab==="吩咐"){
-    if(window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
+    if(!sheetOpen&&window.OneCorp3D){
+      requestAnimationFrame(()=>{
+        if(!$("#sheet")?.classList.contains("hidden"))return;
+        const st=$("#presentStage");
+        const spText=($("#colleagueBody .speech-box")?.textContent||"").trim();
+        if(st&&window.OneCorp3D)OneCorp3D.present(st,c,{speechText:spText});
+      });
+    }
     if(peopleTab==="吩咐"&&c.id==="alan")bindAlanBookReader();
     if(peopleTab==="吩咐"&&c.id==="vance")bindVanceBazi(()=>renderPeople());
     if(peopleTab==="簡報"){
@@ -1035,11 +1058,35 @@ function renderPeople(){
     }
     if(peopleTab==="吩咐"){
       $$(".order-chip").forEach(b=>b.onclick=()=>{const inp=$("#orderText");if(inp){inp.value=b.textContent;inp.focus()}});
-      const ob=$("#orderBtn");if(ob)ob.onclick=()=>{const v=$("#orderText").value.trim();if(v)createTask(c,v)};
+      const ob=$("#orderBtn");
+      const oi=$("#orderText");
+      const sendOrder=async()=>{
+        if(!ob||ob.disabled)return;
+        const v=(oi?.value||"").trim();
+        if(!v){oi?.focus();return}
+        const origLabel=ob.textContent;
+        ob.disabled=true;
+        ob.textContent="處理緊…";
+        const sp=$("#colleagueBody .speech-box");
+        const ack=`收到！${c.name} 正在理解你嘅意思並即時查資料處理，請等幾秒…`;
+        if(sp)sp.textContent=ack;
+        if(window.OneCorp3D?.speak)window.OneCorp3D.speak(ack);
+        try{
+          if(oi)oi.value="";
+          await createTask(c,v);
+        }catch(err){
+          if(sp)sp.textContent=`未能發送：${err?.message||"請檢查連線後再試"}`;
+          if(oi&&!oi.value)oi.value=v;
+        }finally{
+          if(document.body.contains(ob)){ob.disabled=false;ob.textContent=origLabel}
+        }
+      };
+      if(ob)ob.onclick=sendOrder;
+      if(oi)oi.onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendOrder()}};
     }
   }
   if(peopleTab==="工作"){
-    if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
+    if(!sheetOpen&&window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
     const tt=$("#wkToolsToggle");
     if(tt)tt.onclick=()=>{workToolsOpen=!workToolsOpen;renderPeople()};
     if(workToolsOpen)bindMore(c);
@@ -2332,7 +2379,11 @@ function openReport(task,tab){
     createTask(nextCol,`接力合作（來自 ${c.name}）：請基於「${task.text}」嘅結論「${firstLine.slice(0,90)}」，從你嘅專業角度補充分析同建議。`);
   };
   if(reportTab==="簡報"){
-    if(window.OneCorp3D)OneCorp3D.present($("#sheetPresentStage"),c);
+    requestAnimationFrame(()=>{
+      const st=$("#sheetPresentStage");
+      const spText=($("#reportSpeech")?.textContent||"").trim();
+      if(st&&window.OneCorp3D)OneCorp3D.present(st,c,{speechText:spText});
+    });
     const rp=$("#rpPrev"),rn=$("#rpNext");
     if(rp)rp.onclick=()=>{reportPage=Math.max(0,reportPage-1);openReport(task,"簡報")};
     if(rn)rn.onclick=()=>{reportPage=Math.min(slides.length-1,reportPage+1);openReport(task,"簡報")};
@@ -2355,7 +2406,18 @@ function openReport(task,tab){
     if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
     $$(".fb-chip").forEach(b=>b.onclick=()=>{const inp=$("#fbText");if(inp){inp.value=b.textContent;inp.focus()}});
     const fb=$("#fbBtn");
-    if(fb)fb.onclick=()=>{const v=$("#fbText").value.trim();if(!v)return;$("#fbText").value="";reviseTaskWithFeedback(task,v,()=>openReport(task,"對話"))};
+    const fi=$("#fbText");
+    const sendFb=async()=>{
+      if(!fb||fb.disabled)return;
+      const v=(fi?.value||"").trim();
+      if(!v){fi?.focus();return}
+      fb.disabled=true;fb.textContent="處理緊…";
+      if(fi)fi.value="";
+      try{await reviseTaskWithFeedback(task,v,()=>openReport(task,"對話"))}
+      finally{if(document.body.contains(fb)){fb.disabled=false;fb.textContent="➤ 叫佢改"}}
+    };
+    if(fb)fb.onclick=sendFb;
+    if(fi)fi.onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendFb()}};
   }
   if(reportTab==="更多"){
     if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
@@ -2656,25 +2718,54 @@ $("#sophieBtn").onclick=()=>{
   if(typeof closePrivateCinema==="function")closePrivateCinema(true);
   openSheet(`<div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
   <div class="present-name">Sophie<span>秘書</span></div></div>
-  <div class="speech-box">Alex，直接用廣東話講想做咩，我自動分派俾啱嘅同事即刻做！</div>
+  <div class="speech-box" id="sophieSpeech">Alex，直接用日常廣東話講想做咩，我會理解並即時分派俾最啱嘅同事查資料同處理！</div>
   <div class="wide-chat-card">
-    <div class="chip-row">${["收到朋友過數38蚊","食午飯洗咗65蚊","搵餐廳","睇股票","今日運動打卡","算今日運程"].map(x=>`<button type="button" class="chip sophie-chip">${x}</button>`).join("")}</div>
+    <div class="chip-row">${["961過海兆麟站未來30分鐘班次","收到朋友過數38蚊","食午飯洗咗65蚊","銅鑼灣搵高分日本菜","NVDA今日咩表現","算今日運程"].map(x=>`<button type="button" class="chip sophie-chip">${x}</button>`).join("")}</div>
     <div class="chat-composer">
-      <textarea id="sophieText" rows="2" placeholder="例：啱啱收到朋友過數38蚊 ／ 聽晚7點提我銅鑼灣食飯"></textarea>
+      <textarea id="sophieText" rows="2" placeholder="直接用日常廣東話講，例：我要搭961過海，喺兆麟站上巴士，查未來30分鐘班次"></textarea>
       <button type="button" class="chat-send-btn" id="sophieGo">➤ 交低</button>
     </div>
   </div>`);
-  if(window.OneCorp3D)OneCorp3D.present($("#sheetPresentStage"),byId("sophie"));
+  requestAnimationFrame(()=>{
+    const st=$("#sheetPresentStage");
+    const spText=($("#sophieSpeech")?.textContent||"").trim();
+    if(st&&window.OneCorp3D)OneCorp3D.present(st,byId("sophie"),{speechText:spText});
+  });
   $$(".sophie-chip").forEach(b=>b.onclick=()=>{const inp=$("#sophieText");if(inp){inp.value=b.textContent;inp.focus()}});
-  $("#sophieGo").onclick=()=>{const v=$("#sophieText").value.trim();if(!v)return;
-    createTask(assign(v),v,true)}};
+  const btn=$("#sophieGo");
+  const inp=$("#sophieText");
+  const sendSophie=async()=>{
+    if(!btn||btn.disabled)return;
+    const v=(inp?.value||"").trim();
+    if(!v){inp?.focus();return}
+    const origLabel=btn.textContent;
+    btn.disabled=true;
+    btn.textContent="處理緊…";
+    const sp=$("#sophieSpeech");
+    const guess=assign(v);
+    const ack=`收到！我即刻幫你分派俾 ${guess?.name||"專責同事"} 即時查實時資料同處理，請等幾秒…`;
+    if(sp)sp.textContent=ack;
+    if(window.OneCorp3D?.speak)window.OneCorp3D.speak(ack);
+    try{
+      await createTask(guess,v,true);
+    }catch(err){
+      if(sp)sp.textContent=`暫時未能發送（${err?.message||"請檢查連線"}），請再試一次。`;
+    }finally{
+      if(document.body.contains(btn)){btn.disabled=false;btn.textContent=origLabel}
+    }
+  };
+  if(btn)btn.onclick=sendSophie;
+  if(inp)inp.onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();sendSophie()}};
+};
 const closeSheetModal=()=>{
   const card=$("#sheet .sheet-card");
   if(card)card.classList.remove("report-fs");
   $("#sheet").classList.add("hidden");
   if(!$("#view-people")?.classList.contains("active")&&window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
   else if($("#view-people")?.classList.contains("active")&&(peopleTab==="簡報"||peopleTab==="吩咐")){
-    const c=byId(selectedId);if(c&&window.OneCorp3D)OneCorp3D.present($("#presentStage"),c);
+    const c=byId(selectedId);
+    const spText=($("#colleagueBody .speech-box")?.textContent||"").trim();
+    if(c&&window.OneCorp3D)OneCorp3D.present($("#presentStage"),c,{speechText:spText});
   }
 };
 $("#sheetClose").onclick=closeSheetModal;

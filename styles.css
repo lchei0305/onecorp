@@ -1210,57 +1210,68 @@ nav{
 
 /* ===== Video-Matched Visual Briefing, Wide Dialogue & Full-Screen Report UI ===== */
 
-/* 1. Clean 3-column matte colleague selector grid (matches video 00:00-00:04) */
+/* 1. Space-saving single-row horizontal swipeable colleague selector strip */
 .name-grid{
-  display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:9px;
-  margin:4px 0 14px;
-}
-.name-grid .roster-pill-btn{
   display:flex;
+  flex-wrap:nowrap;
+  align-items:center;
+  gap:7px;
+  margin:0 0 10px;
+  padding:2px 1px 4px;
+  overflow-x:auto;
+  overflow-y:hidden;
+  -webkit-overflow-scrolling:touch;
+  scrollbar-width:none;
+  scroll-snap-type:x proximity;
+}
+.name-grid::-webkit-scrollbar{display:none}
+.name-grid .roster-pill-btn{
+  flex:0 0 auto;
+  display:inline-flex;
   flex-direction:row;
   align-items:center;
   justify-content:center;
-  gap:6px;
-  min-height:48px;
-  padding:10px 8px;
+  gap:5px;
+  min-height:38px;
+  padding:7px 13px;
   background:#18191c;
   border:1px solid #303238;
-  border-radius:12px;
+  border-radius:11px;
   color:#f2f4f7;
-  font-size:14.5px;
+  font-size:13.5px;
   font-weight:700;
-  line-height:1.25;
-  text-align:center;
+  line-height:1.2;
+  white-space:nowrap;
+  scroll-snap-align:center;
   transition:background .15s ease,border-color .15s ease,color .15s ease,transform .12s ease;
 }
-.name-grid .roster-pill-btn:active{transform:scale(.98)}
+.name-grid .roster-pill-btn:active{transform:scale(.97)}
 .name-grid .roster-pill-btn.on{
   background:#34e0c8;
   border-color:#34e0c8;
   color:#041f1b;
-  box-shadow:0 4px 14px rgba(52,224,200,.24);
+  box-shadow:0 3px 10px rgba(52,224,200,.24);
 }
 .name-grid .roster-pill-btn .roster-name{
   width:auto;
-  max-width:100%;
-  font-size:14px;
+  max-width:none;
+  font-size:13.5px;
   font-weight:800;
   color:inherit;
+  white-space:nowrap;
 }
 .name-grid .roster-pill-btn .cnt{
   position:static;
   display:inline-flex;
   align-items:center;
   justify-content:center;
-  min-width:21px;
-  height:21px;
+  min-width:19px;
+  height:19px;
   padding:0 5px;
   border-radius:999px;
   background:#34e0c8;
   color:#041f1b;
-  font-size:11.5px;
+  font-size:11px;
   font-weight:800;
   line-height:1;
   flex:0 0 auto;
@@ -1300,22 +1311,103 @@ nav{
   color:#041f1b;
 }
 
-/* 2. 3D Executive Office Stage + Crisp Bottom Nameplate */
+/* 2. Zero-Distortion HD Evening Wood Studio Stage + Compact Voice Toggle & Nameplate */
 .present-wrap{
   position:relative;
-  border-radius:14px;
+  border-radius:16px;
   overflow:hidden;
-  border:1px solid #35291e;
-  background:#24150a;
+  border:1px solid rgba(255,215,165,.14);
+  background:linear-gradient(180deg,#20140c 0%,#120b06 100%);
+  box-shadow:0 12px 28px rgba(0,0,0,.46);
 }
 .present-stage{
-  height:286px;
+  position:relative;
+  height:396px;
   border-radius:0;
-  background:#24150a;
+  background:linear-gradient(180deg,#20140c 0%,#120b06 100%);
+  overflow:hidden;
+  cursor:pointer;
+}
+.stage-portrait-bg{
+  position:absolute;
+  inset:-18px;
+  width:calc(100% + 36px);
+  height:calc(100% + 36px);
+  object-fit:cover;
+  filter:blur(18px) brightness(0.55);
+  transform:translateZ(0);
+  pointer-events:none;
+  user-select:none;
+  -webkit-user-select:none;
+  z-index:0;
+}
+.stage-portrait-img{
+  position:absolute;
+  display:block;
+  max-width:none;
+  pointer-events:none;
+  user-select:none;
+  -webkit-user-select:none;
+  image-rendering:auto;
+  transform:translateZ(0);
+  z-index:1;
+}
+.stage-ambient-glow{
+  position:absolute;
+  inset:0;
+  background:radial-gradient(circle at 36% 42%,rgba(255,194,108,.11) 0%,rgba(255,194,108,0) 56%);
+  pointer-events:none;
+  z-index:1;
+  animation:stageLampPulse 5.5s ease-in-out infinite alternate;
+}
+@keyframes stageLampPulse{
+  0%{opacity:.45}
+  100%{opacity:1}
+}
+@media (prefers-reduced-motion:reduce){
+  .stage-ambient-glow{animation:none;opacity:.65}
+}
+.stage-face-overlay{
+  position:absolute;
+  inset:0;
+  display:block;
+  width:100%;
+  height:100%;
+  pointer-events:none;
+  z-index:2;
 }
 .present-stage::after{
-  height:56px;
-  background:linear-gradient(180deg,rgba(14,9,5,0) 0%,rgba(14,9,5,.58) 100%);
+  content:"";
+  position:absolute;
+  inset:auto 0 0 0;
+  height:62px;
+  background:linear-gradient(180deg,rgba(14,9,5,0) 0%,rgba(14,9,5,.68) 100%);
+  pointer-events:none;
+  z-index:2;
+}
+.stage-voice-btn{
+  position:absolute;
+  top:11px;
+  left:11px;
+  z-index:4;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:6px 11px;
+  border-radius:10px;
+  border:1px solid rgba(255,255,255,.22);
+  background:rgba(18,22,30,.82);
+  color:#f3f6fa;
+  font-size:12.5px;
+  font-weight:700;
+  line-height:1;
+  cursor:pointer;
+  box-shadow:0 4px 12px rgba(0,0,0,.22);
+}
+.stage-voice-btn.on{
+  background:rgba(16,94,82,.92);
+  border-color:rgba(52,224,200,.55);
+  color:#eafffb;
 }
 .present-name{
   position:absolute;
@@ -1326,10 +1418,10 @@ nav{
   display:inline-flex;
   align-items:center;
   gap:7px;
-  padding:6px 14px;
-  border-radius:9px;
-  background:rgba(15,12,10,.88);
-  border:1px solid rgba(255,255,255,.16);
+  padding:6px 15px;
+  border-radius:10px;
+  background:rgba(18,22,30,.88);
+  border:1px solid rgba(255,255,255,.18);
   color:#ffffff;
   font-size:14.5px;
   font-weight:800;
@@ -1337,7 +1429,7 @@ nav{
   max-width:92%;
   overflow:hidden;
   text-overflow:ellipsis;
-  box-shadow:0 4px 14px rgba(0,0,0,.45);
+  box-shadow:0 6px 18px rgba(0,0,0,.32);
 }
 .present-name span{
   color:#34e0c8;
@@ -2060,9 +2152,9 @@ nav{
 }
 
 @media(max-width:420px){
-  .name-grid .roster-pill-btn{min-height:46px;padding:9px 5px}
-  .name-grid .roster-pill-btn .roster-name{font-size:13.5px}
-  .present-stage{height:262px}
+  .name-grid .roster-pill-btn{min-height:36px;padding:6px 12px}
+  .name-grid .roster-pill-btn .roster-name{font-size:13px}
+  .present-stage{height:372px}
   .speech-box{font-size:15.5px;padding:14px 15px}
   .deck-headline,.deck-pt-head b{font-size:17.5px}
   .chat-send-btn{min-width:86px;padding:0 12px;font-size:14px}
