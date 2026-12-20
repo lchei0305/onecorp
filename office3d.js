@@ -1254,13 +1254,13 @@ function buildOneCorpWorld(scene){
    });
  });
  roadTex.wrapS=roadTex.wrapT=THREE.RepeatWrapping;
- roadTex.repeat.set(16,14);
+ roadTex.repeat.set(18,19);
  const ground=new THREE.Mesh(
-   new THREE.PlaneGeometry(144,126),
+   new THREE.PlaneGeometry(162,172),
    new THREE.MeshStandardMaterial({map:roadTex,roughness:.92,metalness:.05})
  );
  ground.rotation.x=-Math.PI/2;
- ground.position.set(0,cityY,-4);
+ ground.position.set(0,cityY,12);
  cityGroup.add(ground);
 
  const winPalette=["#ffdf8e","#f8c264","#fff2ce","#ffd27a","#9aece2","#b5e0ff"];
@@ -1316,7 +1316,7 @@ function buildOneCorpWorld(scene){
 
  const cell=7.4;
  for(let gx=-5;gx<=5;gx++){
-   for(let gz=-5;gz<=4;gz++){
+   for(let gz=-5;gz<=7;gz++){
      const bx=gx*cell,bz=gz*cell;
      if(Math.hypot(bx,bz+.2)<5.8)continue;
      if(bz<-15&&Math.abs(bx)<7.2)continue;
@@ -1345,19 +1345,19 @@ function buildOneCorpWorld(scene){
        }
      }
 
-     if(distFromCenter<34&&rng()<.58){
+     if(distFromCenter<46&&rng()<.58){
        const tx=bx+cell*.38,tz=bz+cell*.36;
        if(Math.hypot(tx,tz+.2)>5.4){
          treeList.push([tx,cityY+.95,tz]);
          trunkList.push([tx,cityY+.19,tz]);
        }
      }
-     if(bz>-12&&Math.abs(bx)<26&&rng()<.55){
+     if(bz>-12&&Math.abs(bx)<30&&rng()<.55){
        const lx=bx-cell*.44,lz=bz-cell*.44;
        poleList.push([lx,cityY+.62,lz]);
        bulbList.push([lx,cityY+1.30,lz]);
      }
-     if(bz>2&&Math.abs(bx)<22&&rng()<.28){
+     if(bz>2&&Math.abs(bx)<26&&rng()<.28){
        const cx=bx+cell*.48,cz=bz+(rng()-.5)*2.4;
        (rng()>.5?carRList:carWList).push([cx,cityY+.14,cz]);
      }
@@ -1429,7 +1429,11 @@ function buildOneCorpWorld(scene){
    [-5.0,-7.8,9.2,1.62,"silver",.14],
    [5.4,-8.2,10.6,1.92,"silver",-.16],
    [-7.2,-9.6,13.6,2.02,"silver",.18],
-   [10.2,-7.4,12.2,1.45,"silver",-.14]
+   [10.2,-7.4,12.2,1.45,"silver",-.14],
+   [-9.4,-10.8,18.2,1.88,"slate",.14],
+   [7.6,-11.2,19.4,1.95,"silver",-.15],
+   [-3.4,-11.8,23.6,1.72,"slate",.12],
+   [9.2,-12.0,25.2,1.64,"slate",-.13]
  ];
  const silverPuffs=[],slatePuffs=[];
  cloudDefs.forEach(([x,y,z,scale,tone,speed])=>{
@@ -1644,13 +1648,60 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
      document.getElementById("brandMarkBtn")?.click();
    }
  });
- let lastOW=0,lastOH=0;
- function resize(){const w=el.clientWidth,h=el.clientHeight;
-   if(w<1||h<1||(w===lastOW&&h===lastOH))return;
-   lastOW=w;lastOH=h;
-   renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
-   if(!document.querySelector('.office-seg [data-seg="休息區"].on'))fitHomeCamera()}
- new ResizeObserver(resize).observe(el);resize();
+ const sceneWrap=el.closest(".hq-scene");
+ const projWrap=el.closest(".office-wrap.hq-projected");
+ const glanceEl=document.getElementById("todayGlanceBar");
+ const pendingEl=document.getElementById("pendingBox");
+ let lastOW=0,lastOH=0,lastHeroH=0,resizeRaf=0;
+ function syncCanvasHeight(){
+   const heroH=Math.max(480,sceneWrap?sceneWrap.clientHeight:640);
+   const sceneTop=sceneWrap?sceneWrap.getBoundingClientRect().top:48;
+   let contentBottom=heroH;
+   [glanceEl,pendingEl].forEach(node=>{
+     if(!node||!node.offsetHeight)return;
+     const r=node.getBoundingClientRect();
+     if(r.height>0)contentBottom=Math.max(contentBottom,Math.ceil(r.bottom-sceneTop));
+   });
+   const viewportNeed=Math.ceil((window.innerHeight||720)-sceneTop);
+   const desiredH=Math.max(heroH,contentBottom+108,viewportNeed);
+   const maxSafeH=Math.round(heroH*2.15);
+   const targetH=Math.min(maxSafeH,desiredH);
+   if(Math.abs((parseInt(el.style.height,10)||0)-targetH)>2){
+     el.style.height=targetH+"px";
+   }
+   if(projWrap){
+     projWrap.classList.toggle("is-soft-bottom",desiredH>maxSafeH+18);
+   }
+   return heroH;
+ }
+ function resize(){
+   const w=el.clientWidth;
+   if(w<1)return;
+   const heroH=syncCanvasHeight();
+   const h=el.clientHeight;
+   if(h<1||(w===lastOW&&h===lastOH&&heroH===lastHeroH))return;
+   lastOW=w;lastOH=h;lastHeroH=heroH;
+   renderer.setSize(w,h);
+   camera.aspect=w/heroH;
+   if(h>heroH+1){
+     camera.setViewOffset(w,heroH,0,0,w,h);
+   }else{
+     camera.clearViewOffset();
+   }
+   camera.updateProjectionMatrix();
+   if(!document.querySelector('.office-seg [data-seg="休息區"].on'))fitHomeCamera();
+ }
+ function scheduleOfficeResize(){
+   if(resizeRaf)return;
+   resizeRaf=requestAnimationFrame(()=>{resizeRaf=0;resize()});
+ }
+ const ro=new ResizeObserver(scheduleOfficeResize);
+ ro.observe(el);
+ if(sceneWrap)ro.observe(sceneWrap);
+ if(glanceEl)ro.observe(glanceEl);
+ if(pendingEl)ro.observe(pendingEl);
+ window.addEventListener("resize",scheduleOfficeResize);
+ resize();
  let bubbleBox=document.getElementById("chatBubbles");
  if(!bubbleBox&&el.parentElement){
    bubbleBox=document.createElement("div");bubbleBox.id="chatBubbles";

@@ -1067,7 +1067,8 @@ body{
   position:relative;
   z-index:1;
   margin:0 -14px;
-  min-height:660px;
+  height:clamp(650px, 84svh, 880px);
+  min-height:640px;
   overflow:visible;
 }
 
@@ -1133,10 +1134,13 @@ body{
   border:0;
 }
 
-/* Full-bleed unified Three.js 3D hero viewport */
+/* Full-bleed unified Three.js 3D hero viewport extending continuously behind lower cards */
 .office-wrap.hq-projected{
-  position:relative;
-  z-index:4;
+  position:absolute;
+  top:0;
+  left:0;
+  right:0;
+  z-index:2;
   width:100%;
   max-width:none;
   margin:0 auto;
@@ -1144,8 +1148,12 @@ body{
   border-radius:0;
   background:transparent;
 }
+.office-wrap.hq-projected.is-soft-bottom{
+  -webkit-mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - 130px),transparent 100%);
+  mask-image:linear-gradient(to bottom,#000 0%,#000 calc(100% - 130px),transparent 100%);
+}
 .office.hq-office-canvas{
-  height:clamp(650px, 84svh, 880px);
+  height:100%;
   min-height:640px;
   background:transparent;
   border:0;
@@ -1166,21 +1174,27 @@ body{
   margin-top:-28px;
 }
 .hq-pending-section .card{
-  background:rgba(8,12,20,.94);
+  background:rgba(8,12,20,.82);
   border-color:rgba(255,255,255,.14);
+  backdrop-filter:blur(12px);
+  -webkit-backdrop-filter:blur(12px);
 }
 #view-office{
   position:relative;
   min-height:calc(100svh - 120px);
 }
 nav{
-  background:rgba(6,9,15,.95);
+  background:rgba(6,9,15,.86);
+  backdrop-filter:blur(12px);
+  -webkit-backdrop-filter:blur(12px);
 }
 
 @media(min-width:768px){
-  .hq-scene{min-height:740px}
-  .office.hq-office-canvas{
+  .hq-scene{
     height:clamp(740px, 86svh, 960px);
+    min-height:740px;
+  }
+  .office.hq-office-canvas{
     min-height:740px;
   }
   .hq-pending-section{margin-top:-20px}
@@ -1190,8 +1204,11 @@ nav{
   .app-header{padding:5px 7px 5px 10px;min-height:40px}
   .app-header #greet{font-size:14.5px}
   .app-header #dateLine{font-size:12px}
-  .hq-scene{min-height:610px}
-  .office.hq-office-canvas{height:clamp(600px, 83svh, 760px);min-height:600px}
+  .hq-scene{
+    height:clamp(600px, 83svh, 760px);
+    min-height:600px;
+  }
+  .office.hq-office-canvas{min-height:600px}
   .hq-pending-section{margin-top:-26px}
 }
 
@@ -2167,7 +2184,7 @@ nav{
   margin:-36px 8px 10px;
 }
 .hq-glance-card{
-  background:rgba(10,15,24,.88);
+  background:rgba(10,15,24,.76);
   border:1px solid rgba(94,234,212,.22);
   border-radius:14px;
   padding:8px 10px;
