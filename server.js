@@ -230,6 +230,62 @@ async function dispatchWebPush(payloadObj) {
   return { sent, total: kept.length, lastError };
 }
 
+async function flushDueScheduledPushes() {
+  const store = readRuntimeJson('scheduled_pushes.json', { items: [] });
+  const items = Array.isArray(store.items) ? store.items : [];
+  if (!items.length) return 0;
+  const now = Date.now();
+  const remaining = [];
+  let sentCount = 0;
+  for (const item of items) {
+    if (!item || !item.id || !item.dueAt) continue;
+    if (now >= Number(item.dueAt)) {
+      const r = await dispatchWebPush({
+        title: String(item.title || 'OneCorp 提醒').slice(0, 80),
+        body: String(item.body || '同事提醒時間到！').slice(0, 220),
+        url: String(item.url || '/'),
+      }).catch(() => ({ sent: 0 }));
+      if (r.sent > 0) sentCount += r.sent;
+    } else {
+      remaining.push(item);
+    }
+  }
+  if (remaining.length !== items.length) {
+    writeRuntimeJson('scheduled_pushes.json', { items: remaining.slice(-40) });
+  }
+  return sentCount;
+}
+
+function scheduleOneShotPush({ title, body, url = '/', delayMinutes = 1 }) {
+  const mins = Math.max(1, Math.min(720, Math.round(Number(delayMinutes) || 1)));
+  const dueAt = Date.now() + mins * 60 * 1000;
+  const id = 'sp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+  const entry = {
+    id,
+    title: String(title || 'OneCorp 提醒').slice(0, 80),
+    body: String(body || '同事提醒時間到！').slice(0, 220),
+    url: String(url || '/'),
+    dueAt,
+    createdAt: Date.now(),
+  };
+  const store = readRuntimeJson('scheduled_pushes.json', { items: [] });
+  const items = Array.isArray(store.items) ? store.items.filter((x) => x && Number(x.dueAt) > Date.now() - 60000) : [];
+  items.push(entry);
+  writeRuntimeJson('scheduled_pushes.json', { items: items.slice(-40) });
+  if (mins <= 60) {
+    setTimeout(() => {
+      flushDueScheduledPushes().catch(() => {});
+    }, mins * 60 * 1000 + 250).unref?.();
+  }
+  const hkDueStr = new Date(dueAt).toLocaleTimeString('zh-HK', {
+    timeZone: 'Asia/Hong_Kong',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  return { id, dueAt, mins, hkDueStr };
+}
+
 /* ---- Firebase Auth Middleware ---- */
 const ALLOWED_OWNER_EMAILS = new Set([
   'alexlamchei@gmail.com',
@@ -1076,6 +1132,16 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           required: ['category', 'text'],
         },
       },
+      pushAction: {
+        type: 'object',
+        properties: {
+          send: { type: 'boolean' },
+          title: { type: 'string' },
+          body: { type: 'string' },
+          delayMinutes: { type: 'integer' },
+        },
+        required: ['send'],
+      },
       needsApproval: { type: 'boolean' },
     },
     required: ['routedColleague', 'toolType', 'needsApproval'],
@@ -1095,8 +1161,9 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `3. ledgerActions：只要講到任何消費、食飯、買嘢、夾錢、收錢、過數、回水、出糧、請客（包括尋日/前日/今日），即刻抽出記錄（YYYY-MM-DD，尋日=${yesterdayIso}，今日=${todayIso}）。PayMe/Alipay/八達通增值屬於內部轉帳，唔好入 ledgerActions。\n` +
     `4. calendarActions：只要約咗人、提醒幾點做咩、聽日/後日有咩事，抽出日程（YYYY-MM-DD，HH:MM 24小時制）。\n` +
     `5. healthAction：只要講做完運動、跑步、做gym、報步數或上磅體重，設 hasAction=true 並填數值及日期（支援尋日/今日）。\n` +
-    `6. learnedMemories：只有值得長期記住嘅習慣/喜好/重要事項先填（最多 2 條）；一次性問巴士班次或一次性消費唔好加入記憶。\n` +
-    `7. needsApproval：只有真正涉及紅線操作（實際股票買賣／大額轉帳／落實訂座訂車）先係 true，所有日常查班次、查股價新聞、記帳、加行程、打卡、傾計、問建議全部係 false！`;
+    `6. pushAction：OneCorp 具備真實手機 Web Push 推送通知功能！只要老闆要求「推送通知」「推播」「彈通知」「提我」「提醒我」「push」，就設 send=true，寫簡短 title 同 body；如果叫即刻推就 delayMinutes=0，如果講「X分鐘後提我」就設 delayMinutes=X。\n` +
+    `7. learnedMemories：只有值得長期記住嘅習慣/喜好/重要事項先填（最多 2 條）；一次性問巴士班次或一次性消費唔好加入記憶。\n` +
+    `8. needsApproval：只有真正涉及紅線操作（實際股票買賣／大額轉帳／落實訂座訂車）先係 true，所有日常查班次、查股價新聞、記帳、加行程、打卡、推送通知、傾計、問建議全部係 false！`;
 
   let plan = null;
   try {
@@ -1243,7 +1310,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     console.warn('Live tool execution warning:', toolErr?.message || toolErr);
   }
 
-  /* ---- Stage 2: Natural Hong Kong Cantonese Colleague Response ---- */
+  /* ---- Execute Real Server-Side Web Push Notification when requested ---- */
   const activeProfile = COLLEAGUE_PROFILES[targetColleagueId] || { name: reqColleague || '同事', role: reqRole, duty: '' };
   const autoExecutedSummary = [];
   for (const act of actions) {
@@ -1256,6 +1323,96 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     }
   }
 
+  /* Detect push request from Stage-1 NLU OR explicit Cantonese regex on latest turn */
+  const latestFbMatch = prompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
+  const latestTurnText = latestFbMatch ? latestFbMatch[1] : prompt;
+  const wantsPushByRegex =
+    !/(?:唔使|不用|唔好|不要|取消)(?:幫我)?(?:推送|推播|通知|提醒)/.test(latestTurnText) &&
+    /(?:推送|推播|通知我|彈通知|push\b|到站前.*提|分鐘後.*提|提醒我)/i.test(latestTurnText);
+  const shouldPush = Boolean((plan?.pushAction && plan.pushAction.send) || wantsPushByRegex);
+
+  if (shouldPush) {
+    let delayMins = Number(plan?.pushAction?.delayMinutes) || 0;
+    if (!delayMins) {
+      const dm = latestTurnText.match(/(\d{1,3})\s*分鐘(?:後|之後|再)/);
+      if (dm) delayMins = Number(dm[1]) || 0;
+    }
+    const pushTitle = String(plan?.pushAction?.title || '').trim().slice(0, 72)
+      || `OneCorp · ${activeProfile.name} 提醒`;
+    let pushBody = String(plan?.pushAction?.body || '').trim().slice(0, 200);
+    if (liveToolReport) {
+      const compactLive = liveToolReport
+        .split('\n')
+        .map((l) => l.replace(/^[【\-•*]+\s*/, '').trim())
+        .filter((l) => l && !l.startsWith('【'))
+        .slice(0, 3)
+        .join('｜')
+        .slice(0, 180);
+      if (compactLive) pushBody = compactLive;
+    }
+    if (!pushBody) {
+      const prevReportM = prompt.match(/上次匯報：「([\s\S]*?)」/);
+      const prevSnippet = prevReportM
+        ? prevReportM[1].replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 150)
+        : latestTurnText.slice(0, 150);
+      pushBody = `${activeProfile.name}：${prevSnippet}`;
+    }
+
+    const pushData = readRuntimeJson('push.json', { subscriptions: [] });
+    const hasSubs = Array.isArray(pushData.subscriptions) && pushData.subscriptions.length > 0;
+    const pushUrl = `/?view=people&colleague=${encodeURIComponent(targetColleagueId)}`;
+
+    if (!hasSubs) {
+      actions.push({
+        type: 'push_setup_needed',
+        title: pushTitle,
+        body: pushBody,
+        delayMinutes: delayMins,
+        url: pushUrl,
+      });
+      autoExecutedSummary.push(
+        `手機推送狀態：OneCorp 具備真實手機通知中心推送功能，但呢部手機未配對 Web Push 訂閱（0 部裝置），系統已準備好一鍵「🔔 開啟手機通知並即刻推送」按鈕直接顯示喺對話下面。`
+      );
+    } else if (delayMins > 0) {
+      const sched = scheduleOneShotPush({ title: pushTitle, body: pushBody, url: pushUrl, delayMinutes: delayMins });
+      actions.push({
+        type: 'push_scheduled',
+        title: pushTitle,
+        body: pushBody,
+        delayMinutes: sched.mins,
+        hkDueStr: sched.hkDueStr,
+      });
+      autoExecutedSummary.push(`已預約真實手機推送通知：將於 ${sched.mins} 分鐘後（約 ${sched.hkDueStr}）推送「${pushTitle} — ${pushBody}」`);
+    } else {
+      const pushRes = await dispatchWebPush({ title: pushTitle, body: pushBody, url: pushUrl }).catch((e) => ({
+        sent: 0,
+        total: 0,
+        lastError: e?.message || '推送失敗',
+      }));
+      if (pushRes.sent > 0) {
+        actions.push({
+          type: 'push_sent',
+          title: pushTitle,
+          body: pushBody,
+          sent: pushRes.sent,
+        });
+        autoExecutedSummary.push(`已即時發出真實手機推送通知（送達 ${pushRes.sent} 部裝置）：「${pushTitle} — ${pushBody}」`);
+      } else {
+        actions.push({
+          type: 'push_setup_needed',
+          title: pushTitle,
+          body: pushBody,
+          delayMinutes: 0,
+          url: pushUrl,
+        });
+        autoExecutedSummary.push(
+          `手機推送未送達（${pushRes.lastError || '訂閱已過期'}），系統已喺對話下面附上「🔔 開啟手機通知並即刻推送」按鈕讓老闆一撳重新配對並即發。`
+        );
+      }
+    }
+  }
+
+  /* ---- Stage 2: Natural Hong Kong Cantonese Colleague Response ---- */
   const responseSystem =
     (viaSophie && targetColleagueId !== 'sophie'
       ? `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），剛剛由秘書 Sophie 第一時間轉交老闆 Alex 嘅日常口語吩咐俾你處理。\n`
@@ -1267,8 +1424,9 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       : '') +
     '2. 聰明理解日常口語，唔好死板要求老闆跟固定指令格式，亦唔好將已經查到嘅實時數據推返俾老闆自己去查！\n' +
     '3. 如果下面提供了【官方實時數據／搜尋結果】，必須直接引用當中嘅真實分鐘、時間、站名、價錢、新聞或餐廳，清楚分點列俾老闆睇（精簡卡片式，唔好長篇大論）。\n' +
-    '4. 如果下面列咗【系統已自動執行】，直接自然確認已經幫佢入帳／加行事曆／打卡，唔好再叫佢自己輸入。\n' +
-    '5. 唔好虛構未提供嘅實時數據；如實話事但主動俾最實用嘅下一步建議。唔好輸出任何 [[...]] 標記。';
+    '4. 如果下面列咗【系統已自動執行動作】，直接自然確認真實結果（入帳／加行事曆／打卡／已即時推送通知／已預約推送／未開訂閱請撳下面按鈕一鍵開啟）；絕對唔好話「冇權限觸發手機 Push Notification」，因為 OneCorp 本身就支援真實手機推送！\n' +
+    '5. 排版極度重要：嚴禁輸出任何 Markdown 星號符號（唔好用 **粗體**、* 項目符號 或 ### 標題）！一律用乾淨純文字、全形冒號同「• 」分點換行。\n' +
+    '6. 唔好虛構未提供嘅實時數據；如實話事但主動俾最實用嘅下一步建議。唔好輸出任何 [[...]] 標記。';
 
   const stage2Sections = [...baseSections];
   if (liveToolReport) stage2Sections.push(liveToolReport);
@@ -2216,6 +2374,28 @@ app.post('/api/push/test', requireFirebaseAuth, async (req, res) => {
   return res.json({ ok: true, ...result });
 });
 
+app.post('/api/push/send', requireFirebaseAuth, async (req, res) => {
+  const b = req.body && typeof req.body === 'object' ? req.body : {};
+  const title = String(b.title || 'OneCorp 同事提醒').trim().slice(0, 80);
+  const body = String(b.body || '老闆，同事推送咗最新提醒俾你！').trim().slice(0, 220);
+  const url = typeof b.url === 'string' && b.url.startsWith('/') ? b.url.slice(0, 120) : '/';
+  const delayMinutes = Math.max(0, Math.min(720, Math.round(Number(b.delayMinutes) || 0)));
+  if (delayMinutes > 0) {
+    const sched = scheduleOneShotPush({ title, body, url, delayMinutes });
+    return res.json({ ok: true, scheduled: true, ...sched });
+  }
+  const result = await dispatchWebPush({ title, body, url });
+  if (result.total === 0) {
+    return res.status(400).json({ error: '呢部裝置仲未開啟通知訂閱，請先開啟通知中心提醒。' });
+  }
+  if (result.sent === 0) {
+    return res.status(502).json({
+      error: `手機推送未送達（${result.lastError || '推送伺服器拒絕'}）。`,
+    });
+  }
+  return res.json({ ok: true, ...result });
+});
+
 /* ---- 5b. Hong Kong Real-Time Bus ETA (KMB/LWB & Citybus Official Open Data, Zero API Key) ---- */
 const KMB_BASE = 'https://data.etabus.gov.hk/v1/transport/kmb';
 const CTB_BASE = 'https://rt.data.gov.hk/v2/transport/citybus';
@@ -2887,6 +3067,8 @@ async function handleCronWake(req, res) {
       console.error('Cron Evelyn paper-trade error:', err?.message || err);
     }
   }
+
+  sentCount += await flushDueScheduledPushes().catch(() => 0);
 
   writeRuntimeJson('reminders.json', {
     ...state,

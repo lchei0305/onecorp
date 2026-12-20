@@ -348,10 +348,20 @@ function isRedLineTask(c,text){
   if(/訂位|訂座|book\s*位|幫我訂|訂車|落單|買入|賣出|加注|轉出大額|匯款/.test(t))return true;
   return false;
 }
+function fmtRichText(raw){
+  const safe=esc(String(raw||""));
+  return safe
+    .replace(/\*\*([^*\n]+?)\*\*/g,"<strong>$1</strong>")
+    .replace(/(^|\n)[ \t]*#{1,4}[ \t]+([^\n]+)/g,"$1<strong>$2</strong>")
+    .replace(/(^|\n)[ \t]*[*\-•][ \t]+/g,"$1• ")
+    .replace(/\*\*/g,"")
+    .replace(/\n/g,"<br>");
+}
 function executeAgentActions(actions,rawText,colleagueId,viaSophie){
   const notes=[];
   let actionType=null;
   let busLookup=null;
+  let pushSetup=null;
   let hasLedger=false;
   for(const act of (actions||[])){
     if(!act||typeof act!=="object")continue;
@@ -406,6 +416,20 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
       actionType=actionType||"bus";
       busLookup={route:String(act.route||"").toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,8),stopKeyword:String(act.stopKeyword||"").trim().slice(0,30)};
       notes.push(`🚌 Nathan 已準備好一次性即查${busLookup.route?` ${busLookup.route} `:"巴士"}實時班次（唔會自動記線）。`);
+    }else if(act.type==="push_sent"){
+      notes.push(`🔔 已發送手機推送通知（送達 ${act.sent||1} 部裝置）✓`);
+    }else if(act.type==="push_scheduled"){
+      notes.push(`⏰ 已預約 ${act.delayMinutes||1} 分鐘後（約 ${act.hkDueStr||""}）手機推送通知 ✓`);
+    }else if(act.type==="push_setup_needed"){
+      pushSetup={
+        title:String(act.title||"OneCorp 提醒"),
+        body:String(act.body||""),
+        delayMinutes:Number(act.delayMinutes)||0,
+        url:String(act.url||"/"),
+      };
+      if(typeof Notification==="function"&&Notification.permission==="granted"&&!pushSetup.delayMinutes){
+        try{new Notification(pushSetup.title,{body:pushSetup.body})}catch{}
+      }
     }
   }
   /* Local Cantonese fallback: if directed to Marcus (or clearly a bookkeeping phrase) and Gemini didn't emit a LEDGER tag */
@@ -436,10 +460,10 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
     busLookup={route:rm?rm[1]:"",stopKeyword:""};
     notes.push(`🚌 Nathan 已準備好一次性即查${busLookup.route?` ${busLookup.route} `:"巴士"}實時班次（唔會自動記線）。`);
   }
-  return {notes,actionType,busLookup};
+  return {notes,actionType,busLookup,pushSetup};
 }
 async function createTask(colleague,text,viaSophie){
-  const task={id:Date.now(),colleague:colleague.id,text,at:Date.now(),status:"進行中",report:"",feedback:[],relay:relayFor(colleague,text),viaSophie:Boolean(viaSophie)};
+  const task={id:Date.now(),colleague:colleague.id,text,at:Date.now(),status:"進行中",report:"",feedback:[],chatLog:[],relay:relayFor(colleague,text),viaSophie:Boolean(viaSophie)};
   tasks.unshift(task);store.set("tasks",tasks);renderAll();
   let aiRes=null,geminiErr=null;
   try{aiRes=await askGemini(colleague,text,viaSophie)}catch(e){geminiErr=e;console.warn(e)}
@@ -467,6 +491,7 @@ async function createTask(colleague,text,viaSophie){
   }else{
     task.report=`結論先行：已收到「${text}」，${colleague.name} 跟進完成。${execNote}${relayTxt}`;
   }
+  task.chatLog=[{role:"agent",text:task.report,at:Date.now(),...(exec.pushSetup?{pushSetup:exec.pushSetup}:{})}];
   const needApproval=exec.actionType
     ? false
     : (typeof aiRes?.needsApproval==="boolean" ? aiRes.needsApproval : isRedLineTask(colleague,text));
@@ -475,26 +500,40 @@ async function createTask(colleague,text,viaSophie){
   return task}
 async function reviseTaskWithFeedback(task,fbText,afterRender){
   const c=byId(task.colleague)||COLLEAGUES[0];
+  if(!Array.isArray(task.chatLog)||!task.chatLog.length){
+    task.chatLog=[
+      ...(task.report?[{role:"agent",text:task.report,at:task.at||Date.now()}]:[]),
+      ...(task.feedback||[]).map(f=>({role:"boss",text:f,at:Date.now()}))
+    ];
+  }
   task.feedback.push(fbText);
+  task.chatLog.push({role:"boss",text:fbText,at:Date.now()});
   task.status="進行中";
   store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
   let needApproval=isRedLineTask(c,task.text+" "+fbText);
+  let replyText="";
+  let pushSetup=null;
   try{
-    const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${fbText}」\n請按老闆意見修訂匯報；如果老闆提出咗要執行的記帳／行程／打卡或長期習慣，記得輸出對應隱藏標記。`,false);
+    const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${fbText}」\n請按老闆意見修訂匯報；如果老闆要求推送通知或提出記帳／行程／打卡／長期習慣，系統會自動執行。`,false);
     if(aiRes&&aiRes.text){
       const exec=executeAgentActions(aiRes.actions||[],fbText,c.id,false);
       if(exec.actionType)task.actionType=exec.actionType;
+      if(exec.pushSetup)pushSetup=exec.pushSetup;
       const execNote=exec.notes.length?"\n"+exec.notes.join("\n"):"";
       const learned=addAgentMemories(aiRes.learnedMemories,c.name);
       const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
-      task.report=aiRes.text+execNote+memNote;
+      replyText=aiRes.text+execNote+memNote;
+      task.report=replyText;
       if(typeof aiRes.needsApproval==="boolean")needApproval=aiRes.needsApproval;
     }else{
-      task.report+="\n已按老闆意見修訂："+fbText;
+      replyText="已按老闆意見修訂："+fbText;
+      task.report+="\n"+replyText;
     }
   }catch{
-    task.report+="\n已按老闆意見修訂："+fbText;
+    replyText="已按老闆意見修訂："+fbText;
+    task.report+="\n"+replyText;
   }
+  task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:true,...(pushSetup?{pushSetup}:{})});
   task.status=needApproval?"等你批准":"已完成";store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
 }
 function runDuty(c){
@@ -2310,20 +2349,30 @@ function openReport(task,tab){
       ${cards}
       ${extraTool}`;
   }else if(reportTab==="對話"){
-    const chatBubbles=[
-      `<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}</div><div class="chat-text">${esc(firstLine||task.report)}</div></div>`,
-      ...(task.feedback||[]).map(f=>`<div class="chat-msg boss"><div class="chat-sender">Alex（老闆）</div><div class="chat-text">${esc(f)}</div></div>`)
-    ];
-    if((task.feedback||[]).length>0){
-      chatBubbles.push(`<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}（已按意見修訂）</div><div class="chat-text">${esc(String(task.report||"").slice(0,420)).replace(/\n/g,"<br>")}</div></div>`);
-    }
+    const turns=(Array.isArray(task.chatLog)&&task.chatLog.length)
+      ? task.chatLog
+      : [
+          {role:"agent",text:firstLine||task.report},
+          ...(task.feedback||[]).map(f=>({role:"boss",text:f})),
+          ...((task.feedback||[]).length>0?[{role:"agent",text:String(task.report||""),revised:true}]:[])
+        ];
+    const chatBubbles=turns.map((turn,idx)=>{
+      if(turn.role==="boss"){
+        return`<div class="chat-msg boss"><div class="chat-sender">Alex（老闆）</div><div class="chat-text">${fmtRichText(turn.text)}</div></div>`;
+      }
+      const pushBtn=turn.pushSetup
+        ? `<div style="margin-top:10px"><button type="button" class="primary chat-push-enable-btn" data-push-turn="${idx}" style="width:100%;min-height:42px;font-size:14px">🔔 開啟手機通知並即刻推送</button><div class="hint" data-push-turn-msg="${idx}" style="margin:6px 0 0"></div></div>`
+        : "";
+      return`<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}${turn.revised?"（已按意見修訂）":""}</div><div class="chat-text">${fmtRichText(turn.text)}</div>${pushBtn}</div>`;
+    });
+    const turnCount=turns.length;
     body=`<div class="chat-workspace">
-      <div class="chat-count-head">同 ${esc(c.name)} 對話（${msgCount} 句）</div>
+      <div class="chat-count-head">同 ${esc(c.name)} 對話（${turnCount} 句）</div>
       <div class="chat-thread">${chatBubbles.join("")}</div>
       <div class="chat-bottom-dock">
-        <div class="chip-row chat-chips">${["太貴喇，平啲","唔啱口味，換過啲","再搵多啲選擇","精簡啲重點","做得好，繼續"].map(x=>`<button type="button" class="chip fb-chip">${x}</button>`).join("")}</div>
+        <div class="chip-row chat-chips">${["幫我推送通知","5分鐘後提我","精簡啲重點","再搵多啲選擇","做得好，繼續"].map(x=>`<button type="button" class="chip fb-chip">${x}</button>`).join("")}</div>
         <div class="chat-composer">
-          <textarea id="fbText" rows="2" placeholder="畀意見／叫 ${esc(c.name)} 改…例如：太貴，幫我搵平啲嘅"></textarea>
+          <textarea id="fbText" rows="2" placeholder="畀意見／叫 ${esc(c.name)} 改…例如：幫我推送通知 / 5分鐘後提我"></textarea>
           <button type="button" class="chat-send-btn" id="fbBtn">➤ 叫佢改</button>
         </div>
       </div>
@@ -2337,7 +2386,7 @@ function openReport(task,tab){
       <h4>匯出簡報與語音</h4>
       ${exportRowHtml()}
       <h4>完整文字報告</h4>
-      <div class="board long-text">${esc(task.report).replace(/\n/g,"<br>")}</div>
+      <div class="board long-text">${fmtRichText(task.report)}</div>
       <button type="button" class="danger" id="delTask" style="width:100%;margin-top:12px">刪除呢件工作</button>
       <p class="hint">連撳兩次確認刪除，唔會誤刪。</p>
     </div>`;
@@ -2405,6 +2454,24 @@ function openReport(task,tab){
   if(reportTab==="對話"){
     if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
     $$(".fb-chip").forEach(b=>b.onclick=()=>{const inp=$("#fbText");if(inp){inp.value=b.textContent;inp.focus()}});
+    $$(".chat-push-enable-btn").forEach(btn=>{
+      btn.onclick=async()=>{
+        const idx=Number(btn.dataset.pushTurn);
+        const turn=Array.isArray(task.chatLog)?task.chatLog[idx]:null;
+        const msgEl=document.querySelector(`[data-push-turn-msg="${idx}"]`);
+        if(!turn?.pushSetup||!window.OneCorpFeatures?.enablePushAndSend)return;
+        btn.disabled=true;btn.textContent="設定並推送緊…";
+        const r=await window.OneCorpFeatures.enablePushAndSend(turn.pushSetup);
+        if(msgEl)msgEl.textContent=r.message||"";
+        if(r.ok){
+          delete turn.pushSetup;
+          store.set("tasks",tasks);
+          btn.textContent="🔔 已送出手機推送 ✓";
+        }else{
+          btn.disabled=false;btn.textContent="🔔 再試開啟並推送";
+        }
+      };
+    });
     const fb=$("#fbBtn");
     const fi=$("#fbText");
     const sendFb=async()=>{

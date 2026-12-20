@@ -2629,6 +2629,55 @@
     }
   }
 
+  async function enablePushAndSend(payload) {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      return { ok: false, message: "請先將 OneCorp 加入手機主畫面（Safari 分享 → 加入主畫面），再由主畫面圖示打開就可以啟用推送。" };
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        return { ok: false, message: "未獲通知權限，請喺手機「設定 → 通知 → OneCorp」開啟允許通知。" };
+      }
+      const reg = await navigator.serviceWorker.ready;
+      await reg.update().catch(() => {});
+      const { publicKey } = await apiJson("/api/push/vapid-public-key");
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(publicKey),
+        });
+      }
+      await apiJson("/api/push/subscribe", {
+        method: "POST",
+        body: { subscription: sub.toJSON() },
+      });
+      await syncRemindersToServer().catch(() => {});
+      pushUi.subscribed = true;
+      if (typeof window.__onecorpSavePushPrefs === "function") {
+        window.__onecorpSavePushPrefs({ enabled: true, updatedAt: new Date().toISOString() });
+      }
+      if (payload && (payload.title || payload.body)) {
+        const sendRes = await apiJson("/api/push/send", {
+          method: "POST",
+          body: {
+            title: payload.title || "OneCorp 同事提醒",
+            body: payload.body || "同事推送咗最新提醒俾你！",
+            url: payload.url || "/",
+            delayMinutes: Number(payload.delayMinutes) || 0,
+          },
+        });
+        if (sendRes.scheduled) {
+          return { ok: true, message: `已開啟手機通知並預約喺 ${sendRes.mins} 分鐘後（約 ${sendRes.hkDueStr}）推送 ✓` };
+        }
+        return { ok: true, message: `已開啟手機通知並即刻送達（${sendRes.sent || 1} 部裝置）✓` };
+      }
+      return { ok: true, message: "已成功連接手機通知中心 ✓" };
+    } catch (err) {
+      return { ok: false, message: "開啟或推送失敗：" + (err?.message || "請稍後再試") };
+    }
+  }
+
   /* ---- Public Export ---- */
   window.OneCorpFeatures = {
     clairePlacesHtml,
@@ -2641,6 +2690,7 @@
     openCalendarEventSheet,
     pushAndCronCardHtml,
     bindPushAndCronCard,
+    enablePushAndSend,
     lucasStudioHtml,
     bindLucasStudio,
     marcusShortcutsGuideHtml,
