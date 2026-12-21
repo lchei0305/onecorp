@@ -688,7 +688,7 @@
                 </div>
                 <div class="bus-alert-meta">
                   <div>往 <b>${esc(a.destName || "目的地")}</b>｜上車站：<b>${esc(a.stopName)}</b></div>
-                  <small>${esc(formatBusDays(a.days))}・${esc(winInfo.label)}（${winInfo.start}–${winInfo.end}｜步行 ${a.walkMinutes ?? 6} 分鐘｜每 ${a.notifyGapMin || 10} 分鐘推）</small>
+                  <small>${esc(a.onlyDate ? `${a.onlyDate}（單日）` : formatBusDays(a.days))}・${esc(winInfo.label)}（${winInfo.start}–${winInfo.end}｜步行 ${a.walkMinutes ?? 6} 分鐘｜每 ${a.notifyGapMin || 10} 分鐘推）</small>
                 </div>
                 ${etaStripHtml}
                 <div class="row" style="margin-top:8px">
@@ -1950,6 +1950,21 @@
           <button type="button" id="pushTestBtn">測試彈出通知</button>
         </div>
         ${pushUi.status ? `<p class="hint" id="pushStatusMsg" style="margin-top:8px">${esc(pushUi.status)}</p>` : `<p class="hint" id="pushStatusMsg" style="margin-top:6px"></p>`}
+        ${(() => {
+          const st = pushUi.serverStatus;
+          if (!st) return "";
+          const extText = st.externalCronActive
+            ? `✅ 外部喚醒正常（上次 ${new Date(st.lastExternalCronAt).toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit", hour12: false })}）`
+            : "⚠️ 未偵測到 cron-job.org 喚醒（手機鎖屏過夜時雲端可能休眠，建議設定下方免費連結）";
+          return `<div class="hint" style="margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.10);line-height:1.55">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:2px">
+              <b>實時推送診斷</b>
+              <button type="button" id="pushRefreshStatusBtn" class="mini-btn" style="min-height:24px;padding:2px 8px;font-size:11.5px">↻ 更新狀態</button>
+            </div>
+            已配對 ${st.subscriptionsCount || 0} 部裝置｜啟用巴士提醒 ${st.commuteAlertsCount || 0} 條｜行程 ${st.eventsCount || 0} 項｜伺服器每分鐘自動檢查中<br>
+            <span>${esc(extText)}</span>
+          </div>`;
+        })()}
 
         <div class="mb-box" style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.08)">
           <div class="gmp-sec-head" style="margin-bottom:6px">
@@ -2006,6 +2021,31 @@
     const copyCronBtn = document.getElementById("copyCronBtn");
     const rotBtn = document.getElementById("rotateTokenBtn");
 
+    const fetchServerPushStatus = (force) => {
+      if (pushUi.loadingServerStatus) return;
+      if (!force && pushUi.serverStatusAt && Date.now() - pushUi.serverStatusAt <= 20000) return;
+      pushUi.loadingServerStatus = true;
+      apiJson("/api/push/status")
+        .then((st) => {
+          pushUi.serverStatus = st;
+          pushUi.serverStatusAt = Date.now();
+          if (typeof refresh === "function") refresh();
+        })
+        .catch(() => {})
+        .finally(() => {
+          pushUi.loadingServerStatus = false;
+        });
+    };
+    fetchServerPushStatus(false);
+    const refreshStBtn = document.getElementById("pushRefreshStatusBtn");
+    if (refreshStBtn) {
+      refreshStBtn.onclick = () => {
+        refreshStBtn.disabled = true;
+        refreshStBtn.textContent = "檢查緊…";
+        fetchServerPushStatus(true);
+      };
+    }
+
     if (enableBtn) {
       enableBtn.onclick = async () => {
         if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
@@ -2039,6 +2079,7 @@
           });
           await syncRemindersToServer();
           pushUi.subscribed = true;
+          pushUi.serverStatusAt = 0;
           pushUi.status = "已成功連接手機通知中心！你可以撳「測試彈出通知」試下。";
           if (typeof window.__onecorpSavePushPrefs === "function") {
             const prevPrefs = typeof window.__onecorpGetPushPrefs === "function" ? (window.__onecorpGetPushPrefs() || {}) : {};
@@ -2675,14 +2716,17 @@
     }
   }
 
-  window.addEventListener("onecorp-auth-ready", async () => {
+  let lastResumeSyncAt = 0;
+  async function healServerPushAndReminders(forcePull) {
+    if (typeof window.__onecorpIsVerifiedOwner !== "function" || !window.__onecorpIsVerifiedOwner()) return;
+    lastResumeSyncAt = Date.now();
     try {
       const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.ready : null;
       if (reg && reg.pushManager) {
         const sub = await reg.pushManager.getSubscription();
         pushUi.subscribed = Boolean(sub);
         if (sub) {
-          apiJson("/api/push/subscribe", {
+          await apiJson("/api/push/subscribe", {
             method: "POST",
             body: { subscription: sub.toJSON() },
           }).catch(() => {});
@@ -2691,9 +2735,19 @@
     } catch {
       // Ignore SW check error
     }
+    await pullServerPending(Boolean(forcePull));
+    await syncRemindersToServer().catch(() => {});
+  }
+
+  window.addEventListener("onecorp-auth-ready", async () => {
     loadOwnerTokens(null).catch(() => {});
-    await pullServerPending(true);
-    syncRemindersToServer().catch(() => {});
+    await healServerPushAndReminders(true);
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (Date.now() - lastResumeSyncAt < 3 * 60 * 1000) return;
+    healServerPushAndReminders(true).catch(() => {});
   });
 
   function openQuickBusLookup(route, stopKeyword) {
@@ -2746,8 +2800,10 @@
       });
       await syncRemindersToServer().catch(() => {});
       pushUi.subscribed = true;
+      pushUi.serverStatusAt = 0;
       if (typeof window.__onecorpSavePushPrefs === "function") {
-        window.__onecorpSavePushPrefs({ enabled: true, updatedAt: new Date().toISOString() });
+        const prevPrefs = typeof window.__onecorpGetPushPrefs === "function" ? (window.__onecorpGetPushPrefs() || {}) : {};
+        window.__onecorpSavePushPrefs({ ...prevPrefs, enabled: true, updatedAt: new Date().toISOString() });
       }
       if (payload && (payload.title || payload.body)) {
         const sendRes = await apiJson("/api/push/send", {

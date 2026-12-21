@@ -899,10 +899,27 @@ async function liveLookupBusEta({ route, stopKeyword, directionHint, windowMinut
           lines.push('官方 API 暫無實時班次（可能已過尾班車或暫停服務）。');
         }
       }
+      const resolvedAlert = {
+        company: winner.cand.company,
+        companyLabel: winner.cand.companyLabel,
+        route: winner.cand.route,
+        direction: winner.cand.direction,
+        serviceType: winner.cand.serviceType || '1',
+        origName: winner.cand.origName || '',
+        destName: winner.cand.destName || '',
+        stopId: winner.stop.stopId,
+        stopSeq: winner.stop.seq,
+        stopName: winner.stop.nameTc,
+        walkMinutes: 5,
+      };
+      const pushPreview = buildBusPushMessage(resolvedAlert, eta);
       return {
         ok: true,
         route: winner.cand.route,
         stopKeyword: winner.stop.nameTc,
+        resolved: resolvedAlert,
+        eta,
+        pushPreview,
         summary: lines.join('\n'),
       };
     }
@@ -1128,6 +1145,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
             time: { type: 'string' },
             title: { type: 'string' },
             location: { type: 'string' },
+            remindBefore: { type: 'integer' },
           },
           required: ['date', 'time', 'title'],
         },
@@ -1154,6 +1172,23 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           required: ['category', 'text'],
         },
       },
+      busAlertAction: {
+        type: 'object',
+        properties: {
+          create: { type: 'boolean' },
+          route: { type: 'string' },
+          stopKeyword: { type: 'string' },
+          directionHint: { type: 'string' },
+          startTime: { type: 'string' },
+          endTime: { type: 'string' },
+          onlyDate: { type: 'string' },
+          days: { type: 'array', items: { type: 'integer' } },
+          notifyGapMin: { type: 'integer' },
+          walkMinutes: { type: 'integer' },
+          label: { type: 'string' },
+        },
+        required: ['create'],
+      },
       pushAction: {
         type: 'object',
         properties: {
@@ -1175,24 +1210,29 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `核心判斷規則：\n` +
     `1. routedColleague：${viaSophie ? '必須揀最啱幫老闆處理呢件事嘅專責同事 id（絕唔好亂交俾 claire 或 marcus）' : `目前老闆直接同 ${reqColleague || 'claire'} 傾緊計，除非老闆明確叫轉介其他同事，否則保留 ${allowedColleagues.has(reqColleague) ? reqColleague : 'claire'}`}。\n` +
     `2. toolType（主動幫老闆實時查資料！）：\n` +
-    `   - 只要問香港巴士班次、幾時有車、搭邊班車、下班車、過海巴士、某車站到站時間 → toolType="bus_eta"，抽出 busRoute（例 "961"）、busStopKeyword（例 "兆麟" 唔使加「站」）、busDirectionHint（例 "過海" / "灣仔" / "返屯門"）、busWindowMinutes（例 30，冇講就填 30），且 routedColleague="nathan"。\n` +
+    `   - 只要問香港巴士班次、幾時有車、搭邊班車、下班車、過海巴士、某車站到站時間，或叫設定巴士班次提醒 → toolType="bus_eta"，抽出 busRoute（例 "961"）、busStopKeyword（例 "兆麟" 唔使加「站」）、busDirectionHint（例 "過海" / "灣仔" / "返屯門"）、busWindowMinutes（例 30，冇講就填 30），且 routedColleague="nathan"。\n` +
     `   - 只要問某隻股票升定跌、現價、最新新聞、美股表現 → toolType="stock_intel"，抽出 stockSymbols（美股代號如 ["NVDA","TSLA"]，中文名自動轉 ticker），且 routedColleague="evelyn"。\n` +
     `   - 只要問搵餐廳、邊區有咩好食、Cafe、搵地點 → toolType="places_search"，抽出簡潔 placeQuery（例 "銅鑼灣 日本菜"），且 routedColleague="claire"。\n` +
     `   - 只要問今日運程、算命、八字、流日吉凶、適合做咩 → toolType="bazi_today"，且 routedColleague="vance"。\n` +
     `   - 其他一般對話／記帳／行程／打卡／傾心事／劇本／睇書／轉工 → toolType="none"。\n` +
     `3. ledgerActions：只要講到任何消費、食飯、買嘢、夾錢、收錢、過數、回水、出糧、請客（包括尋日/前日/今日），即刻抽出記錄（YYYY-MM-DD，尋日=${yesterdayIso}，今日=${todayIso}）。PayMe/Alipay/八達通增值屬於內部轉帳，唔好入 ledgerActions。\n` +
-    `4. calendarActions：只要約咗人、提醒幾點做咩、聽日/後日有咩事，抽出日程（YYYY-MM-DD，HH:MM 24小時制）。\n` +
-    `5. healthAction：只要講做完運動、跑步、做gym、報步數或上磅體重，設 hasAction=true 並填數值及日期（支援尋日/今日）。\n` +
-    `6. pushAction：OneCorp 具備真實手機 Web Push 推送通知功能！只要老闆要求「推送通知」「推播」「彈通知」「提我」「提醒我」「push」，就設 send=true，寫簡短 title 同 body；如果叫即刻推就 delayMinutes=0，如果講「X分鐘後提我」就設 delayMinutes=X。\n` +
-    `7. 圖片／截圖智能辨識（如果老闆附咗相片）：\n` +
+    `4. busAlertAction（重要！實時巴士自動彈通知提醒）：\n` +
+    `   - 只要老闆要求喺某個未來時段自動彈通知提醒某巴士路線剩餘分鐘（例如「聽日07:15開始幫我彈通知提醒我961往灣仔班次去到08:00，喺兆麟站上車」「每朝7點半至8點提我961」「今日18:00至18:45每5分鐘報268X」），必須設 busAlertAction.create=true！\n` +
+    `   - 填寫 route（例 "961"）、stopKeyword（例 "兆麟"）、directionHint（例 "灣仔"）、startTime（24小時制 HH:MM，例 "07:15"）、endTime（例 "08:00"，冇講就比 startTime 後 45 分鐘）、notifyGapMin（預設 5）、walkMinutes（預設 5）、label（例 "961 往灣仔班次提醒"）。\n` +
+    `   - 若係單日一次性（「聽日」填 onlyDate="${tomorrowIso}"，「今日」填 onlyDate="${todayIso}"，明確指定日期填 YYYY-MM-DD）；若係重複（「每朝／每日／逢一至五」）則 onlyDate="" 並填 days（0=日..6=六，平日=[1,2,3,4,5]，每日=[0,1,2,3,4,5,6]）。\n` +
+    `   - 注意：一旦 busAlertAction.create=true，千祈唔好再重覆加入 calendarActions，亦唔好設 pushAction.send=true（除非老闆明確要求「而家即刻測試推一次」），免得半夜無端端即刻彈通知！\n` +
+    `5. calendarActions：一般約會／會議／非巴士行程提醒先入 calendarActions（YYYY-MM-DD，HH:MM 24小時制）。remindBefore（整數分鐘）：如果老闆話「X點提我／準時提醒」填 0；一般會議／約會填 15 或 30。注意：一旦加入咗未來時間嘅 calendarActions，千祈唔好再設 pushAction.send=true（除非老闆明確要求「而家即刻推一次」），免得今晚無端端即刻彈通知！\n` +
+    `6. healthAction：只要講做完運動、跑步、做gym、報步數或上磅體重，設 hasAction=true 並填數值及日期（支援尋日/今日）。\n` +
+    `7. pushAction：OneCorp 具備真實手機 Web Push 推送通知功能！只有當老闆要求「而家即刻推送／彈個通知過嚟／X分鐘後提我」（而且唔係設定未來時段巴士提醒 busAlertAction）先設 send=true；即刻推 delayMinutes=0，講「X分鐘後提我」設 delayMinutes=X。\n` +
+    `8. 圖片／截圖智能辨識（如果老闆附咗相片）：\n` +
     `   - 收據／單據／餐單帳單／PayMe・FPS 過數截圖 → routedColleague="marcus"，並直接從相片抽出銀碼、商戶、日期填入 ledgerActions！\n` +
     `   - 書本封面／書頁／文章／筆記截圖 → routedColleague="alan"。\n` +
     `   - 股票走勢圖／K線圖／券商持倉截圖 → routedColleague="evelyn"（如認到美股代號，順便填 stockSymbols 同 toolType="stock_intel"）。\n` +
     `   - 餐廳餐牌／美食相／旅遊地點截圖 → routedColleague="claire"。\n` +
     `   - 巴士站牌／路線圖 → routedColleague="nathan"。\n` +
     `   - 運動紀錄／體重磅／Apple Health 截圖 → routedColleague="ryan"，並抽出步數／體重填入 healthAction！\n` +
-    `8. learnedMemories：只有值得全公司同事長期記住嘅習慣/喜好/重要事項先填（最多 2 條）；一次性問巴士班次或一次性消費唔好加入記憶。\n` +
-    `9. needsApproval：只有真正涉及紅線操作（實際股票買賣／大額轉帳／落實訂座訂車）先係 true，所有日常查班次、查股價新聞、記帳、睇相分析、加行程、打卡、推送通知、傾計、問建議全部係 false！`;
+    `9. learnedMemories：只有值得全公司同事長期記住嘅習慣/喜好/重要事項先填（最多 2 條）；一次性問巴士班次或一次性消費唔好加入記憶。\n` +
+    `10. needsApproval：只有真正涉及紅線操作（實際股票買賣／大額轉帳／落實訂座訂車）先係 true，所有日常查班次、設巴士提醒、查股價新聞、記帳、睇相分析、加行程、打卡、推送通知、傾計、問建議全部係 false！`;
 
   let plan = null;
   try {
@@ -1248,12 +1288,17 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         const ttl = String(ca?.title || '').trim().slice(0, 60);
         if (/^\d{4}-\d{2}-\d{2}$/.test(dt) && /^\d{1,2}:\d{2}$/.test(tm) && ttl) {
           const [hh, mm] = tm.split(':');
+          const normTime = `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`;
+          const rawRem = Number(ca?.remindBefore);
+          const remindBefore = Number.isFinite(rawRem) && rawRem >= -1 && rawRem <= 1440 ? Math.round(rawRem) : 0;
           actions.push({
             type: 'calendar',
+            id: `ev-chat-${dt}-${normTime.replace(':', '')}-${Math.random().toString(36).slice(2, 6)}`,
             date: dt,
-            time: `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`,
+            time: normTime,
             title: ttl,
             location: String(ca?.location || '').trim().slice(0, 80),
+            remindBefore,
           });
         }
       }
@@ -1281,15 +1326,61 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     }
   }
 
-  // Regex safety net for Hong Kong bus queries if Stage 1 skipped or missed it
+  // Regex safety net for Hong Kong bus queries & scheduled bus ETA alerts if Stage 1 skipped or missed them
+  const latestFbMatchEarly = effectivePrompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
+  const latestTurnText = latestFbMatchEarly ? latestFbMatchEarly[1] : effectivePrompt;
   let toolType = plan?.toolType || 'none';
-  let busRoute = sanitizeBusRoute(plan?.busRoute || '');
-  let busStopKeyword = String(plan?.busStopKeyword || '').trim();
-  let busDirectionHint = String(plan?.busDirectionHint || '').trim();
+  let busRoute = sanitizeBusRoute(plan?.busRoute || plan?.busAlertAction?.route || '');
+  let busStopKeyword = String(plan?.busStopKeyword || plan?.busAlertAction?.stopKeyword || '').trim();
+  let busDirectionHint = String(plan?.busDirectionHint || plan?.busAlertAction?.directionHint || '').trim();
   let busWindowMinutes = Number(plan?.busWindowMinutes) || 30;
 
+  // Detect scheduled bus alert from Stage 1 OR Cantonese regex fallback (e.g. "聽日07:15開始幫我彈通知提醒我961往灣仔班次...去到08:00，我喺兆麟站上車")
+  let busAlertSpec = plan?.busAlertAction && plan.busAlertAction.create ? { ...plan.busAlertAction } : null;
+  const hasBusWords = /巴士|班次|幾時有車|下一班|九巴|城巴|過海|到站|上巴士|搭\s*[A-Za-z]?\d{1,3}[A-Z]?/i.test(latestTurnText);
+  const timeMatches = Array.from(latestTurnText.matchAll(/(?<!\d)(\d{1,2})[:：](\d{2})(?!\d)/g)).map(
+    (m) => `${String(Math.min(23, Number(m[1]))).padStart(2, '0')}:${String(Math.min(59, Number(m[2]))).padStart(2, '0')}`
+  );
+  if (!busAlertSpec && hasBusWords && timeMatches.length >= 1 && /(?:提醒|通知|推播|推送|報車|彈通知|push)/i.test(latestTurnText)) {
+    const rm = latestTurnText.toUpperCase().match(/(?:^|[^0-9A-Z:])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z:])/);
+    const fallbackRoute = sanitizeBusRoute((rm && rm[1]) || busRoute);
+    if (fallbackRoute) {
+      const stopM = latestTurnText.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,10}?)(?:巴士站|總站|站|上車|上巴士)/);
+      const dirM = latestTurnText.match(/(?:往|去|過海往?)\s*([^\s，。,.？?！!班]{2,8})/);
+      const isRecurring = /每朝|每日|每天|逢星期|平日|返工日|放工日/.test(latestTurnText);
+      const onlyDate = isRecurring
+        ? ''
+        : (/聽日|聽朝|明天|明早/.test(latestTurnText) ? tomorrowIso : todayIso);
+      const gapM = latestTurnText.match(/每\s*(\d{1,2})\s*分鐘/);
+      busAlertSpec = {
+        create: true,
+        route: fallbackRoute,
+        stopKeyword: busStopKeyword || (stopM ? stopM[1] : ''),
+        directionHint: busDirectionHint || (dirM ? dirM[1] : ''),
+        startTime: timeMatches[0],
+        endTime: timeMatches[1] || '',
+        onlyDate,
+        days: /平日|一至五|返工/.test(latestTurnText) ? [1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6],
+        notifyGapMin: gapM ? Number(gapM[1]) : 5,
+        walkMinutes: 5,
+        label: `${fallbackRoute}${dirM ? ` 往${dirM[1]}` : ''}班次提醒`,
+      };
+      busRoute = fallbackRoute;
+      if (busAlertSpec.stopKeyword) busStopKeyword = busAlertSpec.stopKeyword;
+      if (busAlertSpec.directionHint) busDirectionHint = busAlertSpec.directionHint;
+    }
+  }
+
+  if (busAlertSpec && busAlertSpec.create) {
+    toolType = 'bus_eta';
+    busRoute = sanitizeBusRoute(busAlertSpec.route || busRoute);
+    busStopKeyword = String(busAlertSpec.stopKeyword || busStopKeyword || '').trim();
+    busDirectionHint = String(busAlertSpec.directionHint || busDirectionHint || '').trim();
+    if (viaSophie) targetColleagueId = 'nathan';
+  }
+
   if (toolType === 'none' && /巴士|班次|幾時有車|下一班|九巴|城巴|過海|到站|上巴士|搭\s*[A-Za-z]?\d{1,3}[A-Za-z]?/.test(effectivePrompt)) {
-    const rm = effectivePrompt.toUpperCase().match(/(?:^|[^0-9A-Z])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z])/);
+    const rm = effectivePrompt.toUpperCase().match(/(?:^|[^0-9A-Z:])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z:])/);
     if (rm && sanitizeBusRoute(rm[1])) {
       toolType = 'bus_eta';
       busRoute = sanitizeBusRoute(rm[1]);
@@ -1303,6 +1394,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
   /* ---- Execute Real Server-Side Live Tools ---- */
   let liveToolReport = '';
+  let liveBusRes = null;
   try {
     if (toolType === 'bus_eta' && busRoute) {
       const busRes = await liveLookupBusEta({
@@ -1313,12 +1405,15 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         fullPrompt: effectivePrompt,
       });
       if (busRes) {
+        liveBusRes = busRes;
         liveToolReport = busRes.summary;
-        actions.push({
-          type: 'bus_lookup',
-          route: busRes.route || busRoute,
-          stopKeyword: busRes.stopKeyword || busStopKeyword,
-        });
+        if (!busAlertSpec) {
+          actions.push({
+            type: 'bus_lookup',
+            route: busRes.route || busRoute,
+            stopKeyword: busRes.stopKeyword || busStopKeyword,
+          });
+        }
       }
     } else if (toolType === 'stock_intel' && Array.isArray(plan?.stockSymbols) && plan.stockSymbols.length) {
       const stockRes = await liveLookupStocks(plan.stockSymbols);
@@ -1339,26 +1434,184 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     console.warn('Live tool execution warning:', toolErr?.message || toolErr);
   }
 
-  /* ---- Execute Real Server-Side Web Push Notification when requested ---- */
+  /* ---- Execute Real Scheduled Live Bus Alert (Nathan Commute Alert) ---- */
   const activeProfile = COLLEAGUE_PROFILES[targetColleagueId] || { name: reqColleague || '同事', role: reqRole, duty: '' };
   const autoExecutedSummary = [];
+  let createdBusAlert = null;
+  if (busAlertSpec && busAlertSpec.create && liveBusRes?.resolved) {
+    const r = liveBusRes.resolved;
+    const parseHM = (s) => {
+      const m = String(s || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+      if (!m) return null;
+      const hh = Math.max(0, Math.min(23, parseInt(m[1], 10)));
+      const mm = Math.max(0, Math.min(59, parseInt(m[2], 10)));
+      return { hh, mm, str: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, total: hh * 60 + mm };
+    };
+    const st = parseHM(busAlertSpec.startTime) || parseHM(timeMatches[0]) || { hh: 7, mm: 15, str: '07:15', total: 435 };
+    const et = parseHM(busAlertSpec.endTime) || parseHM(timeMatches[1]) || null;
+    let durationMin = 45;
+    if (et) {
+      let diff = et.total - st.total;
+      if (diff <= 0) diff += 1440;
+      durationMin = Math.max(10, Math.min(120, diff));
+    }
+    const endTotal = (st.total + durationMin) % 1440;
+    const endStr = `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
+    const rawOnlyDate = String(busAlertSpec.onlyDate || '').trim();
+    const onlyDate = /^\d{4}-\d{2}-\d{2}$/.test(rawOnlyDate) ? rawOnlyDate : '';
+    const days = Array.isArray(busAlertSpec.days) && busAlertSpec.days.length
+      ? busAlertSpec.days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+      : [0, 1, 2, 3, 4, 5, 6];
+    const notifyGapMin = Math.max(3, Math.min(30, Number(busAlertSpec.notifyGapMin) || 5));
+    const walkMinutes = Math.max(0, Math.min(45, Number(busAlertSpec.walkMinutes) || 5));
+    const label = String(busAlertSpec.label || `${r.route} 往${r.destName || ''}班次提醒`).trim().slice(0, 50);
+
+    createdBusAlert = {
+      id: `bus-chat-${r.company}-${r.route}-${r.stopId}-${st.str.replace(':', '')}${onlyDate ? `-${onlyDate}` : ''}`.slice(0, 64),
+      enabled: true,
+      label,
+      company: r.company,
+      route: r.route,
+      direction: r.direction,
+      serviceType: r.serviceType || '1',
+      destName: r.destName || '',
+      stopId: r.stopId,
+      stopSeq: r.stopSeq ?? null,
+      stopName: r.stopName,
+      offWorkTime: st.str,
+      windowMode: 'after',
+      windowBeforeMin: durationMin,
+      walkMinutes,
+      notifyGapMin,
+      onlyDate,
+      days,
+    };
+
+    // Persist immediately into server reminders.json so server scheduler picks it up right away
+    const remState = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+    const prevAlerts = Array.isArray(remState.commuteAlerts) ? remState.commuteAlerts : [];
+    const filteredAlerts = prevAlerts.filter((a) => a && a.id !== createdBusAlert.id);
+    filteredAlerts.unshift(createdBusAlert);
+    writeRuntimeJson('reminders.json', {
+      ...remState,
+      commuteAlerts: filteredAlerts.slice(0, 20),
+      updatedAt: new Date().toISOString(),
+    });
+
+    // Remove redundant static calendar actions that duplicate this live bus alert
+    for (let i = actions.length - 1; i >= 0; i--) {
+      if (actions[i]?.type === 'calendar' && /巴士|班次|961|車|站/.test(String(actions[i].title || ''))) {
+        actions.splice(i, 1);
+      }
+    }
+
+    actions.push({ type: 'commute_alert', alert: createdBusAlert });
+
+    const pushDataChk = readRuntimeJson('push.json', { subscriptions: [] });
+    const hasSubsChk = Array.isArray(pushDataChk.subscriptions) && pushDataChk.subscriptions.length > 0;
+    const extCronAgeMs = remState.lastExternalCronAt ? Date.now() - Number(remState.lastExternalCronAt) : Infinity;
+    const extCronActive = extCronAgeMs <= 30 * 60 * 1000;
+    const dateDesc = onlyDate ? `${onlyDate}（單日）` : '重複日子';
+    const coLabel = r.company === 'CTB' ? '城巴' : '九巴';
+
+    autoExecutedSummary.push(
+      `已真正建立 Nathan 實時巴士自動推送提醒：${coLabel} ${r.route}（往 ${r.destName}）｜上車站：${r.stopName}｜時段：${dateDesc} ${st.str}–${endStr}｜每 ${notifyGapMin} 分鐘自動查官方 ETA 並推送剩餘分鐘數（可在「工具 → 巴士」隨時改時間、試推或刪除）。`
+    );
+    if (!hasSubsChk) {
+      actions.push({
+        type: 'push_setup_needed',
+        title: `Nathan 巴士：${r.route} 往${r.destName}`,
+        body: `已建立 ${dateDesc} ${st.str}–${endStr}（${r.stopName}）實時班次自動提醒`,
+        delayMinutes: 0,
+        url: '/?view=tools&tool=trip',
+      });
+      autoExecutedSummary.push(
+        `注意：呢部手機目前未配對 Web Push 訂閱（0 部裝置），必須先撳對話下面「🔔 開啟手機通知」按鈕配對，到時先收得到通知。`
+      );
+    } else if (!extCronActive) {
+      autoExecutedSummary.push(
+        `背景喚醒實況（必須如實告知老闆）：伺服器運作時會每分鐘自動檢查並推播；但如手機鎖屏過夜超過十幾分鐘，雲端伺服器可能會自動休眠。未偵測到 cron-job.org 外部喚醒紀錄，建議去「設定 → 手機通知中心推送」複製免費喚醒連結貼去 cron-job.org（每 5 分鐘一次），先可確保聽朝 100% 準時喚醒彈出通知。`
+      );
+    }
+  } else if (busAlertSpec && busAlertSpec.create && !liveBusRes?.resolved) {
+    autoExecutedSummary.push(
+      `未能自動鎖定精準上車站（路線：${busRoute || '未明'}，站名關鍵字：${busStopKeyword || '未提供'}），所以暫未寫入背景自動提醒；請叫老闆講清楚上車站全名，或者去「工具 → 巴士」直接點選車站儲存。`
+    );
+  }
+
+  // Persist any newly created calendar actions immediately into server reminders.json so server scheduler picks them up right away
+  const createdCalendarActions = actions.filter((a) => a && a.type === 'calendar' && a.date && a.time && a.title);
+  let hasFutureCalendarSchedule = false;
+  if (createdCalendarActions.length) {
+    const remStateCal = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+    const prevEvs = Array.isArray(remStateCal.events) ? remStateCal.events : [];
+    const mergedEvs = [...prevEvs];
+    const nowMs = Date.now();
+    for (const act of createdCalendarActions) {
+      const evMs = Date.parse(`${act.date}T${act.time}:00+08:00`);
+      if (Number.isFinite(evMs) && evMs > nowMs + 60 * 1000) hasFutureCalendarSchedule = true;
+      const evRecord = {
+        id: String(act.id || `ev-chat-${Date.now()}`).slice(0, 64),
+        title: String(act.title).slice(0, 80),
+        date: act.date,
+        time: act.time,
+        location: String(act.location || '').slice(0, 120),
+        remindBefore: Number.isFinite(Number(act.remindBefore)) ? Number(act.remindBefore) : 0,
+      };
+      const idx = mergedEvs.findIndex((x) => x && x.id === evRecord.id);
+      if (idx >= 0) mergedEvs[idx] = evRecord;
+      else mergedEvs.push(evRecord);
+    }
+    writeRuntimeJson('reminders.json', {
+      ...remStateCal,
+      events: mergedEvs.slice(-200),
+      updatedAt: new Date().toISOString(),
+    });
+    if (hasFutureCalendarSchedule && !createdBusAlert) {
+      const pushDataCal = readRuntimeJson('push.json', { subscriptions: [] });
+      const hasSubsCal = Array.isArray(pushDataCal.subscriptions) && pushDataCal.subscriptions.length > 0;
+      const extAgeCal = remStateCal.lastExternalCronAt ? Date.now() - Number(remStateCal.lastExternalCronAt) : Infinity;
+      const extActiveCal = extAgeCal <= 30 * 60 * 1000;
+      if (!hasSubsCal) {
+        const firstEv = createdCalendarActions[0];
+        actions.push({
+          type: 'push_setup_needed',
+          title: `行事曆已排程：${firstEv.title}`,
+          body: `將於 ${firstEv.date} ${firstEv.time}${firstEv.remindBefore > 0 ? `（提前 ${firstEv.remindBefore} 分鐘）` : '（準時）'}提醒你`,
+          delayMinutes: 0,
+          url: '/?view=tools&tool=calendar',
+        });
+        autoExecutedSummary.push(
+          `注意：呢部手機目前未配對 Web Push 訂閱（0 部裝置），必須先撳對話下面「🔔 開啟手機通知」按鈕配對，到時先收得到行程提醒。`
+        );
+      } else if (!extActiveCal) {
+        autoExecutedSummary.push(
+          `背景喚醒提示（如實告知）：伺服器運作時會每分鐘自動檢查並推播；但過夜鎖屏時雲端可能休眠，建議喺「設定 → 手機通知中心推送」接好免費 cron-job.org 喚醒連結，確保準時彈出。`
+        );
+      }
+    }
+  }
+
   for (const act of actions) {
     if (act.type === 'ledger') {
       autoExecutedSummary.push(`已自動記帳：${act.kind === 'income' ? '收入 +' : '開支 -'}HK$${act.amount}「${act.merchant}」（${act.date}）`);
     } else if (act.type === 'calendar') {
-      autoExecutedSummary.push(`已自動加入行事曆：${act.date} ${act.time}「${act.title}」${act.location ? `（${act.location}）` : ''}`);
+      const remTxt = act.remindBefore === 0 ? '準時推播提醒' : act.remindBefore > 0 ? `提前 ${act.remindBefore} 分鐘推播提醒` : '無推送';
+      autoExecutedSummary.push(`已自動加入行事曆並同步後台：${act.date} ${act.time}「${act.title}」${act.location ? `（${act.location}）` : ''}｜${remTxt}`);
     } else if (act.type === 'health') {
       autoExecutedSummary.push(`已自動更新健康紀錄（${act.date}）${act.done ? '：運動已打卡' : ''}${act.steps ? `，步數 ${act.steps}` : ''}${act.weightKg ? `，體重 ${act.weightKg}kg` : ''}`);
     }
   }
 
-  /* Detect push request from Stage-1 NLU OR explicit Cantonese regex on latest turn */
-  const latestFbMatch = effectivePrompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
-  const latestTurnText = latestFbMatch ? latestFbMatch[1] : effectivePrompt;
+  /* Detect immediate/delayed one-shot push request — NEVER fire immediate push when a future busAlertSpec or future calendar reminder was created unless user explicitly asks to test/push NOW */
+  const wantsImmediateTest = /(?:即刻推|而家推|立刻推|馬上推|測試推|試推)/.test(latestTurnText);
   const wantsPushByRegex =
     !/(?:唔使|不用|唔好|不要|取消)(?:幫我)?(?:推送|推播|通知|提醒)/.test(latestTurnText) &&
     /(?:推送|推播|通知我|彈通知|push\b|到站前.*提|分鐘後.*提|提醒我)/i.test(latestTurnText);
-  const shouldPush = Boolean((plan?.pushAction && plan.pushAction.send) || wantsPushByRegex);
+  const hasFutureSchedule = Boolean((busAlertSpec && busAlertSpec.create) || hasFutureCalendarSchedule);
+  const shouldPush = hasFutureSchedule
+    ? wantsImmediateTest
+    : Boolean((plan?.pushAction && plan.pushAction.send) || wantsPushByRegex);
 
   if (shouldPush) {
     let delayMins = Number(plan?.pushAction?.delayMinutes) || 0;
@@ -1366,14 +1619,17 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       const dm = latestTurnText.match(/(\d{1,3})\s*分鐘(?:後|之後|再)/);
       if (dm) delayMins = Number(dm[1]) || 0;
     }
-    const pushTitle = String(plan?.pushAction?.title || '').trim().slice(0, 72)
+    let pushTitle = String(plan?.pushAction?.title || '').trim().slice(0, 72)
       || `OneCorp · ${activeProfile.name} 提醒`;
     let pushBody = String(plan?.pushAction?.body || '').trim().slice(0, 200);
-    if (liveToolReport) {
+    if (liveBusRes?.pushPreview) {
+      pushTitle = liveBusRes.pushPreview.title;
+      pushBody = liveBusRes.pushPreview.body;
+    } else if (liveToolReport) {
       const compactLive = liveToolReport
         .split('\n')
         .map((l) => l.replace(/^[【\-•*]+\s*/, '').trim())
-        .filter((l) => l && !l.startsWith('【'))
+        .filter((l) => l && !l.startsWith('【') && !l.includes('官方實時巴士到站數據'))
         .slice(0, 3)
         .join('｜')
         .slice(0, 180);
@@ -1389,7 +1645,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
     const pushData = readRuntimeJson('push.json', { subscriptions: [] });
     const hasSubs = Array.isArray(pushData.subscriptions) && pushData.subscriptions.length > 0;
-    const pushUrl = `/?view=people&colleague=${encodeURIComponent(targetColleagueId)}`;
+    const pushUrl = liveBusRes?.resolved ? '/?view=tools&tool=trip' : `/?view=people&colleague=${encodeURIComponent(targetColleagueId)}`;
 
     if (!hasSubs) {
       actions.push({
@@ -1453,7 +1709,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       : '') +
     '2. 聰明理解日常口語，唔好死板要求老闆跟固定指令格式，亦唔好將已經查到嘅實時數據推返俾老闆自己去查！\n' +
     '3. 如果下面提供了【官方實時數據／搜尋結果】，必須直接引用當中嘅真實分鐘、時間、站名、價錢、新聞或餐廳，清楚分點列俾老闆睇（精簡卡片式，唔好長篇大論）。\n' +
-    '4. 如果下面列咗【系統已自動執行動作】，直接自然確認真實結果（入帳／加行事曆／打卡／已即時推送通知／已預約推送／未開訂閱請撳下面按鈕一鍵開啟）；絕對唔好話「冇權限觸發手機 Push Notification」，因為 OneCorp 本身就支援真實手機推送！\n' +
+    '4. 嚴格誠實規則：只可以根據下面【系統已自動執行動作】入面寫明已經完成嘅項目去匯報！絕對唔准吹水或者安撫式亂講「啱啱嗰個只係測試通知」「聽朝一定會準時彈出」。如果【系統已自動執行動作】提到需要開手機通知訂閱或者未偵測到 cron-job.org 外部喚醒，必須老實簡短提老闆一步點做。\n' +
     '5. 跨部門主動聯動與共享記憶：你同 OneCorp 其餘 10 位同事共享上述記憶同公司近況。若果相關（例如本月開支逼近或超出預算、今日行事曆有撞期、忌口偏好、或者附圖中有值得其他同事跟進嘅重點），主動自然提一句提醒老闆，展現真正一間公司嘅團隊默契。\n' +
     '6. 排版極度重要：嚴禁輸出任何 Markdown 星號符號（唔好用 **粗體**、* 項目符號 或 ### 標題）！一律用乾淨純文字、全形冒號同「• 」分點換行。\n' +
     '7. 唔好虛構未提供嘅實時數據；如實話事但主動俾最實用嘅下一步建議。唔好輸出任何 [[...]] 標記。';
@@ -2855,9 +3111,10 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
           stopName: String(a.stopName || '').trim().slice(0, 80),
           offWorkTime: /^\d{2}:\d{2}$/.test(String(a.offWorkTime || '')) ? String(a.offWorkTime) : '17:30',
           windowMode: ['before', 'after', 'around'].includes(String(a.windowMode || '')) ? String(a.windowMode) : 'before',
-          windowBeforeMin: Number.isFinite(Number(a.windowBeforeMin)) ? Math.max(10, Math.min(90, Number(a.windowBeforeMin))) : 30,
+          windowBeforeMin: Number.isFinite(Number(a.windowBeforeMin)) ? Math.max(10, Math.min(120, Number(a.windowBeforeMin))) : 30,
           walkMinutes: Number.isFinite(Number(a.walkMinutes)) ? Math.max(0, Math.min(45, Number(a.walkMinutes))) : 6,
-          notifyGapMin: Number.isFinite(Number(a.notifyGapMin)) ? Math.max(5, Math.min(30, Number(a.notifyGapMin))) : 10,
+          notifyGapMin: Number.isFinite(Number(a.notifyGapMin)) ? Math.max(3, Math.min(30, Number(a.notifyGapMin))) : 10,
+          onlyDate: /^\d{4}-\d{2}-\d{2}$/.test(String(a.onlyDate || '')) ? String(a.onlyDate) : '',
           days: Array.isArray(a.days)
             ? a.days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
             : [1, 2, 3, 4, 5],
@@ -2930,6 +3187,8 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
     budgetStats,
     priceAlerts,
     sent: existing.sent && typeof existing.sent === 'object' ? existing.sent : {},
+    lastExternalCronAt: existing.lastExternalCronAt || null,
+    lastInternalTickAt: existing.lastInternalTickAt || null,
     updatedAt: new Date().toISOString(),
   });
   return res.json({
@@ -2939,6 +3198,26 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
     watchSymbolsCount: watchSymbols.length,
     priceAlertsCount: priceAlerts.length,
     morningBriefing,
+  });
+});
+
+app.get('/api/push/status', requireFirebaseAuth, (req, res) => {
+  const pushData = readRuntimeJson('push.json', { subscriptions: [] });
+  const state = readRuntimeJson('reminders.json', { events: [], commuteAlerts: [], priceAlerts: [] });
+  const subsCount = Array.isArray(pushData.subscriptions) ? pushData.subscriptions.length : 0;
+  const lastExt = Number(state.lastExternalCronAt || 0) || null;
+  const lastInt = Number(state.lastInternalTickAt || 0) || null;
+  const externalCronActive = Boolean(lastExt && Date.now() - lastExt <= 30 * 60 * 1000);
+  return res.json({
+    ok: true,
+    subscriptionsCount: subsCount,
+    commuteAlertsCount: Array.isArray(state.commuteAlerts) ? state.commuteAlerts.filter((a) => a && a.enabled !== false).length : 0,
+    eventsCount: Array.isArray(state.events) ? state.events.length : 0,
+    priceAlertsCount: Array.isArray(state.priceAlerts) ? state.priceAlerts.length : 0,
+    internalTickerActive: true,
+    lastInternalTickAt: lastInt,
+    lastExternalCronAt: lastExt,
+    externalCronActive,
   });
 });
 
@@ -3019,275 +3298,316 @@ app.post('/api/morning-briefing/push', requireFirebaseAuth, async (req, res) => 
   return res.json({ ok: true, briefing, push: pushRes });
 });
 
-async function handleCronWake(req, res) {
-  const nowUtcMs = Date.now();
-  const hkMs = nowUtcMs + 8 * 3600 * 1000;
-  const hkDateObj = new Date(hkMs);
-  const hkDate = hkDateObj.toISOString().slice(0, 10);
-  const hkDayOfWeek = hkDateObj.getUTCDay();
-  const hkMinOfDay = hkDateObj.getUTCHours() * 60 + hkDateObj.getUTCMinutes();
-  const hkTimeStr = `${hkDate} ${String(hkDateObj.getUTCHours()).padStart(2, '0')}:${String(hkDateObj.getUTCMinutes()).padStart(2, '0')} HKT`;
+let cronChecksRunning = false;
+let lastFinnhubCronCheckMs = 0;
 
-  const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
-  const events = Array.isArray(state.events) ? state.events : [];
-  const duties = Array.isArray(state.duties) ? state.duties : [];
-  const commuteAlerts = Array.isArray(state.commuteAlerts) ? state.commuteAlerts : [];
-  const sentMap = state.sent && typeof state.sent === 'object' ? { ...state.sent } : {};
-
-  // Prune sent log older than 7 days
-  for (const [k, ts] of Object.entries(sentMap)) {
-    if (nowUtcMs - Number(ts) > 7 * 86400000) delete sentMap[k];
+async function runCronChecks({ source = 'external' } = {}) {
+  if (cronChecksRunning) {
+    return { ok: true, skipped: true, reason: 'already_running' };
   }
+  cronChecksRunning = true;
+  try {
+    const nowUtcMs = Date.now();
+    const hkMs = nowUtcMs + 8 * 3600 * 1000;
+    const hkDateObj = new Date(hkMs);
+    const hkDate = hkDateObj.toISOString().slice(0, 10);
+    const hkDayOfWeek = hkDateObj.getUTCDay();
+    const hkMinOfDay = hkDateObj.getUTCHours() * 60 + hkDateObj.getUTCMinutes();
+    const hkTimeStr = `${hkDate} ${String(hkDateObj.getUTCHours()).padStart(2, '0')}:${String(hkDateObj.getUTCMinutes()).padStart(2, '0')} HKT`;
 
-  let checked = 0;
-  let sentCount = 0;
-  let busChecked = 0;
+    const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+    const events = Array.isArray(state.events) ? state.events : [];
+    const duties = Array.isArray(state.duties) ? state.duties : [];
+    const commuteAlerts = Array.isArray(state.commuteAlerts) ? state.commuteAlerts : [];
+    const sentMap = state.sent && typeof state.sent === 'object' ? { ...state.sent } : {};
 
-  // 1) Check calendar event reminders (in HKT)
-  for (const ev of events) {
-    checked++;
-    if (ev.remindBefore < 0) continue;
-    const evUtcMs = Date.parse(`${ev.date}T${ev.time}:00+08:00`);
-    if (!Number.isFinite(evUtcMs)) continue;
-    const triggerMs = evUtcMs - ev.remindBefore * 60 * 1000;
-    const diffMs = nowUtcMs - triggerMs;
-    const dedupeKey = `cal:${ev.id}:${ev.date}:${ev.time}:${ev.remindBefore}`;
-    if (diffMs >= -2 * 60 * 1000 && diffMs <= 12 * 60 * 1000 && !sentMap[dedupeKey]) {
-      const leadText = ev.remindBefore === 0 ? '而家開始' : `${ev.remindBefore} 分鐘後`;
-      const r = await dispatchWebPush({
-        title: `行程提醒（${leadText}）：${ev.title}`,
-        body: `${ev.date} ${ev.time}${ev.location ? `｜地點：${ev.location}` : ''}`,
-        url: '/?view=tools&tool=calendar',
-      });
-      if (r.sent > 0) sentCount += r.sent;
-      sentMap[dedupeKey] = nowUtcMs;
+    // Prune sent log older than 7 days
+    for (const [k, ts] of Object.entries(sentMap)) {
+      if (nowUtcMs - Number(ts) > 7 * 86400000) delete sentMap[k];
     }
-  }
 
-  // 2) Daily Morning Briefing Auto-Push (Claire + Vance + Evelyn + Marcus consolidated brief)
-  const mb = state.morningBriefing && typeof state.morningBriefing === 'object'
-    ? state.morningBriefing
-    : { enabled: true, time: '08:00' };
-  if (mb.enabled !== false) {
-    const mbMatch = String(mb.time || '08:00').match(/^(\d{2}):(\d{2})$/);
-    if (mbMatch) {
-      const mbTargetMin = parseInt(mbMatch[1], 10) * 60 + parseInt(mbMatch[2], 10);
-      const mbDiff = hkMinOfDay - mbTargetMin;
-      const mbKey = `morning:${hkDate}`;
-      if (mbDiff >= 0 && mbDiff <= 14 && !sentMap[mbKey]) {
-        const briefing = buildMorningBriefingPayload(state, hkDate);
+    let checked = 0;
+    let sentCount = 0;
+    let busChecked = 0;
+
+    // 1) Check calendar event reminders (in HKT)
+    for (const ev of events) {
+      checked++;
+      if (ev.remindBefore < 0) continue;
+      const evUtcMs = Date.parse(`${ev.date}T${ev.time}:00+08:00`);
+      if (!Number.isFinite(evUtcMs)) continue;
+      const triggerMs = evUtcMs - ev.remindBefore * 60 * 1000;
+      const diffMs = nowUtcMs - triggerMs;
+      const dedupeKey = `cal:${ev.id}:${ev.date}:${ev.time}:${ev.remindBefore}`;
+      if (diffMs >= -2 * 60 * 1000 && diffMs <= 12 * 60 * 1000 && !sentMap[dedupeKey]) {
+        const leadText = ev.remindBefore === 0 ? '而家開始' : `${ev.remindBefore} 分鐘後`;
         const r = await dispatchWebPush({
-          title: briefing.title,
-          body: briefing.body,
-          url: briefing.url,
+          title: `行程提醒（${leadText}）：${ev.title}`,
+          body: `${ev.date} ${ev.time}${ev.location ? `｜地點：${ev.location}` : ''}`,
+          url: '/?view=tools&tool=calendar',
         });
-        if (r.sent > 0) sentCount += r.sent;
-        sentMap[mbKey] = nowUtcMs;
+        if (r.sent > 0) {
+          sentCount += r.sent;
+          sentMap[dedupeKey] = nowUtcMs;
+        }
       }
     }
-  }
 
-  // 2b) Check daily duties reminders (Claire 08:30, Ryan 20:00, Marcus 21:00)
-  const dutyCopy = {
-    claire: { title: 'Claire 每日簡報（08:30）', body: '早晨 Alex！今日行程同待批准項目已準備好。', url: '/?view=tasks' },
-    ryan: { title: 'Coach Ryan 習慣 Check（20:00）', body: '今日運動同 Apple Health 步數點呀？記得打卡！', url: '/?view=tools&tool=fitness' },
-    marcus: { title: 'Marcus 每晚對數（21:00）', body: '今晚記得睇下今日記帳草稿，確認完先入帳。', url: '/?view=tools&tool=money' },
-  };
-  for (const d of duties) {
-    if (!d.on || !dutyCopy[d.id]) continue;
-    const m = String(d.schedule || '').match(/(\d{2}):(\d{2})/);
-    if (!m) continue;
-    const targetMin = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
-    const diffMin = hkMinOfDay - targetMin;
-    const dedupeKey = `duty:${d.id}:${hkDate}`;
-    if (diffMin >= 0 && diffMin <= 10 && !sentMap[dedupeKey]) {
-      const r = await dispatchWebPush(dutyCopy[d.id]);
-      if (r.sent > 0) sentCount += r.sent;
-      sentMap[dedupeKey] = nowUtcMs;
-    }
-  }
-
-  // 3) Check Nathan daily commute real-time HK bus ETA alerts (within configured window before offWorkTime)
-  for (const alert of commuteAlerts) {
-    if (!alert || !alert.enabled) continue;
-    const days = Array.isArray(alert.days) && alert.days.length ? alert.days : [1, 2, 3, 4, 5];
-    if (!days.includes(hkDayOfWeek)) continue;
-    const tm = String(alert.offWorkTime || '17:30').match(/^(\d{2}):(\d{2})$/);
-    if (!tm) continue;
-    const offMin = parseInt(tm[1], 10) * 60 + parseInt(tm[2], 10);
-    const winMin = Math.max(10, Math.min(90, Number(alert.windowBeforeMin) || 30));
-    const mode = alert.windowMode === 'after' || alert.windowMode === 'around' ? alert.windowMode : 'before';
-    let startMin = offMin - winMin;
-    let endMin = offMin + 10;
-    if (mode === 'after') {
-      startMin = offMin;
-      endMin = offMin + winMin;
-    } else if (mode === 'around') {
-      startMin = offMin - Math.round(winMin / 2);
-      endMin = offMin + winMin;
-    }
-    const inWindow =
-      startMin >= 0 && endMin < 1440
-        ? hkMinOfDay >= startMin && hkMinOfDay <= endMin
-        : hkMinOfDay >= (startMin + 1440) % 1440 || hkMinOfDay <= endMin % 1440;
-    if (!inWindow) continue;
-
-    busChecked++;
-    const gapMs = Math.max(5, Math.min(30, Number(alert.notifyGapMin) || 10)) * 60 * 1000;
-    const dedupeKey = `bus:${alert.id}:${hkDate}`;
-    const lastSentAt = Number(sentMap[dedupeKey] || 0);
-    if (lastSentAt && nowUtcMs - lastSentAt < gapMs) continue;
-
-    try {
-      const etaRes = await fetchLiveBusEta({
-        company: alert.company,
-        route: alert.route,
-        direction: alert.direction,
-        stopId: alert.stopId,
-        serviceType: alert.serviceType || '1',
-        stopSeq: alert.stopSeq ?? null,
-      });
-      const msg = buildBusPushMessage(alert, etaRes);
-      if (msg.hasBusWithin30) {
-        const r = await dispatchWebPush({
-          title: msg.title,
-          body: msg.body,
-          url: msg.url,
-        });
-        if (r.sent > 0) sentCount += r.sent;
-        sentMap[dedupeKey] = nowUtcMs;
-      }
-    } catch (err) {
-      console.error('Cron bus ETA error:', alert.route, err?.message || err);
-    }
-  }
-
-  // 4) Check Finnhub breaking company news for Alex's watched stocks & send Web Push alerts
-  const watchSymbols = Array.isArray(state.watchSymbols) ? state.watchSymbols : [];
-  let newsChecked = 0;
-  const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
-  const paperState = state.paperPortfolio && typeof state.paperPortfolio === 'object'
-    ? sanitizePaperPortfolio(state.paperPortfolio)
-    : null;
-  const newsEnabled = !paperState || paperState.newsPush !== false;
-  if (fhKey && watchSymbols.length && newsEnabled) {
-    const checkSyms = watchSymbols.slice(0, 6);
-    for (const sym of checkSyms) {
-      try {
-        newsChecked++;
-        const items = await fetchFinnhubCompanyNews(sym, fhKey, 2);
-        const fresh = items.find((item) => {
-          const idKey = `news:${sym}:${item.id || item.url}`;
-          const ageMs = nowUtcMs - Number(item.datetime || 0) * 1000;
-          return item.headline && !sentMap[idKey] && ageMs >= 0 && ageMs <= 36 * 3600 * 1000;
-        });
-        if (fresh) {
-          const idKey = `news:${sym}:${fresh.id || fresh.url}`;
+    // 2) Daily Morning Briefing Auto-Push (Claire + Vance + Evelyn + Marcus consolidated brief)
+    const mb = state.morningBriefing && typeof state.morningBriefing === 'object'
+      ? state.morningBriefing
+      : { enabled: true, time: '08:00' };
+    if (mb.enabled !== false) {
+      const mbMatch = String(mb.time || '08:00').match(/^(\d{2}):(\d{2})$/);
+      if (mbMatch) {
+        const mbTargetMin = parseInt(mbMatch[1], 10) * 60 + parseInt(mbMatch[2], 10);
+        const mbDiff = hkMinOfDay - mbTargetMin;
+        const mbKey = `morning:${hkDate}`;
+        if (mbDiff >= 0 && mbDiff <= 14 && !sentMap[mbKey]) {
+          const briefing = buildMorningBriefingPayload(state, hkDate);
           const r = await dispatchWebPush({
-            title: `Evelyn 關注股新聞：${sym}`,
-            body: `${fresh.headline}${fresh.source ? `（${fresh.source}）` : ''}`.slice(0, 140),
+            title: briefing.title,
+            body: briefing.body,
+            url: briefing.url,
+          });
+          if (r.sent > 0) {
+            sentCount += r.sent;
+            sentMap[mbKey] = nowUtcMs;
+          }
+        }
+      }
+    }
+
+    // 2b) Check daily duties reminders (Claire, Ryan, Marcus — dynamically display configured HH:MM)
+    const dutyCopy = {
+      claire: { title: (t) => `Claire 每日簡報（${t}）`, body: '早晨 Alex！今日行程同待批准項目已準備好。', url: '/?view=tasks' },
+      ryan: { title: (t) => `Coach Ryan 習慣 Check（${t}）`, body: '今日運動同 Apple Health 步數點呀？記得打卡！', url: '/?view=tools&tool=fitness' },
+      marcus: { title: (t) => `Marcus 每晚對數（${t}）`, body: '今晚記得睇下今日記帳草稿，確認完先入帳。', url: '/?view=tools&tool=money' },
+    };
+    for (const d of duties) {
+      if (!d.on || !dutyCopy[d.id]) continue;
+      const m = String(d.schedule || '').match(/(\d{2}):(\d{2})/);
+      if (!m) continue;
+      const targetHHMM = `${m[1]}:${m[2]}`;
+      const targetMin = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+      const diffMin = hkMinOfDay - targetMin;
+      const dedupeKey = `duty:${d.id}:${hkDate}`;
+      if (diffMin >= 0 && diffMin <= 10 && !sentMap[dedupeKey]) {
+        const cfg = dutyCopy[d.id];
+        const r = await dispatchWebPush({ title: cfg.title(targetHHMM), body: cfg.body, url: cfg.url });
+        if (r.sent > 0) {
+          sentCount += r.sent;
+          sentMap[dedupeKey] = nowUtcMs;
+        }
+      }
+    }
+
+    // 3) Check Nathan real-time HK bus ETA alerts (both recurring weekday & one-time dated windows)
+    for (const alert of commuteAlerts) {
+      if (!alert || !alert.enabled) continue;
+      if (alert.onlyDate && /^\d{4}-\d{2}-\d{2}$/.test(String(alert.onlyDate))) {
+        if (hkDate !== String(alert.onlyDate)) continue;
+      } else {
+        const days = Array.isArray(alert.days) && alert.days.length ? alert.days : [1, 2, 3, 4, 5];
+        if (!days.includes(hkDayOfWeek)) continue;
+      }
+      const tm = String(alert.offWorkTime || '17:30').match(/^(\d{2}):(\d{2})$/);
+      if (!tm) continue;
+      const offMin = parseInt(tm[1], 10) * 60 + parseInt(tm[2], 10);
+      const winMin = Math.max(10, Math.min(120, Number(alert.windowBeforeMin) || 30));
+      const mode = alert.windowMode === 'after' || alert.windowMode === 'around' ? alert.windowMode : 'before';
+      let startMin = offMin - winMin;
+      let endMin = offMin + 10;
+      if (mode === 'after') {
+        startMin = offMin;
+        endMin = offMin + winMin;
+      } else if (mode === 'around') {
+        startMin = offMin - Math.round(winMin / 2);
+        endMin = offMin + winMin;
+      }
+      const inWindow =
+        startMin >= 0 && endMin < 1440
+          ? hkMinOfDay >= startMin && hkMinOfDay <= endMin
+          : hkMinOfDay >= (startMin + 1440) % 1440 || hkMinOfDay <= endMin % 1440;
+      if (!inWindow) continue;
+
+      busChecked++;
+      const gapMs = Math.max(3, Math.min(30, Number(alert.notifyGapMin) || 10)) * 60 * 1000;
+      const dedupeKey = `bus:${alert.id}:${hkDate}`;
+      const lastSentAt = Number(sentMap[dedupeKey] || 0);
+      if (lastSentAt && nowUtcMs - lastSentAt < gapMs) continue;
+
+      try {
+        const etaRes = await fetchLiveBusEta({
+          company: alert.company,
+          route: alert.route,
+          direction: alert.direction,
+          stopId: alert.stopId,
+          serviceType: alert.serviceType || '1',
+          stopSeq: alert.stopSeq ?? null,
+        });
+        const msg = buildBusPushMessage(alert, etaRes);
+        const hasAnyArrival = Boolean(msg.hasBusWithin30 || (Array.isArray(etaRes?.arrivals) && etaRes.arrivals.length > 0));
+        if (hasAnyArrival || alert.onlyDate) {
+          const r = await dispatchWebPush({
+            title: msg.title,
+            body: msg.body,
+            url: msg.url,
+          });
+          if (r.sent > 0) {
+            sentCount += r.sent;
+            sentMap[dedupeKey] = nowUtcMs;
+          }
+        }
+      } catch (err) {
+        console.error('Cron bus ETA error:', alert.route, err?.message || err);
+      }
+    }
+
+    // 4) Check Finnhub breaking company news & Holdings Price Alerts (throttled to every 5 mins on internal 60s ticker)
+    const shouldCheckFinnhub = source !== 'internal' || nowUtcMs - lastFinnhubCronCheckMs >= 5 * 60 * 1000;
+    const watchSymbols = Array.isArray(state.watchSymbols) ? state.watchSymbols : [];
+    let newsChecked = 0;
+    let priceAlertsChecked = 0;
+    const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
+    const paperState = state.paperPortfolio && typeof state.paperPortfolio === 'object'
+      ? sanitizePaperPortfolio(state.paperPortfolio)
+      : null;
+
+    if (shouldCheckFinnhub && fhKey) {
+      lastFinnhubCronCheckMs = nowUtcMs;
+      const newsEnabled = !paperState || paperState.newsPush !== false;
+      if (watchSymbols.length && newsEnabled) {
+        const checkSyms = watchSymbols.slice(0, 6);
+        for (const sym of checkSyms) {
+          try {
+            newsChecked++;
+            const items = await fetchFinnhubCompanyNews(sym, fhKey, 2);
+            const fresh = items.find((item) => {
+              const idKey = `news:${sym}:${item.id || item.url}`;
+              const ageMs = nowUtcMs - Number(item.datetime || 0) * 1000;
+              return item.headline && !sentMap[idKey] && ageMs >= 0 && ageMs <= 36 * 3600 * 1000;
+            });
+            if (fresh) {
+              const idKey = `news:${sym}:${fresh.id || fresh.url}`;
+              const r = await dispatchWebPush({
+                title: `Evelyn 關注股新聞：${sym}`,
+                body: `${fresh.headline}${fresh.source ? `（${fresh.source}）` : ''}`.slice(0, 140),
+                url: '/?view=tools&tool=watch',
+              });
+              if (r.sent > 0) {
+                sentCount += r.sent;
+                sentMap[idKey] = nowUtcMs;
+              }
+            }
+          } catch (err) {
+            console.error('Cron stock news error:', sym, err?.message || err);
+          }
+        }
+      }
+
+      const priceAlerts = Array.isArray(state.priceAlerts) ? state.priceAlerts : [];
+      if (priceAlerts.length) {
+        for (const pa of priceAlerts.slice(0, 10)) {
+          try {
+            priceAlertsChecked++;
+            const q = await fetchFinnhubQuoteRaw(pa.code, fhKey);
+            if (!q || !(q.price > 0)) continue;
+            const hits = [];
+            if (pa.alertTarget && q.price >= pa.alertTarget) {
+              hits.push({ kind: 'target', msg: `已觸及目標價 ${pa.alertTarget}（現價 ${q.price.toFixed(2)}）` });
+            }
+            if (pa.alertStop && q.price <= pa.alertStop) {
+              hits.push({ kind: 'stop', msg: `已跌穿止蝕價 ${pa.alertStop}（現價 ${q.price.toFixed(2)}）` });
+            }
+            if (pa.alertBuyLow && pa.alertBuyHigh && q.price >= pa.alertBuyLow && q.price <= pa.alertBuyHigh) {
+              hits.push({ kind: 'buy', msg: `已進入買入區 ${pa.alertBuyLow}–${pa.alertBuyHigh}（現價 ${q.price.toFixed(2)}）` });
+            }
+            for (const h of hits) {
+              const dedupeKey = `priceAlert:${pa.code}:${h.kind}:${hkDate}`;
+              if (sentMap[dedupeKey]) continue;
+              const r = await dispatchWebPush({
+                title: `Evelyn 到價提醒：${pa.code}`,
+                body: `${h.msg}｜只作提醒，買賣由你決定。`,
+                url: '/?view=tools&tool=breakeven',
+              });
+              if (r.sent > 0) {
+                sentCount += r.sent;
+                sentMap[dedupeKey] = nowUtcMs;
+              }
+            }
+          } catch (err) {
+            console.error('Cron price alert error:', pa.code, err?.message || err);
+          }
+        }
+      }
+    }
+
+    // 5) Evelyn daily automatic virtual paper-trading cycle (Mon–Fri, once per trading day after HK 22:00)
+    let paperRan = false;
+    let updatedPaper = paperState;
+    const isWeekday = hkDayOfWeek >= 1 && hkDayOfWeek <= 5;
+    const afterUsOpen = hkMinOfDay >= 22 * 60 || hkMinOfDay <= 5 * 60;
+    if (
+      paperState &&
+      paperState.enabled &&
+      paperState.initialCash > 0 &&
+      isWeekday &&
+      afterUsOpen &&
+      paperState.lastRunDate !== hkDate &&
+      fhKey &&
+      getGeminiClient()
+    ) {
+      try {
+        const cycle = await runEvelynPaperCycle({
+          portfolio: paperState,
+          watchSymbols,
+          hkDate,
+        });
+        if (cycle && cycle.portfolio) {
+          paperRan = true;
+          updatedPaper = cycle.portfolio;
+          const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+          pending.paperPortfolio = updatedPaper;
+          writeRuntimeJson('pending.json', pending);
+
+          const retPct = updatedPaper.initialCash > 0
+            ? (((cycle.totalEquity - updatedPaper.initialCash) / updatedPaper.initialCash) * 100).toFixed(2)
+            : '0.00';
+          const tradeSummary = cycle.executedTrades.length
+            ? cycle.executedTrades.map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`).join('；')
+            : '今日維持觀望／持股不動';
+          const r = await dispatchWebPush({
+            title: `Evelyn 每日模擬投資報告（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
+            body: `${tradeSummary}｜模擬淨值 US$${cycle.totalEquity.toFixed(2)}`,
             url: '/?view=tools&tool=watch',
           });
           if (r.sent > 0) sentCount += r.sent;
-          sentMap[idKey] = nowUtcMs;
+          sentMap[`paper:${hkDate}`] = nowUtcMs;
         }
       } catch (err) {
-        console.error('Cron stock news error:', sym, err?.message || err);
+        console.error('Cron Evelyn paper-trade error:', err?.message || err);
       }
     }
+
+    sentCount += await flushDueScheduledPushes().catch(() => 0);
+
+    const nextState = {
+      ...state,
+      paperPortfolio: updatedPaper,
+      sent: sentMap,
+      ...(source === 'external' ? { lastExternalCronAt: nowUtcMs } : { lastInternalTickAt: nowUtcMs }),
+    };
+    writeRuntimeJson('reminders.json', nextState);
+    return { ok: true, source, hkTime: hkTimeStr, checked, busChecked, newsChecked, priceAlertsChecked, paperRan, sent: sentCount };
+  } finally {
+    cronChecksRunning = false;
   }
+}
 
-  // 4b) Check Holdings Price Alerts (Target / Stop / Buy Zone) & send real Web Push alerts
-  const priceAlerts = Array.isArray(state.priceAlerts) ? state.priceAlerts : [];
-  let priceAlertsChecked = 0;
-  if (fhKey && priceAlerts.length) {
-    for (const pa of priceAlerts.slice(0, 10)) {
-      try {
-        priceAlertsChecked++;
-        const q = await fetchFinnhubQuoteRaw(pa.code, fhKey);
-        if (!q || !(q.price > 0)) continue;
-        const hits = [];
-        if (pa.alertTarget && q.price >= pa.alertTarget) {
-          hits.push({ kind: 'target', msg: `已觸及目標價 ${pa.alertTarget}（現價 ${q.price.toFixed(2)}）` });
-        }
-        if (pa.alertStop && q.price <= pa.alertStop) {
-          hits.push({ kind: 'stop', msg: `已跌穿止蝕價 ${pa.alertStop}（現價 ${q.price.toFixed(2)}）` });
-        }
-        if (pa.alertBuyLow && pa.alertBuyHigh && q.price >= pa.alertBuyLow && q.price <= pa.alertBuyHigh) {
-          hits.push({ kind: 'buy', msg: `已進入買入區 ${pa.alertBuyLow}–${pa.alertBuyHigh}（現價 ${q.price.toFixed(2)}）` });
-        }
-        for (const h of hits) {
-          const dedupeKey = `priceAlert:${pa.code}:${h.kind}:${hkDate}`;
-          if (sentMap[dedupeKey]) continue;
-          const r = await dispatchWebPush({
-            title: `Evelyn 到價提醒：${pa.code}`,
-            body: `${h.msg}｜只作提醒，買賣由你決定。`,
-            url: '/?view=tools&tool=breakeven',
-          });
-          if (r.sent > 0) sentCount += r.sent;
-          sentMap[dedupeKey] = nowUtcMs;
-        }
-      } catch (err) {
-        console.error('Cron price alert error:', pa.code, err?.message || err);
-      }
-    }
-  }
-
-  // 5) Evelyn daily automatic virtual paper-trading cycle (Mon–Fri, once per trading day after HK 22:00)
-  let paperRan = false;
-  let updatedPaper = paperState;
-  const isWeekday = hkDayOfWeek >= 1 && hkDayOfWeek <= 5;
-  const afterUsOpen = hkMinOfDay >= 22 * 60 || hkMinOfDay <= 5 * 60;
-  if (
-    paperState &&
-    paperState.enabled &&
-    paperState.initialCash > 0 &&
-    isWeekday &&
-    afterUsOpen &&
-    paperState.lastRunDate !== hkDate &&
-    fhKey &&
-    getGeminiClient()
-  ) {
-    try {
-      const cycle = await runEvelynPaperCycle({
-        portfolio: paperState,
-        watchSymbols,
-        hkDate,
-      });
-      if (cycle && cycle.portfolio) {
-        paperRan = true;
-        updatedPaper = cycle.portfolio;
-        const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
-        pending.paperPortfolio = updatedPaper;
-        writeRuntimeJson('pending.json', pending);
-
-        const retPct = updatedPaper.initialCash > 0
-          ? (((cycle.totalEquity - updatedPaper.initialCash) / updatedPaper.initialCash) * 100).toFixed(2)
-          : '0.00';
-        const tradeSummary = cycle.executedTrades.length
-          ? cycle.executedTrades.map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`).join('；')
-          : '今日維持觀望／持股不動';
-        const r = await dispatchWebPush({
-          title: `Evelyn 每日模擬投資報告（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
-          body: `${tradeSummary}｜模擬淨值 US$${cycle.totalEquity.toFixed(2)}`,
-          url: '/?view=tools&tool=watch',
-        });
-        if (r.sent > 0) sentCount += r.sent;
-        sentMap[`paper:${hkDate}`] = nowUtcMs;
-      }
-    } catch (err) {
-      console.error('Cron Evelyn paper-trade error:', err?.message || err);
-    }
-  }
-
-  sentCount += await flushDueScheduledPushes().catch(() => 0);
-
-  writeRuntimeJson('reminders.json', {
-    ...state,
-    paperPortfolio: updatedPaper,
-    sent: sentMap,
-  });
-  return res.json({ ok: true, hkTime: hkTimeStr, checked, busChecked, newsChecked, paperRan, sent: sentCount });
+async function handleCronWake(req, res) {
+  const result = await runCronChecks({ source: 'external' });
+  return res.json(result);
 }
 
 app.get('/api/cron/run', requireCronToken, handleCronWake);
@@ -4142,4 +4462,11 @@ app.use(
 
 app.listen(PORT, HOST, () => {
   console.log(`OneCorp server running at http://${HOST}:${PORT}`);
+  // Built-in 60-second background scheduler: checks live bus ETA alerts, calendar reminders, morning briefing & scheduled pushes automatically while server is running
+  setTimeout(() => {
+    runCronChecks({ source: 'internal' }).catch((e) => console.warn('Initial cron tick error:', e?.message || e));
+  }, 15000).unref?.();
+  setInterval(() => {
+    runCronChecks({ source: 'internal' }).catch((e) => console.warn('Internal cron tick error:', e?.message || e));
+  }, 60000).unref?.();
 });

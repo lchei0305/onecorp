@@ -44,7 +44,9 @@ service cloud.firestore {
         'commuteAlerts',
         'healthLogs',
         'pushPrefs',
-        'agentMemories'
+        'agentMemories',
+        'paperPortfolio',
+        'baziProfile'
       ];
     }
 
@@ -87,7 +89,9 @@ service cloud.firestore {
         || (key == 'commuteAlerts' && isValidListOfMaps(val, 20))
         || (key == 'healthLogs' && val is map && val.keys().size() <= 400)
         || (key == 'pushPrefs' && val is map && val.keys().size() <= 20)
-        || (key == 'agentMemories' && isValidListOfMaps(val, 60));
+        || (key == 'agentMemories' && isValidListOfMaps(val, 60))
+        || (key == 'paperPortfolio' && val is map && val.keys().size() <= 40)
+        || (key == 'baziProfile' && val is map && val.keys().size() <= 40);
     }
 
     function isValidUserDataEntry(data, uid, key) {

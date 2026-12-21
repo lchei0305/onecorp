@@ -12,7 +12,7 @@ const COLLEAGUES=[
 {id:"sophie",name:"Sophie",role:"秘書",bg:"#f0c8a8",duty:"自動分派、跟進匯報",keys:[]},
 {id:"ryan",name:"Coach Ryan",role:"健身教練",bg:"#a8d9b0",duty:"運動、健康習慣",keys:["運動","健身","跑步","健康","減肥","訓練","gym","跑咗","打卡","步數","體重","深蹲","重訓"]}];
 const RESTAURANTS=[];
-const SLIDES=[["OneCorp 點用","11 位同事坐喺辦公室，撳邊位就吩咐邊位。"],["同事分工","Claire 簡報、Marcus 記帳、Evelyn 盯盤、Sophie 分派、Ryan 教練。"],["點吩咐","撳底部 ＋ 搵 Sophie，或者直接撳同事打字。"],["自動工作","每日 08:30 開工，可開關、改時間、即刻做。"],["Marcus 記帳","貼通知、截圖或捷徑連結，先出草稿，你確認先入帳。"],["Evelyn + Marcus","盯盤建議交 Marcus 查風險，Claire 再總結。"],["報告批准","結論先行、精簡卡片；下面俾老闆意見叫同事改。"],["定時工作","排程會即刻確認，可暫停、改頻率、取消。"],["紅線","郁錢、買賣、訂位停低等你批准；唔虛構資料。"],["開工","有咩想做，撳 ＋ 交俾 Sophie。"]];
+const SLIDES=[["OneCorp 點用","11 位同事坐喺辦公室，撳邊位就吩咐邊位。"],["同事分工","Claire 簡報、Marcus 記帳、Evelyn 盯盤、Nathan 巴士、Ryan 健身、Sophie 分派。"],["點吩咐","撳底部 ＋ 搵 Sophie，講廣東話、打字或者傳相都得。"],["後台推播","晨早簡報、巴士實時班次、行程同到價提醒全部喺後台自動推播。"],["Marcus 記帳","對話、截圖或 iPhone 捷徑記帳，草稿等你確認先入帳。"],["Evelyn + Marcus","美股實時報價、自動模擬倉同到價提醒，紅線買賣由你決定。"],["報告批准","結論先行、精簡卡片；下面俾老闆意見叫同事即時改。"],["定時提醒","講低邊日幾點提你搭巴士或開會，即刻寫入後台提醒並同步雲端。"],["紅線","郁錢、買賣、訂位停低等你批准；唔虛構資料。"],["開工","有咩想做，撳 ＋ 交俾 Sophie。"]];
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))??d}catch{return d}},
  set(k,v){localStorage.setItem("onecorp:"+k,JSON.stringify(v));if(window.__onecorpFirestoreSync)window.__onecorpFirestoreSync(k,v).catch(()=>{})}};
@@ -27,7 +27,16 @@ let tasks=store.get("tasks",[]),drafts=store.get("drafts",[]),expenses=store.get
  calendarEvents=store.get("calendar",[]),commuteAlerts=store.get("commuteAlerts",[]),healthLogs=store.get("healthLogs",{}),pushPrefs=store.get("pushPrefs",{}),agentMemories=store.get("agentMemories",[]),
  duties=store.get("duties",null),fitness=store.get("fitness",{}),episodes=store.get("episodes",[]),
  memorySeed=store.get("memory",null),toolTab="calendar",taskFilter="全部",taskColleague="全部",reportTab="簡報",tablePage=0,slideIdx=0,moneyFilter="本月",manualTxnKind="expense",manualTxnDate="",editingDraftId=null,editingExpId=null,editKindBuf="expense",lastNonSettingsView="office";
-if(!duties){duties=COLLEAGUES.map(c=>({id:c.id,on:true,schedule:c.id==="claire"?"每日 08:30":c.id==="evelyn"?"交易時段":c.id==="marcus"?"每晚 21:00 對數":c.id==="ryan"?"朝早訓練／20:00 check":c.id==="sophie"?"全日跟進":"每日"}));store.set("duties",duties)}
+function normalizeDutiesList(list){
+  const src=Array.isArray(list)&&list.length?list:COLLEAGUES.map(c=>({id:c.id,on:["claire","marcus","ryan"].includes(c.id),schedule:c.id==="claire"?"每日 08:30":c.id==="marcus"?"每晚 21:00 對數":c.id==="ryan"?"每日 20:00":"即時應召"}));
+  return src.map(d=>{
+    if(!d||!d.id)return d;
+    let sched=String(d.schedule||"");
+    if(d.id==="ryan"&&/朝早訓練|check/i.test(sched))sched="每日 20:00";
+    return{...d,schedule:sched};
+  });
+}
+if(!duties){duties=normalizeDutiesList(null);store.set("duties",duties)}else{duties=normalizeDutiesList(duties)}
 if(!memorySeed){memorySeed={avoid:"",budget:"",style:""}}
 function stripLegacyDemoData(syncCloud){
   const legacyTaskKeys=new Set(["1:每日簡報","2:12月31日晚餐排名","3:股票觀察重點匯報"]);
@@ -219,7 +228,7 @@ function addAgentMemories(items,sourceName){
   return added;
 }
 function parseMonthlyBudget(){
-  const direct=Number(String(memorySeed?.monthlyBudget??"").replace(/[^\d.]/g,""));
+  const direct=Number(String(pushPrefs?.monthlyBudget??memorySeed?.monthlyBudget??"").replace(/[^\d.]/g,""));
   if(Number.isFinite(direct)&&direct>=100)return Math.round(direct);
   // Legacy fallback: only parse memorySeed.budget if explicitly monthly (>= 3000) so "二人約 HK$500" never mis-triggers
   const raw=String(memorySeed?.budget||"").replace(/,/g,"");
@@ -584,20 +593,22 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
       notes.push(`✅ Marcus 已入帳：${k==="income"?"+":"-"}${money(item.amount)}「${item.merchant}」（可隨時去 Marcus 帳本改／刪）`);
     }else if(act.type==="calendar"&&act.date&&act.title){
       actionType=actionType||"calendar";
+      const remVal=Number.isFinite(Number(act.remindBefore))?Number(act.remindBefore):0;
       const ev={
-        id:"ev-"+Date.now()+"-"+Math.random().toString(36).slice(2,6),
+        id:String(act.id||("ev-"+Date.now()+"-"+Math.random().toString(36).slice(2,6))),
         date:act.date,
         time:act.time||"09:00",
         title:String(act.title).slice(0,60),
         location:String(act.location||"").slice(0,80),
         notes:viaSophie?"經 Sophie 自動加入":"AI 同事自動加入",
-        remindBefore:30,
+        remindBefore:remVal,
       };
-      calendarEvents.push(ev);
+      calendarEvents=[ev,...calendarEvents.filter(x=>x&&String(x.id)!==String(ev.id))];
       calendarEvents.sort((a,b)=>`${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
       store.set("calendar",calendarEvents);
       window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
-      notes.push(`✅ 已加入行事曆：${ev.date} ${ev.time}「${ev.title}」`);
+      const remLabel=remVal===0?"準時提醒":remVal>0?`提前 ${remVal} 分鐘提醒`:"無推送";
+      notes.push(`✅ 已加入行事曆並同步後台：${ev.date} ${ev.time}「${ev.title}」（${remLabel}）`);
     }else if(act.type==="health"){
       actionType=actionType||"fitness";
       const tk=/^\d{4}-\d{2}-\d{2}$/.test(String(act.date||""))?String(act.date):todayKey();
@@ -611,6 +622,17 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
         store.set("healthLogs",healthLogs);
       }
       notes.push(`✅ Ryan 已記錄 ${tk===todayKey()?"今日":tk} 健康${act.done?"（已打卡 ✓）":""}${act.steps?`・${act.steps} 步`:""}${act.weightKg?`・${act.weightKg} kg`:""}`);
+    }else if(act.type==="commute_alert"&&act.alert&&act.alert.route&&act.alert.stopId){
+      actionType=actionType||"bus";
+      const a=act.alert;
+      commuteAlerts=[a,...commuteAlerts.filter(x=>x&&x.id!==a.id)].slice(0,20);
+      store.set("commuteAlerts",commuteAlerts);
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+      const coLbl=a.company==="CTB"?"城巴":"九巴";
+      const stM=String(a.offWorkTime||"07:15").split(":").map(Number);
+      const tot=(stM[0]*60+(stM[1]||0)+(Number(a.windowBeforeMin)||45))%1440;
+      const endStr=`${String(Math.floor(tot/60)).padStart(2,"0")}:${String(tot%60).padStart(2,"0")}`;
+      notes.push(`🚌 已建立 Nathan 實時巴士自動提醒：${coLbl} ${a.route}${a.destName?` 往${a.destName}`:""}｜${a.stopName}｜${a.onlyDate?`${a.onlyDate}（單日）`:"重複日子"} ${a.offWorkTime}–${endStr}（每 ${a.notifyGapMin||5} 分鐘推剩餘分鐘，已同步去「工具 → 巴士」）`);
     }else if(act.type==="bus_lookup"){
       actionType=actionType||"bus";
       busLookup={route:String(act.route||"").toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,8),stopKeyword:String(act.stopKeyword||"").trim().slice(0,30)};
@@ -2110,11 +2132,13 @@ function moreHtml(c,duty){
   if(c.id==="evelyn")extra=watchHtml();
   if(c.id==="vance")extra=vanceBaziHtml();
   if(SERVER_DUTY_IDS.has(c.id)){
+    const schedOpts=["每日 08:00","每日 08:30","每日 12:30","每日 20:00","每晚 21:00 對數","每日 22:00"];
+    if(duty.schedule&&!schedOpts.includes(duty.schedule))schedOpts.unshift(duty.schedule);
     return`<div class="card"><h3>後台定時自動提醒</h3>
-     <div class="duty"><div><b>${c.duty}</b><br><small>每日 ${esc(duty.schedule)} 後台自動推播</small></div>
+     <div class="duty"><div><b>${c.duty}</b><br><small>${esc(duty.schedule)} 後台自動推播</small></div>
      <button class="switch ${duty.on?"on":""}" id="dutyToggle"><i></i></button></div>
      <label><small>每日推播時間（香港時間）</small><select id="dutySchedule">
-     ${["每日 08:00","每日 08:30","每日 12:30","每日 20:00","每晚 21:00 對數","每日 22:00"].map(s=>`<option ${s===duty.schedule?"selected":""}>${s}</option>`).join("")}
+     ${schedOpts.map(s=>`<option ${s===duty.schedule?"selected":""}>${s}</option>`).join("")}
      </select></label>
      <button class="primary" id="dutyRun" style="width:100%">立即執行一次</button></div>${extra}`;
   }
@@ -3006,7 +3030,7 @@ function renderSettings(){
    <div class="card"><h3>公司記憶（AI 同事長期記憶）</h3>
     <p class="hint">你同任何同事傾計、俾意見，或者喺 Nathan 儲存下班巴士時，AI 同事都會自動記住你嘅習慣同重要事項，下次對話自動應用並同步去 Firestore。</p>
     <label><small>唔食咩／忌口</small><input id="memAvoid" placeholder="自己填，例：唔食辣／唔食海鮮" value="${esc(memorySeed.avoid)}"></label>
-    <label><small>每月總開支預算（HK$，純數字・用於 Marcus 預警同首頁速覽）</small><input id="memMonthlyBudget" type="number" step="500" min="0" inputmode="numeric" placeholder="例：15000（留空則唔設上限）" value="${esc(memorySeed.monthlyBudget??"")}"></label>
+    <label><small>每月總開支預算（HK$，純數字・用於 Marcus 預警同首頁速覽）</small><input id="memMonthlyBudget" type="number" step="500" min="0" inputmode="numeric" placeholder="例：15000（留空則唔設上限）" value="${esc(pushPrefs?.monthlyBudget??memorySeed?.monthlyBudget??"")}"></label>
     <label><small>日常餐飲／消費偏好</small><input id="memBudget" placeholder="自己填，例：二人約 HK$500" value="${esc(memorySeed.budget)}"></label>
     <label><small>回覆風格／喜好</small><input id="memStyle" placeholder="自己填，例：精簡卡片、結論先行" value="${esc(memorySeed.style)}"></label>
     <button class="primary" id="memSave" style="width:100%">儲存固定偏好</button>
@@ -3058,8 +3082,8 @@ function renderSettings(){
   const iu=$("#importUrl");
   if(iu)iu.textContent=location.origin+location.pathname+"?import=";
   const ci=$("#copyImport");
-  if(ci)ci.onclick=async()=>{try{await navigator.clipboard.writeText(iu.textContent);ci.textContent="已複製 ✓"}
-    catch{prompt("複製呢條連結：",iu.textContent)}};
+  if(ci)ci.onclick=async()=>{try{await navigator.clipboard.writeText(iu.textContent);ci.textContent="已複製 ✓";setTimeout(()=>{if(ci.isConnected)ci.textContent="複製 ?import= 連結"},1800)}
+    catch{const r=document.createRange();r.selectNodeContents(iu);const s=window.getSelection();s.removeAllRanges();s.addRange(r);ci.textContent="已選取連結，請長按複製"}};
   const sp=$("#setSlidePrev"),sn=$("#setSlideNext");
   if(sp)sp.onclick=()=>{slideIdx=(slideIdx+SLIDES.length-1)%SLIDES.length;renderSettings();const d=document.querySelectorAll(".settings-acc")[2];if(d)d.open=true};
   if(sn)sn.onclick=()=>{slideIdx=(slideIdx+1)%SLIDES.length;renderSettings();const d=document.querySelectorAll(".settings-acc")[2];if(d)d.open=true};
@@ -3068,11 +3092,12 @@ function renderSettings(){
     const mbNum=Number(String($("#memMonthlyBudget")?.value||"").replace(/[^\d.]/g,""));
     memorySeed={
       avoid:$("#memAvoid").value,
-      monthlyBudget:Number.isFinite(mbNum)&&mbNum>0?Math.round(mbNum):"",
       budget:$("#memBudget").value,
       style:$("#memStyle").value
     };
     store.set("memory",memorySeed);
+    pushPrefs={...(pushPrefs&&typeof pushPrefs==="object"?pushPrefs:{}),monthlyBudget:Number.isFinite(mbNum)&&mbNum>0?Math.round(mbNum):""};
+    store.set("pushPrefs",pushPrefs);
     window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
     renderAll();
     const n=$("#memSavedNote");if(n)n.textContent="固定偏好與每月預算已儲存並同步！";
@@ -3304,14 +3329,16 @@ window.__onecorpMergePendingDrafts=incoming=>{
 window.__onecorpGetWatchSymbols=()=>getAllTrackedSymbols();
 window.__onecorpGetPaperPortfolio=()=>paperPortfolio;
 window.__onecorpMergePendingPaper=incoming=>{
-  if(!incoming||typeof incoming!=="object")return;
-  if(!(Number(incoming.initialCash)>0))return;
+  if(!incoming||typeof incoming!=="object")return false;
+  if(!(Number(incoming.initialCash)>0))return false;
   const curDate=String(paperPortfolio?.lastRunDate||"");
   const incDate=String(incoming.lastRunDate||"");
   if(!curDate||incDate>=curDate){
     paperPortfolio=Object.assign(defaultPaperPortfolio(),incoming);
     store.set("paperPortfolio",paperPortfolio);
+    return true;
   }
+  return false;
 };
 window.__onecorpMergePendingHealth=incomingMap=>{
   if(!incomingMap||typeof incomingMap!=="object")return;
@@ -3348,16 +3375,7 @@ if(qs.has("preview")||imp||qs.get("view")||qs.get("tool")||splashSeen){splash.re
   if(qs.get("wsub")){workSub=qs.get("wsub");renderPeople()}}
 else{sessionStorage.setItem("onecorp_splash_seen","1");setTimeout(hide,550)}
 if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
-/* 自動工作排程：app 開住時每分鐘檢查，到鐘自動開工（冇指令都做） */
-setInterval(()=>{
-  const now=new Date(),hhmm=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");
-  const ran=store.get("dutyRan",{});
-  duties.filter(d=>d.on).forEach(d=>{
-    const m=d.schedule.match(/(\d{2}:\d{2})/);
-    const due=m?m[1]===hhmm:(d.schedule.includes("交易時段")&&hhmm==="09:30");
-    const key=d.id+":"+todayKey()+":"+hhmm;
-    if(due&&!ran[key]){ran[key]=1;store.set("dutyRan",ran);runDuty(byId(d.id))}});
-},60000);
+/* 定時推播一律由後台 server.js 執行（包括每日晨早簡報、Claire/Marcus/Ryan 定時提醒、Nathan 實時巴士提醒、行事曆提醒、Evelyn 模擬倉與到價提醒），前端唔再重複偷跑假任務。 */
 window.__onecorpHydrateFromCloud=function(cloudData){
   if(!cloudData||typeof cloudData!=="object")return;
   const saveLocal=(k,v)=>{try{localStorage.setItem("onecorp:"+k,JSON.stringify(v))}catch{}};
@@ -3372,7 +3390,7 @@ window.__onecorpHydrateFromCloud=function(cloudData){
   if(Array.isArray(cloudData.commuteAlerts)){commuteAlerts=cloudData.commuteAlerts;saveLocal("commuteAlerts",commuteAlerts)}
   if(cloudData.healthLogs&&typeof cloudData.healthLogs==="object"&&!Array.isArray(cloudData.healthLogs)){healthLogs=cloudData.healthLogs;saveLocal("healthLogs",healthLogs)}
   if(cloudData.pushPrefs&&typeof cloudData.pushPrefs==="object"&&!Array.isArray(cloudData.pushPrefs)){pushPrefs=cloudData.pushPrefs;saveLocal("pushPrefs",pushPrefs)}
-  if(Array.isArray(cloudData.duties)&&cloudData.duties.length){duties=cloudData.duties;saveLocal("duties",duties)}
+  if(Array.isArray(cloudData.duties)&&cloudData.duties.length){duties=normalizeDutiesList(cloudData.duties);saveLocal("duties",duties)}
   if(cloudData.fitness&&typeof cloudData.fitness==="object"&&!Array.isArray(cloudData.fitness)){fitness=cloudData.fitness;saveLocal("fitness",fitness)}
   if(Array.isArray(cloudData.episodes)){episodes=cloudData.episodes;saveLocal("episodes",episodes)}
   if(cloudData.memory&&typeof cloudData.memory==="object"&&!Array.isArray(cloudData.memory)){memorySeed=cloudData.memory;saveLocal("memory",memorySeed)}

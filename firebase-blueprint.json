@@ -30,7 +30,9 @@
             "commuteAlerts",
             "healthLogs",
             "pushPrefs",
-            "agentMemories"
+            "agentMemories",
+            "paperPortfolio",
+            "baziProfile"
           ],
           "description": "State key name matching the {key} document ID."
         },
