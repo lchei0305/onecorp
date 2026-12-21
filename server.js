@@ -1187,6 +1187,86 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           required: ['date', 'time', 'title'],
         },
       },
+      ledgerUpdate: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['none', 'update', 'delete'] },
+          targetId: { type: 'string' },
+          matchMerchant: { type: 'string' },
+          amount: { type: 'number' },
+          merchant: { type: 'string' },
+          kind: { type: 'string', enum: ['', 'expense', 'income'] },
+          date: { type: 'string' },
+        },
+        required: ['action'],
+      },
+      watchAction: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['none', 'add', 'remove'] },
+          symbols: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['action'],
+      },
+      holdingAction: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['none', 'add', 'delete'] },
+          symbol: { type: 'string' },
+          shares: { type: 'number' },
+          avgCost: { type: 'number' },
+          currency: { type: 'string' },
+          alertTarget: { type: 'number' },
+          alertStop: { type: 'number' },
+        },
+        required: ['action'],
+      },
+      paperAction: {
+        type: 'object',
+        properties: {
+          hasAction: { type: 'boolean' },
+          enabled: { type: 'boolean' },
+          extendedHours: { type: 'boolean' },
+          style: { type: 'string', enum: ['', '穩健', '平衡', '進取'] },
+          initialCash: { type: 'number' },
+          runNow: { type: 'boolean' },
+        },
+        required: ['hasAction'],
+      },
+      baziProfileAction: {
+        type: 'object',
+        properties: {
+          hasAction: { type: 'boolean' },
+          birthDate: { type: 'string' },
+          birthHour: { type: 'integer' },
+          gender: { type: 'string', enum: ['', '男', '女'] },
+        },
+        required: ['hasAction'],
+      },
+      episodeAction: {
+        type: 'object',
+        properties: {
+          create: { type: 'boolean' },
+          title: { type: 'string' },
+          logline: { type: 'string' },
+          style: { type: 'string' },
+          scenes: { type: 'string' },
+        },
+        required: ['create'],
+      },
+      prefAction: {
+        type: 'object',
+        properties: {
+          hasAction: { type: 'boolean' },
+          budget: { type: 'string' },
+          avoid: { type: 'string' },
+          style: { type: 'string' },
+          briefingEnabled: { type: 'boolean' },
+          briefingTime: { type: 'string' },
+          forgetMemoryKeyword: { type: 'string' },
+        },
+        required: ['hasAction'],
+      },
       healthAction: {
         type: 'object',
         properties: {
@@ -1194,6 +1274,9 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           done: { type: 'boolean' },
           steps: { type: 'number' },
           weightKg: { type: 'number' },
+          sleepHours: { type: 'number' },
+          workoutMinutes: { type: 'number' },
+          workoutType: { type: 'string' },
           date: { type: 'string' },
         },
         required: ['hasAction'],
@@ -1286,27 +1369,33 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `   - 只要問搵餐廳、邊區有咩好食、Cafe、搵地點 → toolType="places_search"，抽出簡潔 placeQuery（例 "銅鑼灣 日本菜"），且 routedColleague="claire"。\n` +
     `   - 只要問今日運程、算命、八字、流日吉凶、適合做咩 → toolType="bazi_today"，且 routedColleague="vance"。\n` +
     `   - 其他一般對話／記帳／行程／打卡／傾心事／劇本／睇書／轉工 → toolType="none"。\n` +
-    `3. ledgerActions：只要講到任何消費、食飯、買嘢、夾錢、收錢、過數、回水、出糧、請客（包括尋日/前日/今日），即刻抽出記錄（YYYY-MM-DD，尋日=${yesterdayIso}，今日=${todayIso}）。PayMe/Alipay/八達通增值屬於內部轉帳，唔好入 ledgerActions。\n` +
-    `4. busAlertAction（重要！新增實時巴士自動彈通知提醒）：\n` +
-    `   - 只要老闆要求新增某個巴士路線定時自動推送（例如「聽日07:15開始幫我彈通知提醒我961往灣仔班次去到08:00，喺兆麟站上車」「每朝7點半至8點提我961」），必須設 busAlertAction.create=true！\n` +
-    `   - 填寫 route（例 "961"）、stopKeyword（例 "兆麟"）、directionHint（例 "灣仔"）、tripType（朝早返工／出門填 "morning"，放工收工返屋企填 "evening"，其他填 "custom"）、startTime（24小時制 HH:MM，例 "07:15"）、endTime（例 "08:00"）、notifyGapMin（預設 5）、walkMinutes（預設 5）、label（例 "上班 961 往灣仔"）。\n` +
-    `   - 若係單日一次性（「聽日」填 onlyDate="${tomorrowIso}"，「今日」填 onlyDate="${todayIso}"）；若係重複（「每朝／每日／逢一至五」）則 onlyDate="" 並填 days（0=日..6=六，平日=[1,2,3,4,5]，每日=[0,1,2,3,4,5,6]）。\n` +
-    `   - 注意：一旦 busAlertAction.create=true，千祈唔好再重覆加入 calendarActions，亦唔好設 pushAction.send=true（除非老闆明確要求「而家即刻測試推一次」）。\n` +
-    `4b. busAlertUpdate（極重要！更正／修改／暫停／刪除現有巴士提醒！）：\n` +
-    `   - 只要老闆喺對話入面更正、修改、開關或刪除已經存在嘅巴士提醒（例如「07:15-08:00那個不是放工前後查，是我上班出門口」、「改做07:20開始」、「改每3分鐘推」、「唔要961個提醒」、「暫停巴士推播」），必須設 busAlertUpdate.action="update"（或 "delete"）！\n` +
-    `   - 從公司近況嘅 [id=...] 抽出 targetId（冇就填 route 同 matchTime 例 "07:15"），並填入要修改嘅欄位：tripType（"morning" 上班出門 / "evening" 放工返屋企 / "custom" 自訂）、label、startTime、endTime、windowMode、days、notifyGapMin、walkMinutes、enabled。同時設 routedColleague="nathan"、needsApproval=false！\n` +
-    `5. calendarActions 與 calendarUpdate：新增非巴士約會／會議／行程提醒入 calendarActions（YYYY-MM-DD，HH:MM）。如果老闆要求更改現有行程嘅時間／日期／標題或者取消／刪除某個行程，必須設 calendarUpdate.action="update"（或 "delete"），填 targetId（從公司近況 [id=...] 攞）或 matchTitle 及新欄位，且 needsApproval=false！\n` +
-    `6. healthAction：只要講做完運動、跑步、做gym、報步數或上磅體重，設 hasAction=true 並填數值及日期（支援尋日/今日）。\n` +
-    `7. pushAction：OneCorp 具備真實手機 Web Push 推送通知功能！只有當老闆要求「而家即刻推送／彈個通知過嚟／X分鐘後提我」（而且唔係設定或修改巴士／行事曆提醒）先設 send=true；即刻推 delayMinutes=0，講「X分鐘後提我」設 delayMinutes=X。\n` +
+    `3. ledgerActions 與 ledgerUpdate（Marcus 帳本）：\n` +
+    `   - 講到任何消費、食飯、買嘢、夾錢、收錢、過數、回水、出糧、請客 → 填入 ledgerActions（YYYY-MM-DD，尋日=${yesterdayIso}，今日=${todayIso}）。PayMe/Alipay/八達通增值唔好入帳。\n` +
+    `   - 如果老闆要更正／修改／刪除已經入咗帳嘅紀錄（例「啱啱筆$76改做$68」、「刪咗筆麥當勞」）→ 設 ledgerUpdate.action="update" 或 "delete"，從公司近況 [id=...] 抽出 targetId 或填 matchMerchant，並填要改嘅欄位！\n` +
+    `3b. watchAction / holdingAction / paperAction（Evelyn 投資）：\n` +
+    `   - 要加入／移除關注股票（例「加 NVDA、TSLA 入關注名單」、「移除 AAPL」）→ 設 watchAction.action="add"/"remove" 同 symbols。\n` +
+    `   - 要新增／刪除真實持股解套追蹤（例「我買咗10股NVDA均價125，加落持股」）→ 設 holdingAction。\n` +
+    `   - 要開關模擬倉自動交易、改風格（穩健/平衡/進取）、開關盤前盤後夜盤、設本金、或即刻執行模擬買賣 → 設 paperAction.hasAction=true 並填對應欄位！\n` +
+    `4. busAlertAction（Nathan 新增巴士提醒）：\n` +
+    `   - 只要老闆要求新增某個巴士路線定時自動推送 → 設 busAlertAction.create=true，填 route、stopKeyword、directionHint、tripType（朝早返工/出門="morning"，放工收工="evening"，其他="custom"）、startTime、endTime、notifyGapMin、walkMinutes、label、onlyDate/days。\n` +
+    `   - 一旦 busAlertAction.create=true，千祈唔好重覆加 calendarActions，亦唔好設 pushAction.send=true。\n` +
+    `4b. busAlertUpdate（Nathan 更正／修改／暫停／刪除現有巴士提醒）：\n` +
+    `   - 只要老闆喺對話更正、修改、開關或刪除已經存在嘅巴士提醒 → 設 busAlertUpdate.action="update"（或 "delete"），填 targetId（從 [id=...] 攞）或 route/matchTime 及要改嘅欄位，routedColleague="nathan"，needsApproval=false！\n` +
+    `5. calendarActions 與 calendarUpdate（Claire／全體行程）：新增非巴士行程入 calendarActions；更改或刪除現有行程設 calendarUpdate.action="update"/"delete" 並填 targetId 或 matchTitle，needsApproval=false！\n` +
+    `6. healthAction（Coach Ryan／Dr Harrison 健康）：做運動、跑步、gym、步數、體重、睡眠時數（sleepHours）、運動分鐘（workoutMinutes）及項目（workoutType）→ 設 hasAction=true。\n` +
+    `6b. baziProfileAction（Master Vance 八字）：如果老闆報出或更正自己嘅出生日期（YYYY-MM-DD）、出生時辰（0-23小時）或性別（男/女）→ 設 baziProfileAction.hasAction=true 並填欄位，且 toolType="bazi_today"、routedColleague="vance"！\n` +
+    `6c. episodeAction（Lucas 創意導演）：如果老闆叫 Lucas 開新短片題材、分鏡或劇本並記低 → 設 episodeAction.create=true，填 title、logline、style、scenes！\n` +
+    `6d. prefAction（公司設定／預算／忌口／晨早簡報／忘記記憶）：如果老闆改月預算（budget）、改忌口（avoid）、改匯報風格（style）、開關或改朝早簡報時間（briefingEnabled/briefingTime HH:MM）、或叫忘記某條記憶（forgetMemoryKeyword）→ 設 prefAction.hasAction=true！\n` +
+    `7. pushAction：只有當老闆要求「而家即刻推送／彈個通知過嚟／X分鐘後提我」（而且唔係設定或修改巴士／行事曆提醒）先設 send=true。\n` +
     `8. 圖片／截圖智能辨識（如果老闆附咗相片）：\n` +
-    `   - 收據／單據／餐單帳單／PayMe・FPS 過數截圖 → routedColleague="marcus"，並直接從相片抽出銀碼、商戶、日期填入 ledgerActions！\n` +
+    `   - 收據／單據／帳單／過數截圖 → routedColleague="marcus"，抽出銀碼、商戶、日期填入 ledgerActions！\n` +
     `   - 書本封面／書頁／文章／筆記截圖 → routedColleague="alan"。\n` +
-    `   - 股票走勢圖／K線圖／券商持倉截圖 → routedColleague="evelyn"（如認到美股代號，順便填 stockSymbols 同 toolType="stock_intel"）。\n` +
+    `   - 股票走勢圖／持倉截圖 → routedColleague="evelyn"（填 stockSymbols 同 toolType="stock_intel"）。\n` +
     `   - 餐廳餐牌／美食相／旅遊地點截圖 → routedColleague="claire"。\n` +
     `   - 巴士站牌／路線圖 → routedColleague="nathan"。\n` +
-    `   - 運動紀錄／體重磅／Apple Health 截圖 → routedColleague="ryan"，並抽出步數／體重填入 healthAction！\n` +
-    `9. learnedMemories：只有值得全公司同事長期記住嘅習慣/喜好/重要事項先填（最多 2 條）；一次性問巴士班次或一次性消費唔好加入記憶。\n` +
-    `10. needsApproval：只有真正涉及紅線操作（實際真錢股票買賣／大額轉帳／落實外部訂座訂車）先係 true，所有日常查班次、設／改／刪巴士提醒、查股價新聞、記帳、睇相分析、加／改／刪行程、打卡、推送通知、更正設定、傾計、問建議全部係 false！`;
+    `   - 運動紀錄／體重磅／Apple Health 截圖 → routedColleague="ryan"，抽出步數／體重／睡眠填入 healthAction！\n` +
+    `9. learnedMemories：只有值得全公司同事長期記住嘅習慣/喜好/重要事項先填（最多 2 條）。\n` +
+    `10. needsApproval：只有真正涉及紅線操作（實際真錢股票買賣／大額轉帳／落實外部訂座訂車）先係 true，所有日常查班次、設／改／刪巴士提醒、帳本新增改刪、關注股／模擬倉／持股管理、八字設定、短片劇本、健康打卡、行程新增改刪、公司設定與記憶調整全部係 false！`;
 
   let plan = null;
   try {
@@ -1377,15 +1466,98 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         }
       }
     }
+    if (plan.ledgerUpdate && (plan.ledgerUpdate.action === 'update' || plan.ledgerUpdate.action === 'delete')) {
+      const lu = plan.ledgerUpdate;
+      const amtN = Number(lu.amount);
+      actions.push({
+        type: lu.action === 'delete' ? 'ledger_delete' : 'ledger_update',
+        targetId: String(lu.targetId || '').trim().slice(0, 40),
+        matchMerchant: String(lu.matchMerchant || '').trim().slice(0, 60),
+        ...(Number.isFinite(amtN) && amtN > 0 ? { amount: Math.round(amtN * 100) / 100 } : {}),
+        ...(lu.merchant && String(lu.merchant).trim() ? { merchant: String(lu.merchant).trim().slice(0, 60) } : {}),
+        ...(lu.kind === 'income' || lu.kind === 'expense' ? { kind: lu.kind } : {}),
+        ...(/^\d{4}-\d{2}-\d{2}$/.test(String(lu.date || '')) ? { date: String(lu.date) } : {}),
+      });
+    }
+    if (plan.watchAction && (plan.watchAction.action === 'add' || plan.watchAction.action === 'remove') && Array.isArray(plan.watchAction.symbols)) {
+      const syms = Array.from(new Set(plan.watchAction.symbols.map((s) => String(s || '').trim().toUpperCase()).filter((s) => /^[A-Z0-9.\-]{1,12}$/.test(s)))).slice(0, 8);
+      if (syms.length) {
+        actions.push({ type: plan.watchAction.action === 'remove' ? 'watch_remove' : 'watch_add', symbols: syms });
+      }
+    }
+    if (plan.holdingAction && (plan.holdingAction.action === 'add' || plan.holdingAction.action === 'delete')) {
+      const ha = plan.holdingAction;
+      const sym = String(ha.symbol || '').trim().toUpperCase();
+      if (/^[A-Z0-9.\-]{1,12}$/.test(sym)) {
+        actions.push({
+          type: ha.action === 'delete' ? 'holding_delete' : 'holding_add',
+          symbol: sym,
+          ...(Number(ha.shares) > 0 ? { shares: Math.round(Number(ha.shares) * 10000) / 10000 } : {}),
+          ...(Number(ha.avgCost) > 0 ? { avgCost: Math.round(Number(ha.avgCost) * 100) / 100 } : {}),
+          currency: String(ha.currency || 'USD').toUpperCase().slice(0, 6),
+          ...(Number(ha.alertTarget) > 0 ? { alertTarget: Number(ha.alertTarget) } : {}),
+          ...(Number(ha.alertStop) > 0 ? { alertStop: Number(ha.alertStop) } : {}),
+        });
+      }
+    }
+    if (plan.paperAction && plan.paperAction.hasAction) {
+      const pa = plan.paperAction;
+      const act = { type: 'paper_config' };
+      if (typeof pa.enabled === 'boolean') act.enabled = pa.enabled;
+      if (typeof pa.extendedHours === 'boolean') act.extendedHours = pa.extendedHours;
+      if (['穩健', '平衡', '進取'].includes(String(pa.style || ''))) act.style = String(pa.style);
+      if (Number(pa.initialCash) >= 100) act.initialCash = Math.round(Number(pa.initialCash) * 100) / 100;
+      if (pa.runNow) act.runNow = true;
+      if (Object.keys(act).length > 1) actions.push(act);
+    }
+    if (plan.baziProfileAction && plan.baziProfileAction.hasAction) {
+      const ba = plan.baziProfileAction;
+      const bd = String(ba.birthDate || '').trim();
+      const bh = Number(ba.birthHour);
+      const act = { type: 'bazi_profile_update' };
+      if (/^\d{4}-\d{2}-\d{2}$/.test(bd)) act.birthDate = bd;
+      if (Number.isInteger(bh) && bh >= 0 && bh <= 23) act.birthHour = bh;
+      if (ba.gender === '男' || ba.gender === '女') act.gender = ba.gender;
+      if (Object.keys(act).length > 1) actions.push(act);
+    }
+    if (plan.episodeAction && plan.episodeAction.create && String(plan.episodeAction.title || '').trim()) {
+      actions.push({
+        type: 'episode_create',
+        title: String(plan.episodeAction.title).trim().slice(0, 80),
+        logline: String(plan.episodeAction.logline || '').trim().slice(0, 260),
+        style: String(plan.episodeAction.style || '電影感').trim().slice(0, 40),
+        scenes: String(plan.episodeAction.scenes || '').trim().slice(0, 600),
+      });
+    }
+    if (plan.prefAction && plan.prefAction.hasAction) {
+      const pr = plan.prefAction;
+      const act = { type: 'pref_update' };
+      if (pr.budget && String(pr.budget).trim()) act.budget = String(pr.budget).trim().slice(0, 60);
+      if (pr.avoid && String(pr.avoid).trim()) act.avoid = String(pr.avoid).trim().slice(0, 100);
+      if (pr.style && String(pr.style).trim()) act.style = String(pr.style).trim().slice(0, 100);
+      if (typeof pr.briefingEnabled === 'boolean') act.briefingEnabled = pr.briefingEnabled;
+      if (/^\d{1,2}:\d{2}$/.test(String(pr.briefingTime || '').trim())) {
+        act.briefingTime = String(pr.briefingTime).trim().replace(/^(\d):/, '0$1:');
+      }
+      if (pr.forgetMemoryKeyword && String(pr.forgetMemoryKeyword).trim()) {
+        act.forgetMemoryKeyword = String(pr.forgetMemoryKeyword).trim().slice(0, 60);
+      }
+      if (Object.keys(act).length > 1) actions.push(act);
+    }
     if (plan.healthAction && plan.healthAction.hasAction) {
       const stepsN = Number(plan.healthAction.steps);
       const wtN = Number(plan.healthAction.weightKg);
+      const slN = Number(plan.healthAction.sleepHours);
+      const wmN = Number(plan.healthAction.workoutMinutes);
       const dt = String(plan.healthAction.date || '').trim();
       actions.push({
         type: 'health',
-        done: Boolean(plan.healthAction.done),
+        done: Boolean(plan.healthAction.done || (Number.isFinite(wmN) && wmN > 0)),
         steps: Number.isFinite(stepsN) && stepsN > 0 ? Math.round(stepsN) : null,
         weightKg: Number.isFinite(wtN) && wtN > 0 && wtN < 300 ? Math.round(wtN * 10) / 10 : null,
+        sleepHours: Number.isFinite(slN) && slN > 0 && slN <= 24 ? Math.round(slN * 10) / 10 : null,
+        workoutMinutes: Number.isFinite(wmN) && wmN > 0 && wmN <= 600 ? Math.round(wmN) : null,
+        workoutType: String(plan.healthAction.workoutType || '').trim().slice(0, 40),
         date: /^\d{4}-\d{2}-\d{2}$/.test(dt) ? dt : todayIso,
       });
     }
@@ -1497,8 +1669,17 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       if (placeRes) liveToolReport = placeRes;
     } else if (toolType === 'bazi_today') {
       const chart = computeBaZiChart(todayIso, hkHour);
+      const baziAct = actions.find((a) => a.type === 'bazi_profile_update');
+      const userBirth = baziAct?.birthDate || (typeof body.baziBirthDate === 'string' ? body.baziBirthDate : '');
+      const userHour = Number.isInteger(baziAct?.birthHour) ? baziAct.birthHour : (Number.isInteger(Number(body.baziBirthHour)) ? Number(body.baziBirthHour) : 12);
+      const natal = /^\d{4}-\d{2}-\d{2}$/.test(userBirth) ? computeBaZiChart(userBirth, userHour) : null;
       if (chart) {
         liveToolReport =
+          (natal
+            ? `【老闆 Alex 本命八字排盤（${userBirth} ${String(userHour).padStart(2, '0')}:00）】\n` +
+              `四柱：${natal.yearPillar}年 ${natal.monthPillar}月 ${natal.dayPillar}日 ${natal.hourPillar}時（日主 ${natal.dayPillar[0]}・生肖${natal.zodiac}）\n` +
+              `本命五行：金${natal.elements.金} 木${natal.elements.木} 水${natal.elements.水} 火${natal.elements.火} 土${natal.elements.土}\n\n`
+            : '') +
           `【今日真實干支流日排盤（香港時間 ${todayIso} ${hkTimeStr}）】\n` +
           `流年：${chart.yearPillar}（生肖${chart.zodiac}）｜流月：${chart.monthPillar}｜流日：${chart.dayPillar}｜流時：${chart.hourPillar}\n` +
           `流日五行分布：金${chart.elements.金} 木${chart.elements.木} 水${chart.elements.水} 火${chart.elements.火} 土${chart.elements.土}`;
@@ -1846,11 +2027,44 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   for (const act of actions) {
     if (act.type === 'ledger') {
       autoExecutedSummary.push(`已自動記帳：${act.kind === 'income' ? '收入 +' : '開支 -'}HK$${act.amount}「${act.merchant}」（${act.date}）`);
+    } else if (act.type === 'ledger_update') {
+      autoExecutedSummary.push(`已送出帳本修改指令（${act.matchMerchant || act.targetId || '最近一筆'} → ${act.amount ? `HK$${act.amount} ` : ''}${act.merchant || ''}）`);
+    } else if (act.type === 'ledger_delete') {
+      autoExecutedSummary.push(`已送出刪除帳目指令（${act.matchMerchant || act.targetId || '指定帳目'}）`);
+    } else if (act.type === 'watch_add') {
+      autoExecutedSummary.push(`已加入關注股票名單：${act.symbols.join('、')}`);
+    } else if (act.type === 'watch_remove') {
+      autoExecutedSummary.push(`已從關注名單移除：${act.symbols.join('、')}`);
+    } else if (act.type === 'holding_add') {
+      autoExecutedSummary.push(`已更新真實持股／解套追蹤：${act.symbol}${act.shares ? ` ${act.shares}股` : ''}${act.avgCost ? ` 均價${act.avgCost}` : ''}`);
+    } else if (act.type === 'holding_delete') {
+      autoExecutedSummary.push(`已從解套追蹤移除持股：${act.symbol}`);
+    } else if (act.type === 'paper_config') {
+      const bits = [];
+      if (typeof act.enabled === 'boolean') bits.push(act.enabled ? '開啟全自動交易' : '暫停自動交易');
+      if (typeof act.extendedHours === 'boolean') bits.push(act.extendedHours ? '開啟24/5盤前盤後夜盤' : '只限美股正盤');
+      if (act.style) bits.push(`風格改為${act.style}`);
+      if (act.initialCash) bits.push(`本金設為US$${act.initialCash}`);
+      if (act.runNow) bits.push('即時觸發一次模擬評估');
+      autoExecutedSummary.push(`已更新 Evelyn 模擬倉設定：${bits.join('、')}`);
+    } else if (act.type === 'bazi_profile_update') {
+      autoExecutedSummary.push(`已更新 Master Vance 八字個人檔案：${act.birthDate || ''} ${Number.isInteger(act.birthHour) ? `${act.birthHour}時` : ''} ${act.gender || ''}`);
+    } else if (act.type === 'episode_create') {
+      autoExecutedSummary.push(`已建立並儲存 Lucas 短片劇本至分鏡庫：「${act.title}」`);
+    } else if (act.type === 'pref_update') {
+      const bits = [];
+      if (act.budget) bits.push(`預算=${act.budget}`);
+      if (act.avoid) bits.push(`忌口=${act.avoid}`);
+      if (act.style) bits.push(`匯報風格=${act.style}`);
+      if (typeof act.briefingEnabled === 'boolean') bits.push(act.briefingEnabled ? '開啟晨早簡報' : '暫停晨早簡報');
+      if (act.briefingTime) bits.push(`晨早簡報時間=${act.briefingTime}`);
+      if (act.forgetMemoryKeyword) bits.push(`忘記記憶「${act.forgetMemoryKeyword}」`);
+      autoExecutedSummary.push(`已更新公司設定：${bits.join('、')}`);
     } else if (act.type === 'calendar') {
       const remTxt = act.remindBefore === 0 ? '準時推播提醒' : act.remindBefore > 0 ? `提前 ${act.remindBefore} 分鐘推播提醒` : '無推送';
       autoExecutedSummary.push(`已自動加入行事曆並同步後台：${act.date} ${act.time}「${act.title}」${act.location ? `（${act.location}）` : ''}｜${remTxt}`);
     } else if (act.type === 'health') {
-      autoExecutedSummary.push(`已自動更新健康紀錄（${act.date}）${act.done ? '：運動已打卡' : ''}${act.steps ? `，步數 ${act.steps}` : ''}${act.weightKg ? `，體重 ${act.weightKg}kg` : ''}`);
+      autoExecutedSummary.push(`已自動更新健康紀錄（${act.date}）${act.done ? '：運動已打卡' : ''}${act.steps ? `，步數 ${act.steps}` : ''}${act.weightKg ? `，體重 ${act.weightKg}kg` : ''}${act.sleepHours ? `，睡眠 ${act.sleepHours}小時` : ''}${act.workoutMinutes ? `，運動 ${act.workoutMinutes}分鐘` : ''}`);
     }
   }
 
@@ -1992,7 +2206,14 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       .trim();
 
     const hasDirectExecutedAction = actions.some((a) =>
-      a && ['commute_alert', 'commute_alert_update', 'commute_alert_delete', 'calendar', 'calendar_update', 'calendar_delete', 'ledger', 'health', 'bus_lookup'].includes(a.type)
+      a && [
+        'commute_alert', 'commute_alert_update', 'commute_alert_delete',
+        'calendar', 'calendar_update', 'calendar_delete',
+        'ledger', 'ledger_update', 'ledger_delete',
+        'watch_add', 'watch_remove', 'holding_add', 'holding_delete', 'paper_config',
+        'bazi_profile_update', 'episode_create', 'pref_update',
+        'health', 'bus_lookup',
+      ].includes(a.type)
     );
     return res.json({
       text: cleanText || rawText,
@@ -4499,10 +4720,11 @@ app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {
     let autoTradeStarted = false;
     let autoTradeReason = '';
     const autoTradeIfDue = body.autoTradeIfDue !== false;
+    const forceRunNow = Boolean(body.forceRunNow) && Number(live.portfolio.initialCash || 0) > 0;
     const autoCheck = shouldEvelynAutoTrade(live.portfolio, sessionInfo, Date.now());
-    if (autoTradeIfDue && autoCheck.shouldRun && !evelynPaperRunning && getGeminiClient()) {
+    if ((forceRunNow || (autoTradeIfDue && autoCheck.shouldRun)) && !evelynPaperRunning && getGeminiClient()) {
       autoTradeStarted = true;
-      autoTradeReason = autoCheck.reason;
+      autoTradeReason = forceRunNow ? 'chat_force_run' : autoCheck.reason;
       evelynPaperRunning = true;
       const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
       const runPortfolio = live.portfolio;

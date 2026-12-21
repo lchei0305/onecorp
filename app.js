@@ -288,9 +288,12 @@ function buildAgentContext(){
     const budgetStr=bs.budget>0?`｜月預算 ${money(bs.budget)}（已用 ${Math.round((bs.spend/bs.budget)*100)}%）`:"";
     parts.push(`本月（${bs.month}）收支：收入 ${money(bs.income)}、開支 ${money(bs.spend)}、淨結餘 ${net>=0?"+":"-"}${money(Math.abs(net))}${budgetStr}`);
   }
+  if(Array.isArray(expenses)&&expenses.length){
+    parts.push("最近帳目（可透過 id 修改或刪除）："+expenses.slice(0,6).map(e=>`[id=${e.id}] ${hkDateIso(e.at)} ${txnKind(e)==="income"?"+":"-"}${money(e.amount)} ${e.merchant||""}`).join("；"));
+  }
   const recent=tasks.slice(0,4).map(t=>`${byId(t.colleague)?.name||t.colleague}：「${String(t.text||"").slice(0,36)}」(${t.status})`);
   if(recent.length)parts.push("最近跨部門任務："+recent.join("；"));
-  return parts.join("\n").slice(0,2200);
+  return parts.join("\n").slice(0,2600);
 }
 
 /* ---- 廣東話語音落 Order & 相片壓縮附件共用工具 ---- */
@@ -517,7 +520,7 @@ async function fetchWithTimeout(url,opts,timeoutMs=45000){
 /* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
 async function askGemini(colleague,prompt,viaSophie,imageAttachment){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
-  const bodyObj={colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext(),commuteAlerts:(commuteAlerts||[]).slice(0,20),calendarEvents:(calendarEvents||[]).slice(-60)};
+  const bodyObj={colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext(),commuteAlerts:(commuteAlerts||[]).slice(0,20),calendarEvents:(calendarEvents||[]).slice(-60),baziBirthDate:baziProfile?.birthDate||"",baziBirthHour:baziProfile?.birthHour!==""&&baziProfile?.birthHour!==undefined?Number(baziProfile.birthHour):null};
   if(imageAttachment&&imageAttachment.data){
     bodyObj.image={mimeType:imageAttachment.mimeType||"image/jpeg",data:imageAttachment.data};
   }
@@ -771,6 +774,186 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
       expenses.sort((a,b)=>(b.at||0)-(a.at||0));
       store.set("expenses",expenses);
       notes.push(`已入帳：${k==="income"?"+":"-"}${money(item.amount)}「${item.merchant}」（可隨時去 Marcus 帳本改／刪）`);
+    }else if(act.type==="ledger_update"){
+      hasLedger=true;
+      actionType=actionType||"ledger";
+      const tid=String(act.targetId||"").trim();
+      const mMerch=String(act.matchMerchant||"").trim().toLowerCase();
+      let idx=tid?expenses.findIndex(e=>e&&String(e.id)===tid):-1;
+      if(idx<0&&mMerch)idx=expenses.findIndex(e=>e&&String(e.merchant||"").toLowerCase().includes(mMerch));
+      if(idx<0&&expenses.length)idx=0;
+      if(idx>=0){
+        const cur=expenses[idx];
+        const upd={
+          ...cur,
+          ...(Number(act.amount)>0?{amount:Math.round(Number(act.amount)*100)/100}:{}),
+          ...(act.merchant?{merchant:String(act.merchant).slice(0,60)}:{}),
+          ...(act.kind==="income"||act.kind==="expense"?{kind:act.kind}:{}),
+          ...(act.date&&/^\d{4}-\d{2}-\d{2}$/.test(act.date)?{at:hkDateToTs(act.date,cur.at)}:{}),
+        };
+        expenses[idx]=upd;
+        expenses.sort((a,b)=>(b.at||0)-(a.at||0));
+        store.set("expenses",expenses);
+        window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+        notes.push(`Marcus 已更正帳目：${txnKind(upd)==="income"?"+":"-"}${money(upd.amount)}「${upd.merchant}」✓`);
+      }
+    }else if(act.type==="ledger_delete"){
+      hasLedger=true;
+      actionType=actionType||"ledger";
+      const tid=String(act.targetId||"").trim();
+      const mMerch=String(act.matchMerchant||"").trim().toLowerCase();
+      let idx=tid?expenses.findIndex(e=>e&&String(e.id)===tid):-1;
+      if(idx<0&&mMerch)idx=expenses.findIndex(e=>e&&String(e.merchant||"").toLowerCase().includes(mMerch));
+      if(idx>=0){
+        const removed=expenses.splice(idx,1)[0];
+        store.set("expenses",expenses);
+        window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+        notes.push(`Marcus 已刪除帳目：${money(removed.amount)}「${removed.merchant}」✓`);
+      }
+    }else if(act.type==="watch_add"&&Array.isArray(act.symbols)){
+      actionType=actionType||"watch";
+      const added=[];
+      for(const sym of act.symbols){
+        const code=String(sym||"").trim().toUpperCase();
+        if(!code||watch.some(w=>String(w.code||"").toUpperCase()===code))continue;
+        watch.unshift({code,price:"",at:""});
+        added.push(code);
+      }
+      if(added.length){
+        store.set("watch",watch);
+        window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+        syncEvelynLive({autoTradeIfDue:false,silent:true}).catch(()=>{});
+        notes.push(`Evelyn 已加入關注名單：${added.join("、")} ✓`);
+      }
+    }else if(act.type==="watch_remove"&&Array.isArray(act.symbols)){
+      actionType=actionType||"watch";
+      const remSet=new Set(act.symbols.map(s=>String(s||"").trim().toUpperCase()));
+      const before=watch.length;
+      watch=watch.filter(w=>!remSet.has(String(w.code||"").trim().toUpperCase()));
+      if(watch.length!==before){
+        store.set("watch",watch);
+        window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+        notes.push(`Evelyn 已從關注名單移除：${Array.from(remSet).join("、")} ✓`);
+      }
+    }else if(act.type==="holding_add"&&act.symbol){
+      actionType=actionType||"watch";
+      const code=String(act.symbol).trim().toUpperCase();
+      const idx=holdings.findIndex(h=>String(h.code||h.symbol||"").toUpperCase()===code);
+      if(idx>=0){
+        const cur=holdings[idx];
+        holdings[idx]={
+          ...cur,
+          ...(Number(act.shares)>0?{shares:Number(act.shares)}:{}),
+          ...(Number(act.avgCost)>0?{avgCost:Number(act.avgCost)}:{}),
+          ...(Number(act.alertTarget)>0?{alertTarget:Number(act.alertTarget)}:{}),
+          ...(Number(act.alertStop)>0?{alertStop:Number(act.alertStop)}:{}),
+        };
+      }else{
+        holdings.unshift({
+          id:"h-"+Date.now(),
+          code,
+          symbol:code,
+          name:code,
+          currency:act.currency||"USD",
+          shares:Number(act.shares)||1,
+          avgCost:Number(act.avgCost)||0,
+          alertTarget:Number(act.alertTarget)||null,
+          alertStop:Number(act.alertStop)||null,
+        });
+      }
+      store.set("holdings",holdings);
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+      notes.push(`Evelyn 已更新真實持股追蹤：${code}${act.shares?` × ${act.shares} 股`:""}${act.avgCost?`（均價 $${act.avgCost}）`:""} ✓`);
+    }else if(act.type==="holding_delete"&&act.symbol){
+      actionType=actionType||"watch";
+      const code=String(act.symbol).trim().toUpperCase();
+      const before=holdings.length;
+      holdings=holdings.filter(h=>String(h.code||h.symbol||"").toUpperCase()!==code);
+      if(holdings.length!==before){
+        store.set("holdings",holdings);
+        window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+        notes.push(`Evelyn 已從解套追蹤移除：${code} ✓`);
+      }
+    }else if(act.type==="paper_config"){
+      actionType=actionType||"watch";
+      const prev=paperPortfolio||defaultPaperPortfolio();
+      let forceReset=false;
+      if(Number(act.initialCash)>=100&&!(Number(prev.initialCash)>0)){
+        paperPortfolio={...defaultPaperPortfolio(),enabled:act.enabled!==false,extendedHours:act.extendedHours!==false,style:act.style||prev.style||"平衡",initialCash:act.initialCash,cash:act.initialCash,dailyHistory:[{date:todayKey(),equity:act.initialCash}]};
+        forceReset=true;
+      }else{
+        paperPortfolio={
+          ...prev,
+          ...(typeof act.enabled==="boolean"?{enabled:act.enabled}:{}),
+          ...(typeof act.extendedHours==="boolean"?{extendedHours:act.extendedHours}:{}),
+          ...(act.style?{style:act.style}:{}),
+          ...(Number(act.initialCash)>=100&&act.initialCash!==prev.initialCash?{initialCash:act.initialCash,cash:act.initialCash,positions:[],trades:[],dailyHistory:[{date:todayKey(),equity:act.initialCash}]}:{}),
+        };
+        if(Number(act.initialCash)>=100&&act.initialCash!==prev.initialCash)forceReset=true;
+      }
+      store.set("paperPortfolio",paperPortfolio);
+      window.OneCorpFeatures?.syncRemindersToServer?.({forceResetPaper:forceReset}).catch(()=>{});
+      syncEvelynLive({autoTradeIfDue:Boolean(paperPortfolio.enabled||act.runNow),forceRunNow:Boolean(act.runNow),forceResetPaper:forceReset,silent:!act.runNow}).catch(()=>{});
+      const bits=[];
+      if(typeof act.enabled==="boolean")bits.push(act.enabled?"已開啟全自動交易":"已暫停自動交易");
+      if(typeof act.extendedHours==="boolean")bits.push(act.extendedHours?"已開24/5延長時段":"只限正盤");
+      if(act.style)bits.push(`風格：${act.style}`);
+      if(act.initialCash)bits.push(`本金 US$${fmtNum(act.initialCash,0)}`);
+      if(act.runNow)bits.push("已觸發即時評估");
+      notes.push(`Evelyn 已更新模擬倉設定：${bits.join(" · ")} ✓`);
+    }else if(act.type==="bazi_profile_update"){
+      actionType=actionType||"bazi";
+      baziProfile={
+        ...(baziProfile||defaultBaziProfile()),
+        ...(act.birthDate?{birthDate:act.birthDate}:{}),
+        ...(Number.isInteger(act.birthHour)?{birthHour:String(act.birthHour)}:{}),
+        ...(act.gender?{gender:act.gender}:{}),
+      };
+      store.set("baziProfile",baziProfile);
+      notes.push(`Master Vance 已儲存你的八字檔案（${baziProfile.birthDate||""} ${baziProfile.gender||""}命）✓`);
+    }else if(act.type==="episode_create"&&act.title){
+      actionType=actionType||"drama";
+      const ep={
+        id:Date.now(),
+        title:String(act.title).slice(0,80),
+        logline:String(act.logline||"").slice(0,260),
+        style:String(act.style||"電影感").slice(0,40),
+        totalDuration:"60s",
+        scenes:String(act.scenes||"").slice(0,600),
+      };
+      episodes=[ep,...(Array.isArray(episodes)?episodes:[])].slice(0,40);
+      store.set("episodes",episodes);
+      notes.push(`Lucas 已將新劇本「${ep.title}」存入短片分鏡庫 ✓`);
+    }else if(act.type==="pref_update"){
+      actionType=actionType||"pref";
+      if(act.budget||act.avoid||act.style){
+        memorySeed={
+          ...(memorySeed||{}),
+          ...(act.budget?{budget:act.budget}:{}),
+          ...(act.avoid?{avoid:act.avoid}:{}),
+          ...(act.style?{style:act.style}:{}),
+        };
+        store.set("memory",memorySeed);
+      }
+      if(typeof act.briefingEnabled==="boolean"||act.briefingTime){
+        const curMb=(pushPrefs&&pushPrefs.morningBriefing)||{enabled:true,time:"08:00"};
+        pushPrefs={
+          ...(pushPrefs||{}),
+          morningBriefing:{
+            enabled:typeof act.briefingEnabled==="boolean"?act.briefingEnabled:curMb.enabled!==false,
+            time:act.briefingTime||curMb.time||"08:00",
+          },
+        };
+        store.set("pushPrefs",pushPrefs);
+      }
+      if(act.forgetMemoryKeyword){
+        const kw=String(act.forgetMemoryKeyword).toLowerCase();
+        const before=agentMemories.length;
+        agentMemories=agentMemories.filter(m=>!String(m?.text||"").toLowerCase().includes(kw));
+        if(agentMemories.length!==before)store.set("agentMemories",agentMemories);
+      }
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+      notes.push(`已即時更新公司設定並同步後台 ✓`);
     }else if(act.type==="calendar"&&act.date&&act.title){
       actionType=actionType||"calendar";
       const remVal=Number.isFinite(Number(act.remindBefore))?Number(act.remindBefore):0;
@@ -793,15 +976,18 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
       actionType=actionType||"fitness";
       const tk=/^\d{4}-\d{2}-\d{2}$/.test(String(act.date||""))?String(act.date):todayKey();
       if(act.done){fitness[tk]=true;store.set("fitness",fitness)}
-      if(act.steps||act.weightKg){
+      if(act.steps||act.weightKg||act.sleepHours||act.workoutMinutes||act.workoutType){
         healthLogs[tk]=Object.assign({date:tk},healthLogs[tk]||{},{
           ...(act.steps?{steps:act.steps}:{}),
           ...(act.weightKg?{weightKg:act.weightKg}:{}),
+          ...(act.sleepHours?{sleepHours:act.sleepHours}:{}),
+          ...(act.workoutMinutes?{workoutMinutes:act.workoutMinutes}:{}),
+          ...(act.workoutType?{workoutType:act.workoutType}:{}),
           syncedAt:new Date().toLocaleString("zh-HK"),
         });
         store.set("healthLogs",healthLogs);
       }
-      notes.push(`Ryan 已記錄 ${tk===todayKey()?"今日":tk} 健康${act.done?"（已打卡 ✓）":""}${act.steps?`・${act.steps} 步`:""}${act.weightKg?`・${act.weightKg} kg`:""}`);
+      notes.push(`Ryan 已記錄 ${tk===todayKey()?"今日":tk} 健康${act.done?"（已打卡 ✓）":""}${act.steps?`・${act.steps} 步`:""}${act.weightKg?`・${act.weightKg} kg`:""}${act.sleepHours?`・睡眠 ${act.sleepHours}h`:""}${act.workoutMinutes?`・運動 ${act.workoutMinutes}分`:""}`);
     }else if(act.type==="commute_alert"&&act.alert&&act.alert.route&&act.alert.stopId){
       actionType=actionType||"bus";
       const a=act.alert;
@@ -983,7 +1169,8 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
       const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
       replyText=aiRes.text+execNote+memNote;
       task.report=replyText;
-      if(!opts?.forceStatus&&typeof aiRes.needsApproval==="boolean")needApproval=aiRes.needsApproval;
+      if(exec.actionType)needApproval=false;
+      else if(!opts?.forceStatus&&typeof aiRes.needsApproval==="boolean")needApproval=aiRes.needsApproval;
     }else{
       failed=true;
       replyText="暫時未收到後端回覆，原報告未有改動，請稍後再試一次。";
@@ -2836,6 +3023,7 @@ async function syncEvelynLive(opts={}){
         portfolio:paperPortfolio,
         watchSymbols:getAllTrackedSymbols(),
         autoTradeIfDue:opts.autoTradeIfDue!==false,
+        forceRunNow:Boolean(opts.forceRunNow),
         forceResetPaper:Boolean(opts.forceResetPaper),
       }),
     },20000);
