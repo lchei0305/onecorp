@@ -16,7 +16,7 @@ const SLIDES=[["OneCorp 點用","11 位同事坐喺辦公室，撳邊位就吩�
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))??d}catch{return d}},
  set(k,v){localStorage.setItem("onecorp:"+k,JSON.stringify(v));if(window.__onecorpFirestoreSync)window.__onecorpFirestoreSync(k,v).catch(()=>{})}};
-const defaultPaperPortfolio=()=>({enabled:false,extendedHours:true,newsPush:true,initialCash:0,cash:0,currency:"USD",style:"平衡",positions:[],trades:[],dailyHistory:[],lastRunDate:"",lastRunAt:"",lastRunMs:0,lastSession:"",lastSessionKey:"",lastSummary:""});
+const defaultPaperPortfolio=()=>({enabled:false,extendedHours:true,newsPush:true,initialCash:0,cash:0,currency:"USD",style:"平衡",positions:[],trades:[],dailyHistory:[],lastRunDate:"",lastRunAt:"",lastRunMs:0,lastSession:"",lastSessionKey:"",lastSummary:"",quotesUpdatedAt:"",quotesUpdatedMs:0});
 const defaultBaziProfile=()=>({birthDate:"",birthHour:"",gender:"男",question:"",lastChart:null,lastDaily:null,lastDailyDate:"",lastTodayPillar:""});
 let tasks=store.get("tasks",[]),drafts=store.get("drafts",[]),expenses=store.get("expenses",[]),
  watch=store.get("watch",[]),
@@ -1792,13 +1792,25 @@ function calcPaperMetrics(p){
   const init=Number(p?.initialCash)||0;
   const cash=Number(p?.cash)||0;
   const pos=Array.isArray(p?.positions)?p.positions:[];
-  let holdVal=0;
-  pos.forEach(x=>{holdVal+=(Number(x.shares)||0)*(Number(x.lastPrice)||Number(x.avgCost)||0)});
+  let holdVal=0,dayPnl=0,prevHoldVal=0,hasPrev=false;
+  pos.forEach(x=>{
+    const sh=Number(x.shares)||0;
+    const px=Number(x.lastPrice)||Number(x.avgCost)||0;
+    const prev=Number(x.prevClose)>0?Number(x.prevClose):px;
+    if(Number(x.prevClose)>0)hasPrev=true;
+    holdVal+=sh*px;
+    prevHoldVal+=sh*prev;
+    dayPnl+=sh*(px-prev);
+  });
   const equity=Math.round((cash+holdVal)*100)/100;
   const pnl=init>0?Math.round((equity-init)*100)/100:0;
   const retPct=init>0?Math.round((pnl/init)*10000)/100:0;
-  return{init,cash,holdVal:Math.round(holdVal*100)/100,equity,pnl,retPct};
+  dayPnl=Math.round(dayPnl*100)/100;
+  const prevEq=cash+prevHoldVal;
+  const dayRetPct=prevEq>0?Math.round((dayPnl/prevEq)*10000)/100:0;
+  return{init,cash,holdVal:Math.round(holdVal*100)/100,equity,pnl,retPct,dayPnl,dayRetPct,hasPrev};
 }
+let evLiveTimer=null,evLiveBusy=false,evAutoTradeBanner="",evLiveFollowTimer=null,evWatchRefreshFn=null;
 function getClientUsSession(){
   try{
     const parts=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",weekday:"short",hour:"2-digit",minute:"2-digit",hour12:false}).formatToParts(new Date());
@@ -1819,39 +1831,51 @@ function getClientUsSession(){
 function stripSessionEmoji(lbl){
   return String(lbl||"").replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu,"").trim();
 }
-function watchHtml(){
-  const p=paperPortfolio||defaultPaperPortfolio();
+function paperLiveStatsHtml(p,sess){
   const pm=calcPaperMetrics(p);
-  const sess=getClientUsSession();
   const closedTrades=(p.trades||[]).filter(t=>t.side==="SELL"&&typeof t.pnl==="number");
   const wins=closedTrades.filter(t=>t.pnl>0).length;
   const winRate=closedTrades.length?Math.round((wins/closedTrades.length)*100):null;
-  const trackedSyms=getAllTrackedSymbols();
-  const newsItems=Array.isArray(evelynNewsCache?.news)?evelynNewsCache.news:[];
-  const paperStats=pm.init>0?`
-    <div class="stat-row" style="margin:10px 0">
+  if(!(pm.init>0)){
+    return`<p class="compact-hint-row" id="evPaperStatus">${uiIcon("zap")}<span>輸入虛擬本金（例 $10,000）按「啟動模擬倉」，Evelyn 即刻全自動 24/5 買賣並即時更新升跌盈虧。</span></p>`;
+  }
+  const isRunning=Boolean(evAutoTradeBanner);
+  const dotCls=isRunning?"running":(p.enabled?"on":"");
+  const liveLabel=isRunning
+    ? `Evelyn 正在自動交易（${esc(evAutoTradeBanner)}）…`
+    : p.enabled
+      ? `自動巡盤中 · ${p.quotesUpdatedAt?`實時報價 ${esc(p.quotesUpdatedAt)}`:"連接實時報價中…"} · 每 30 秒刷新`
+      : `自動交易已暫停 · ${p.quotesUpdatedAt?`報價 ${esc(p.quotesUpdatedAt)}`:"可手動刷新"}`;
+  const thirdStat=pm.hasPrev||(p.positions||[]).length
+    ? `<div class="stat"><b class="${numCls(pm.dayPnl)}">${pm.dayPnl>=0?"+":""}${pm.dayRetPct.toFixed(2)}%</b><span>${uiIcon("activity")}今日 (${pm.dayPnl>=0?"+":"-"}$${fmtNum(Math.abs(pm.dayPnl),1)})</span></div>`
+    : `<div class="stat"><b>${winRate!==null?`${winRate}%`:`${(p.trades||[]).length} 筆`}</b><span>${winRate!==null?`${uiIcon("trophy")}已平倉勝率`:`${uiIcon("zap")}成交筆數`}</span></div>`;
+  return`
+    <div class="ev-live-strip ${isRunning?"running":""}">
+      <div class="ev-live-left"><span class="ev-live-dot ${dotCls}"></span><span>${liveLabel}</span></div>
+      <button type="button" class="ev-live-refresh" id="evLiveRefreshBtn" ${evLiveBusy?"disabled":""}>${uiIcon("refresh")}<span>${evLiveBusy?"更新中":"即時價"}</span></button>
+    </div>
+    <div class="stat-row" style="margin:8px 0">
       <div class="stat"><b>$${fmtNum(pm.equity,0)}</b><span>${uiIcon("wallet")}模擬淨值</span></div>
-      <div class="stat"><b class="${numCls(pm.pnl)}">${pm.pnl>=0?"+":""}${pm.retPct.toFixed(1)}%</b><span>${uiIcon("trend")}總回報 (${pm.pnl>=0?"+":"-"}$${fmtNum(Math.abs(pm.pnl),0)})</span></div>
-      <div class="stat"><b>${winRate!==null?`${winRate}%`:`${(p.trades||[]).length} 筆`}</b><span>${winRate!==null?`${uiIcon("trophy")}已平倉勝率`:`${uiIcon("zap")}成交筆數`}</span></div>
+      <div class="stat"><b class="${numCls(pm.pnl)}">${pm.pnl>=0?"+":""}${pm.retPct.toFixed(2)}%</b><span>${uiIcon("trend")}總盈虧 (${pm.pnl>=0?"+":"-"}$${fmtNum(Math.abs(pm.pnl),1)})</span></div>
+      ${thirdStat}
     </div>
     ${p.lastSummary?`<div class="vis-sec-card teal" style="margin:6px 0 8px"><div class="vis-sec-head"><span class="vis-icon-badge">${uiIcon("cpu")}</span><span>Evelyn 策略筆記${p.lastSession?` · ${esc(stripSessionEmoji(p.lastSession))}`:""}</span></div><div class="vis-sec-body">${esc(p.lastSummary)}</div></div>`:""}
-    <button type="button" class="primary" id="evPaperRunBtn" style="width:100%;margin-bottom:8px">${uiIcon("zap","ui-ic-inline")}立即叫 Evelyn 落單交易（${esc(sess.label)}）</button>
-    <p class="hint" id="evPaperStatus" style="margin:0 0 8px">${p.lastRunAt?`${uiIcon("clock","ui-ic-inline")}上次執行：${esc(p.lastRunAt)}`:""}</p>
     ${(p.positions||[]).length?`
-      <h4 style="margin:10px 0 6px">${uiIcon("bar","ui-ic-inline")}模擬持股（${p.positions.length} 隻 · 現金 $${fmtNum(pm.cash,0)}）</h4>
-      <table><tr><th>代號</th><th>股數</th><th>均價</th><th>現價</th><th>損益</th></tr>
+      <h4 style="margin:10px 0 6px">${uiIcon("bar","ui-ic-inline")}即時持倉盈虧（${p.positions.length} 隻 · 現金 $${fmtNum(pm.cash,0)}）</h4>
+      <table><tr><th>代號</th><th>現價／今日</th><th>均價</th><th>總盈虧</th></tr>
       ${p.positions.map(pos=>{
         const px=Number(pos.lastPrice)||Number(pos.avgCost)||0;
         const avg=Number(pos.avgCost)||0;
         const sh=Number(pos.shares)||0;
         const upnl=(px-avg)*sh;
         const upct=avg>0?((px-avg)/avg)*100:0;
-        return`<tr><td><b>${esc(pos.symbol)}</b></td><td>${fmtNum(sh,2)}</td><td>$${fmtNum(avg,2)}</td><td>$${fmtNum(px,2)}</td><td class="${numCls(upnl)}">${upnl>=0?"+":""}${fmtNum(upnl,1)}<br><small>${upct>=0?"+":""}${upct.toFixed(1)}%</small></td></tr>`;
+        const dchg=typeof pos.dayChangePct==="number"&&Number.isFinite(pos.dayChangePct)?pos.dayChangePct:null;
+        return`<tr><td><b>${esc(pos.symbol)}</b><br><small style="color:var(--muted)">${fmtNum(sh,2)} 股</small></td><td><b>$${fmtNum(px,2)}</b>${dchg!==null?`<span class="ev-sub-chg ${numCls(dchg)}">${dchg>=0?"+":""}${dchg.toFixed(2)}%</span>`:""}</td><td>$${fmtNum(avg,2)}</td><td class="${numCls(upnl)}"><b>${upnl>=0?"+":"-"}$${fmtNum(Math.abs(upnl),1)}</b><br><small>${upct>=0?"+":""}${upct.toFixed(1)}%</small></td></tr>`;
       }).join("")}</table>`
-      :`<p class="compact-hint-row">${uiIcon("clock")}<span>未有持股，撳上面掣或等下個美股時段自動建倉。</span></p>`}
+      :`<p class="compact-hint-row">${uiIcon("clock")}<span>${p.enabled?(sess.cls==="weekend"?"週末休市中，開夜盤／盤前會自動建倉。":"Evelyn 會自動分析市況並建倉，無需手動操作。"):"未有持股，開啟上面「全自動交易」即可自動建倉。"}</span></p>`}
     ${(p.trades||[]).length?`
       <details class="conv" style="margin-top:8px" open>
-        <summary>${uiIcon("list","ui-ic-inline")}交易戰績（最近 ${Math.min(12,p.trades.length)} 筆・跟單參考）</summary>
+        <summary>${uiIcon("list","ui-ic-inline")}自動交易戰績（最近 ${Math.min(12,p.trades.length)} 筆・跟單參考）</summary>
         ${p.trades.slice(0,12).map(tr=>{
           const slbl=stripSessionEmoji(tr.sessionLabel);
           return`<div class="be-news-item">
@@ -1861,8 +1885,17 @@ function watchHtml(){
           ${typeof tr.pnl==="number"?`<span class="${numCls(tr.pnl)}" style="margin-left:6px;font-weight:700">${tr.pnl>=0?"+":""}$${fmtNum(tr.pnl,2)}</span>`:""}
           <small>${esc(tr.date||"")}｜${esc(tr.reason||"")}</small>
         </div>`}).join("")}
-      </details>`:""}`
-    :`<p class="compact-hint-row" id="evPaperStatus">${uiIcon("zap")}<span>輸入虛擬本金（例 $10,000），Evelyn 即刻 24/5 自動模擬買賣。</span></p>`;
+      </details>`:""}
+    <p class="hint" id="evPaperStatus" style="margin:8px 0 4px">${p.lastRunAt?`${uiIcon("clock","ui-ic-inline")}上次自動評估：${esc(p.lastRunAt)} · 下次每小時／異動自動執行`:""}</p>
+    <button type="button" class="ev-manual-btn" id="evPaperRunBtn">${uiIcon("zap","ui-ic-inline")}手動即時再評估一次（平時自動買賣無需撳）</button>`;
+}
+function watchHtml(){
+  const p=paperPortfolio||defaultPaperPortfolio();
+  const pm=calcPaperMetrics(p);
+  const sess=getClientUsSession();
+  const trackedSyms=getAllTrackedSymbols();
+  const newsItems=Array.isArray(evelynNewsCache?.news)?evelynNewsCache.news:[];
+  const paperStats=`<div id="evPaperLiveWrap">${paperLiveStatsHtml(p,sess)}</div>`;
 
   return`<button class="primary" data-goto-be="1" style="width:100%;margin-bottom:10px">${uiIcon("target","ui-ic-inline")}解套追蹤（Evelyn × Marcus × Claire）</button>
 
@@ -2706,10 +2739,143 @@ function bindMoney(refresh){
     if(String(editingExpId)===String(b.dataset.delExp))editingExpId=null;
     expenses=expenses.filter(e=>e.id!=b.dataset.delExp);store.set("expenses",expenses);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderAll();refresh()});
 }
+function updatePaperLiveDom(){
+  const wrap=document.getElementById("evPaperLiveWrap");
+  if(!wrap)return;
+  wrap.innerHTML=paperLiveStatsHtml(paperPortfolio||defaultPaperPortfolio(),getClientUsSession());
+  bindPaperLiveInnerButtons();
+}
+function bindPaperLiveInnerButtons(){
+  const refBtn=$("#evLiveRefreshBtn");
+  if(refBtn)refBtn.onclick=()=>syncEvelynLive({autoTradeIfDue:true,silent:false});
+  const paperRun=$("#evPaperRunBtn");
+  if(paperRun)paperRun.onclick=async()=>{
+    const st=$("#evPaperStatus");
+    paperRun.disabled=true;
+    paperRun.textContent="✓ 已發出・Evelyn 分析交易中…";
+    showSentToast("✓ 已發出給 Evelyn 立即評估買賣");
+    if(st)st.textContent="✓ 已發出請求！正讀取實時美股報價同新聞，由 Evelyn 評估落單…";
+    try{
+      const headers={"Content-Type":"application/json"};
+      if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
+      const r=await fetchWithTimeout("/api/evelyn/paper-trade",{method:"POST",headers,body:JSON.stringify({portfolio:paperPortfolio,watchSymbols:getAllTrackedSymbols(),pushNotify:true})},45000);
+      const data=await r.json().catch(()=>({}));
+      if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
+      paperPortfolio=Object.assign(defaultPaperPortfolio(),data.portfolio||{});
+      evAutoTradeBanner="";
+      store.set("paperPortfolio",paperPortfolio);
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+      renderAll();
+      updatePaperLiveDom();
+      const st2=$("#evPaperStatus");
+      if(st2)st2.textContent=data.executedTrades?.length?`Evelyn 已執行 ${data.executedTrades.length} 筆模擬買賣（淨值 US$${fmtNum(data.totalEquity,2)}）！`:"Evelyn 今次決定按兵不動，繼續自動監察市況。";
+    }catch(e){
+      if(st)st.textContent="執行失敗："+(e?.message||"請確認已登入雲端帳號後再試。");
+    }finally{
+      if(paperRun.isConnected){paperRun.disabled=false;paperRun.innerHTML=`${uiIcon("zap","ui-ic-inline")}手動即時再評估一次（平時自動買賣無需撳）`}
+    }
+  };
+}
+async function syncEvelynLive(opts={}){
+  if(evLiveBusy)return;
+  if(!paperPortfolio||!(Number(paperPortfolio.initialCash)>0))return;
+  if(typeof window.__onecorpIsVerifiedOwner==="function"&&!window.__onecorpIsVerifiedOwner())return;
+  evLiveBusy=true;
+  const refBtn=$("#evLiveRefreshBtn");
+  if(refBtn)refBtn.disabled=true;
+  try{
+    const headers={"Content-Type":"application/json"};
+    if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
+    const prevRunMs=Number(paperPortfolio.lastRunMs||0);
+    const prevTradesLen=(paperPortfolio.trades||[]).length;
+    const r=await fetchWithTimeout("/api/evelyn/paper-live",{
+      method:"POST",
+      headers,
+      body:JSON.stringify({
+        portfolio:paperPortfolio,
+        watchSymbols:getAllTrackedSymbols(),
+        autoTradeIfDue:opts.autoTradeIfDue!==false,
+        forceResetPaper:Boolean(opts.forceResetPaper),
+      }),
+    },20000);
+    const data=await r.json().catch(()=>({}));
+    if(!r.ok||!data.ok)return;
+    if(data.portfolio&&typeof data.portfolio==="object"){
+      const nextP=Object.assign(defaultPaperPortfolio(),data.portfolio);
+      const tradesChanged=Number(nextP.lastRunMs||0)>prevRunMs||(nextP.trades||[]).length!==prevTradesLen||Boolean(data.serverNewer);
+      paperPortfolio=nextP;
+      if(tradesChanged){
+        store.set("paperPortfolio",paperPortfolio);
+        if(!opts.silent&&(nextP.trades||[]).length>prevTradesLen){
+          const newest=nextP.trades[0];
+          if(newest)showSentToast(`Evelyn 自動${newest.side==="BUY"?"買入":"賣出"} ${newest.symbol} @ $${fmtNum(newest.price,2)}`);
+        }
+      }else{
+        try{localStorage.setItem("onecorp:paperPortfolio",JSON.stringify(paperPortfolio))}catch{}
+      }
+    }
+    if(data.quotes&&typeof data.quotes==="object"&&watch.length){
+      let watchChanged=false;
+      for(const w of watch){
+        const q=data.quotes[String(w.code||"").trim().toUpperCase()];
+        if(q&&q.price>0){
+          w.rawPrice=q.price;
+          w.price=`US$${fmtNum(q.price,2)} (${q.changePct>=0?"+":""}${Number(q.changePct||0).toFixed(2)}%)`;
+          w.changePct=q.changePct;
+          if(q.prevClose>0)w.prevClose=q.prevClose;
+          w.source=q.source||w.source||"實時";
+          w.at=data.metrics?.updatedAt||new Date().toLocaleTimeString("zh-HK",{hour12:false});
+          watchChanged=true;
+        }
+      }
+      if(watchChanged){try{localStorage.setItem("onecorp:watch",JSON.stringify(watch))}catch{}}
+    }
+    if(data.autoTradeStarted||data.autoTradeRunning){
+      evAutoTradeBanner=data.autoTradeReason||evAutoTradeBanner||"自動分析落單中";
+      if(evLiveFollowTimer)clearTimeout(evLiveFollowTimer);
+      evLiveFollowTimer=setTimeout(()=>{
+        syncEvelynLive({autoTradeIfDue:false,silent:false}).catch(()=>{});
+      },8500);
+    }else{
+      evAutoTradeBanner="";
+    }
+    updatePaperLiveDom();
+    if(typeof renderAll==="function"){
+      const gEl=$("#todayGlanceBar");
+      if(gEl&&paperPortfolio&&Number(paperPortfolio.initialCash)>0){
+        const pm=calcPaperMetrics(paperPortfolio);
+        const gv=gEl.querySelector("#glancePaperBtn .glance-v");
+        const gs=gEl.querySelector("#glancePaperBtn .glance-sub");
+        if(gv){gv.textContent=`${pm.retPct>=0?"+":""}${pm.retPct.toFixed(1)}%`;gv.className=`glance-v ${pm.retPct>=0?"pos":"neg"}`}
+        if(gs)gs.textContent=`US$${pm.equity.toFixed(0)}`;
+      }
+    }
+    if(!opts.silent&&!data.autoTradeStarted)showSentToast("✓ 已更新實時報價與盈虧");
+  }catch{
+  }finally{
+    evLiveBusy=false;
+    const rb=$("#evLiveRefreshBtn");
+    if(rb)rb.disabled=false;
+  }
+}
+function startEvelynLivePolling(){
+  if(evLiveTimer){clearInterval(evLiveTimer);evLiveTimer=null}
+  if(paperPortfolio&&Number(paperPortfolio.initialCash)>0){
+    syncEvelynLive({autoTradeIfDue:true,silent:true}).catch(()=>{});
+  }
+  evLiveTimer=setInterval(()=>{
+    if(!document.getElementById("evPaperLiveWrap")){
+      clearInterval(evLiveTimer);evLiveTimer=null;return;
+    }
+    if(document.visibilityState!=="visible")return;
+    syncEvelynLive({autoTradeIfDue:true,silent:true}).catch(()=>{});
+  },30000);
+}
 function bindWatch(refresh){
+  evWatchRefreshFn=refresh;
   $$("[data-goto-be]").forEach(b=>b.onclick=openBreakevenTab);
   const fb=$("#finnhubBtn");if(fb)fb.onclick=refreshFinnhub;
-  const syncServer=()=>window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+  const syncServer=o=>window.OneCorpFeatures?.syncRemindersToServer?.(o).catch(()=>{});
   const resetBtn=$("#evPaperResetBtn");
   if(resetBtn)resetBtn.onclick=()=>{
     const amt=Number(String($("#evPaperInit")?.value||"").replace(/[^\d.]/g,""));
@@ -2731,8 +2897,9 @@ function bindWatch(refresh){
       dailyHistory:[{date:todayKey(),equity:Math.round(amt*100)/100}],
     };
     store.set("paperPortfolio",paperPortfolio);
-    syncServer();
+    syncServer({forceResetPaper:true});
     renderAll();refresh();
+    syncEvelynLive({autoTradeIfDue:true,forceResetPaper:true,silent:false}).catch(()=>{});
   };
   const styleBtn=$("#evPaperStyleBtn");
   if(styleBtn)styleBtn.onclick=()=>{
@@ -2751,8 +2918,9 @@ function bindWatch(refresh){
     paperPortfolio={...paperPortfolio,enabled:next};
     store.set("paperPortfolio",paperPortfolio);
     syncServer();
-    showSentToast(next?"✓ 已開啟 Evelyn 自動交易（無需批准）":"已暫停 Evelyn 自動交易");
+    showSentToast(next?"✓ 已開啟 Evelyn 全自動交易（無需手動撳）":"已暫停 Evelyn 自動交易");
     refresh();
+    if(next)syncEvelynLive({autoTradeIfDue:true,silent:true}).catch(()=>{});
   };
   const paperExtToggle=$("#evPaperExtToggle");
   if(paperExtToggle)paperExtToggle.onclick=()=>{
@@ -2762,32 +2930,10 @@ function bindWatch(refresh){
     syncServer();
     showSentToast(next?"✓ 已開啟盤前・盤中・盤後・夜盤 24/5 自動交易":"已切換為只限美股正盤自動交易");
     refresh();
+    if(paperPortfolio.enabled)syncEvelynLive({autoTradeIfDue:true,silent:true}).catch(()=>{});
   };
-  const paperRun=$("#evPaperRunBtn");
-  if(paperRun)paperRun.onclick=async()=>{
-    const st=$("#evPaperStatus");
-    paperRun.disabled=true;
-    paperRun.textContent="✓ 已發出・Evelyn 分析交易中…";
-    showSentToast("✓ 已發出給 Evelyn 執行模擬買賣");
-    if(st)st.textContent="✓ 已發出請求！正從 Finnhub 讀取實時美股報價同新聞，再由 Evelyn 落單…";
-    try{
-      const headers={"Content-Type":"application/json"};
-      if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
-      const r=await fetchWithTimeout("/api/evelyn/paper-trade",{method:"POST",headers,body:JSON.stringify({portfolio:paperPortfolio,watchSymbols:getAllTrackedSymbols(),pushNotify:true})},45000);
-      const data=await r.json().catch(()=>({}));
-      if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
-      paperPortfolio=Object.assign(defaultPaperPortfolio(),data.portfolio||{});
-      store.set("paperPortfolio",paperPortfolio);
-      syncServer();
-      renderAll();refresh();
-      const st2=$("#evPaperStatus");
-      if(st2)st2.textContent=data.executedTrades?.length?`Evelyn 已執行 ${data.executedTrades.length} 筆模擬買賣（淨值 US$${fmtNum(data.totalEquity,2)}）！`:"Evelyn 今次決定按兵不動，繼續觀察市況。";
-    }catch(e){
-      if(st)st.textContent="執行失敗："+(e?.message||"請確認已登入雲端帳號後再試。");
-    }finally{
-      if(paperRun.isConnected){paperRun.disabled=false;paperRun.textContent="立即叫 Evelyn 執行一次模擬買賣"}
-    }
-  };
+  bindPaperLiveInnerButtons();
+  startEvelynLivePolling();
   const newsToggle=$("#evNewsPushToggle");
   if(newsToggle)newsToggle.onclick=()=>{
     paperPortfolio={...paperPortfolio,newsPush:!(paperPortfolio.newsPush!==false)};
@@ -3602,14 +3748,20 @@ window.__onecorpMergePendingDrafts=incoming=>{
 };
 window.__onecorpGetWatchSymbols=()=>getAllTrackedSymbols();
 window.__onecorpGetPaperPortfolio=()=>paperPortfolio;
+window.__onecorpSyncEvelynLive=()=>syncEvelynLive({autoTradeIfDue:true,silent:true});
 window.__onecorpMergePendingPaper=incoming=>{
   if(!incoming||typeof incoming!=="object")return false;
   if(!(Number(incoming.initialCash)>0))return false;
+  const curMs=Number(paperPortfolio?.lastRunMs||0);
+  const incMs=Number(incoming.lastRunMs||0);
+  const curTrades=(paperPortfolio?.trades||[]).length;
+  const incTrades=Array.isArray(incoming.trades)?incoming.trades.length:0;
   const curDate=String(paperPortfolio?.lastRunDate||"");
   const incDate=String(incoming.lastRunDate||"");
-  if(!curDate||incDate>=curDate){
+  if(incMs>curMs||(incMs===curMs&&incTrades>curTrades)||(!curMs&&(!curDate||incDate>=curDate))){
     paperPortfolio=Object.assign(defaultPaperPortfolio(),incoming);
     store.set("paperPortfolio",paperPortfolio);
+    updatePaperLiveDom();
     return true;
   }
   return false;

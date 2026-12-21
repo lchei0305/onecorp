@@ -1683,7 +1683,7 @@
     return merged.morningBriefing;
   }
 
-  async function syncRemindersToServer() {
+  async function syncRemindersToServer(opts) {
     if (typeof window.__onecorpIsVerifiedOwner !== "function" || !window.__onecorpIsVerifiedOwner()) return;
     const calendar = getCalendarEvents();
     const duties = typeof window.__onecorpGetDuties === "function" ? window.__onecorpGetDuties() : [];
@@ -1693,10 +1693,25 @@
     const morningBriefing = getMorningBriefingPrefs();
     const budgetStats = typeof window.__onecorpGetBudgetStats === "function" ? window.__onecorpGetBudgetStats() : null;
     const priceAlerts = typeof window.__onecorpGetPriceAlerts === "function" ? window.__onecorpGetPriceAlerts() : [];
-    await apiJson("/api/push/sync-reminders", {
+    const resp = await apiJson("/api/push/sync-reminders", {
       method: "POST",
-      body: { calendar, duties, commuteAlerts, watchSymbols, paperPortfolio, morningBriefing, budgetStats, priceAlerts },
+      body: {
+        calendar,
+        duties,
+        commuteAlerts,
+        watchSymbols,
+        paperPortfolio,
+        morningBriefing,
+        budgetStats,
+        priceAlerts,
+        forceResetPaper: Boolean(opts && opts.forceResetPaper),
+      },
     });
+    if (resp && resp.serverPaperNewer && resp.paperPortfolio && typeof window.__onecorpMergePendingPaper === "function") {
+      if (window.__onecorpMergePendingPaper(resp.paperPortfolio) && typeof window.__onecorpRenderAll === "function") {
+        window.__onecorpRenderAll();
+      }
+    }
   }
 
   function openCalendarEventSheet(initial) {
@@ -2753,6 +2768,9 @@
     }
     await pullServerPending(Boolean(forcePull));
     await syncRemindersToServer().catch(() => {});
+    if (typeof window.__onecorpSyncEvelynLive === "function") {
+      window.__onecorpSyncEvelynLive().catch(() => {});
+    }
   }
 
   window.addEventListener("onecorp-auth-ready", async () => {

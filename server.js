@@ -3171,9 +3171,17 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
       ).slice(0, 20)
     : (Array.isArray(existing.watchSymbols) ? existing.watchSymbols : []);
 
-  const paperPortfolio = body.paperPortfolio && typeof body.paperPortfolio === 'object'
+  const existingPaper = existing.paperPortfolio && typeof existing.paperPortfolio === 'object'
+    ? sanitizePaperPortfolio(existing.paperPortfolio)
+    : null;
+  const incomingPaper = body.paperPortfolio && typeof body.paperPortfolio === 'object'
     ? sanitizePaperPortfolio(body.paperPortfolio)
-    : (existing.paperPortfolio && typeof existing.paperPortfolio === 'object' ? existing.paperPortfolio : null);
+    : null;
+  const { merged: paperPortfolio, serverNewer: serverPaperNewer } = mergePaperPortfoliosSafe(
+    existingPaper,
+    incomingPaper,
+    Boolean(body.forceResetPaper)
+  );
 
   const rawMb = body.morningBriefing && typeof body.morningBriefing === 'object' ? body.morningBriefing : null;
   const morningBriefing = rawMb
@@ -3237,6 +3245,7 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
     watchSymbolsCount: watchSymbols.length,
     priceAlertsCount: priceAlerts.length,
     morningBriefing,
+    ...(serverPaperNewer && paperPortfolio ? { serverPaperNewer: true, paperPortfolio } : {}),
   });
 });
 
@@ -3582,32 +3591,30 @@ async function runCronChecks({ source = 'external' } = {}) {
       }
     }
 
-    // 5) Evelyn 24/5 automatic virtual paper-trading cycle (Pre-market, Regular, After-hours, Overnight — NO approval required)
+    // 5) Evelyn 24/5 automatic virtual paper-trading & live mark-to-market cycle (NO manual tap or approval required)
     let paperRan = false;
     let updatedPaper = paperState;
     const usSession = getUsMarketSession(nowUtcMs);
-    const allowExtended = paperState ? paperState.extendedHours !== false : true;
-    const sessionAllowed = allowExtended
-      ? usSession.isTradeable
-      : usSession.session === 'REGULAR';
-    const sessionKey = `${usSession.usDate}:${usSession.session}`;
-    const minCooldownOk = !paperState?.lastRunMs || (nowUtcMs - paperState.lastRunMs) >= 150 * 60 * 1000;
-    if (
-      paperState &&
-      paperState.enabled &&
-      paperState.initialCash > 0 &&
-      sessionAllowed &&
-      minCooldownOk &&
-      paperState.lastSessionKey !== sessionKey &&
-      !sentMap[`paper:${sessionKey}`] &&
-      getGeminiClient()
-    ) {
+    if (updatedPaper && updatedPaper.initialCash > 0 && updatedPaper.positions.length && shouldCheckFinnhub) {
+      try {
+        const liveMark = await markPortfolioLiveQuotes(updatedPaper, [], usSession);
+        if (liveMark && liveMark.portfolio) {
+          updatedPaper = liveMark.portfolio;
+        }
+      } catch (err) {
+        console.warn('Cron Evelyn mark-to-market warning:', err?.message || err);
+      }
+    }
+    const autoDecision = shouldEvelynAutoTrade(updatedPaper, usSession, nowUtcMs);
+    if (autoDecision.shouldRun && !evelynPaperRunning && getGeminiClient()) {
+      evelynPaperRunning = true;
       try {
         const cycle = await runEvelynPaperCycle({
-          portfolio: paperState,
+          portfolio: updatedPaper,
           watchSymbols,
           hkDate,
           sessionInfo: usSession,
+          autoReason: autoDecision.reason,
         });
         if (cycle && cycle.portfolio) {
           paperRan = true;
@@ -3623,16 +3630,20 @@ async function runCronChecks({ source = 'external' } = {}) {
           const tradeSummary = cycle.executedTrades.length
             ? cycle.executedTrades.map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`).join('；')
             : `${usSession.label}觀望／維持倉位`;
-          const r = await dispatchWebPush({
-            title: `Evelyn ${sessTag}自動交易（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
-            body: `${tradeSummary}｜淨值 US$${cycle.totalEquity.toFixed(2)}`,
-            url: '/?view=tools&tool=watch',
-          });
-          if (r.sent > 0) sentCount += r.sent;
-          sentMap[`paper:${sessionKey}`] = nowUtcMs;
+          if (cycle.executedTrades.length || !sentMap[`paper:${usSession.usDate}:${usSession.session}`]) {
+            const r = await dispatchWebPush({
+              title: `Evelyn ${sessTag}自動交易（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
+              body: `${tradeSummary}｜淨值 US$${cycle.totalEquity.toFixed(2)}`,
+              url: '/?view=tools&tool=watch',
+            });
+            if (r.sent > 0) sentCount += r.sent;
+          }
+          sentMap[`paper:${usSession.usDate}:${usSession.session}`] = nowUtcMs;
         }
       } catch (err) {
         console.error('Cron Evelyn paper-trade error:', err?.message || err);
+      } finally {
+        evelynPaperRunning = false;
       }
     }
 
@@ -3722,6 +3733,13 @@ function sanitizePaperPortfolio(raw) {
           shares: Math.round(Number(p.shares) * 10000) / 10000,
           avgCost: Math.max(0.01, Math.round(Number(p.avgCost) * 100) / 100),
           lastPrice: Math.max(0.01, Math.round((Number(p.lastPrice) || Number(p.avgCost) || 1) * 100) / 100),
+          prevClose: Number.isFinite(Number(p.prevClose)) && Number(p.prevClose) > 0
+            ? Math.round(Number(p.prevClose) * 100) / 100
+            : null,
+          dayChangePct: Number.isFinite(Number(p.dayChangePct))
+            ? Math.round(Number(p.dayChangePct) * 100) / 100
+            : null,
+          priceSource: String(p.priceSource || '').slice(0, 32),
           updatedAt: String(p.updatedAt || '').slice(0, 40),
         }))
     : [];
@@ -3765,6 +3783,150 @@ function sanitizePaperPortfolio(raw) {
     lastSession: String(src.lastSession || '').slice(0, 24),
     lastSessionKey: String(src.lastSessionKey || '').slice(0, 32),
     lastSummary: String(src.lastSummary || '').slice(0, 600),
+    quotesUpdatedAt: String(src.quotesUpdatedAt || '').slice(0, 40),
+    quotesUpdatedMs: Number(src.quotesUpdatedMs) || 0,
+  };
+}
+
+let evelynPaperRunning = false;
+
+function mergePaperPortfoliosSafe(serverPaper, clientPaper, forceReset = false) {
+  if (forceReset && clientPaper) return { merged: clientPaper, serverNewer: false };
+  if (!serverPaper && !clientPaper) return { merged: null, serverNewer: false };
+  if (!serverPaper) return { merged: clientPaper, serverNewer: false };
+  if (!clientPaper) return { merged: serverPaper, serverNewer: true };
+  if (clientPaper.initialCash > 0 && serverPaper.initialCash <= 0) {
+    return { merged: clientPaper, serverNewer: false };
+  }
+  const srvRun = Number(serverPaper.lastRunMs || 0);
+  const cliRun = Number(clientPaper.lastRunMs || 0);
+  const srvTrades = Array.isArray(serverPaper.trades) ? serverPaper.trades.length : 0;
+  const cliTrades = Array.isArray(clientPaper.trades) ? clientPaper.trades.length : 0;
+  if (srvRun > cliRun || (srvRun === cliRun && srvTrades > cliTrades)) {
+    return {
+      merged: {
+        ...serverPaper,
+        enabled: clientPaper.enabled,
+        extendedHours: clientPaper.extendedHours,
+        newsPush: clientPaper.newsPush,
+        style: clientPaper.style,
+      },
+      serverNewer: true,
+    };
+  }
+  return { merged: clientPaper, serverNewer: false };
+}
+
+function shouldEvelynAutoTrade(paperState, usSession, nowUtcMs = Date.now()) {
+  if (!paperState || !paperState.enabled || !(paperState.initialCash > 0)) {
+    return { shouldRun: false, reason: '未啟用自動交易' };
+  }
+  const allowExtended = paperState.extendedHours !== false;
+  const sessionAllowed = allowExtended ? usSession.isTradeable : usSession.session === 'REGULAR';
+  if (!sessionAllowed) {
+    return { shouldRun: false, reason: `${usSession.label}休市中` };
+  }
+  const lastMs = Number(paperState.lastRunMs || 0);
+  const elapsedMs = lastMs > 0 ? Math.max(0, nowUtcMs - lastMs) : Infinity;
+  const sessionKey = `${usSession.usDate}:${usSession.session}`;
+
+  // 1) Empty positions with cash -> open initial positions immediately (10-min anti-loop guard)
+  if ((!paperState.positions || paperState.positions.length === 0) && paperState.cash >= 100 && elapsedMs >= 10 * 60 * 1000) {
+    return { shouldRun: true, reason: '首次自動建倉' };
+  }
+  // 2) Entered a new trading session (Pre -> Regular -> After -> Overnight)
+  if (paperState.lastSessionKey !== sessionKey && elapsedMs >= 25 * 60 * 1000) {
+    return { shouldRun: true, reason: `進入${usSession.label}自動巡盤` };
+  }
+  // 3) Significant intraday / position move trigger (>= +8% take-profit, <= -5% stop-loss, or >= 4.5% daily swing)
+  if (elapsedMs >= 20 * 60 * 1000 && Array.isArray(paperState.positions)) {
+    for (const pos of paperState.positions) {
+      const avg = Number(pos.avgCost) || 0;
+      const px = Number(pos.lastPrice) || 0;
+      const posRet = avg > 0 && px > 0 ? ((px - avg) / avg) * 100 : 0;
+      const dayChg = Math.abs(Number(pos.dayChangePct) || 0);
+      if (posRet >= 8 || posRet <= -5 || dayChg >= 4.5) {
+        return { shouldRun: true, reason: `${pos.symbol} 價格異動自動止盈／風控` };
+      }
+    }
+  }
+  // 4) Regular hourly autonomous patrol while market is active
+  if (elapsedMs >= 60 * 60 * 1000) {
+    return { shouldRun: true, reason: `${usSession.label}定時自動巡盤` };
+  }
+  return { shouldRun: false, reason: '監察中，未到下輪調倉條件' };
+}
+
+async function markPortfolioLiveQuotes(portfolio, extraSymbols = [], sessionInfo = null) {
+  const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
+  const activeSession = sessionInfo || getUsMarketSession(Date.now());
+  const p = sanitizePaperPortfolio(portfolio);
+  const symSet = new Set();
+  for (const pos of p.positions) symSet.add(pos.symbol);
+  for (const s of (Array.isArray(extraSymbols) ? extraSymbols : [])) {
+    const clean = String(s || '').trim().toUpperCase();
+    if (/^[A-Z0-9.\-]{1,12}$/.test(clean)) symSet.add(clean);
+  }
+  const symbols = Array.from(symSet).slice(0, 14);
+  const quotes = {};
+  if (symbols.length) {
+    const results = await Promise.allSettled(symbols.map((s) => fetchExtendedUsQuote(s, fhKey, activeSession)));
+    results.forEach((res) => {
+      if (res.status === 'fulfilled' && res.value && res.value.price > 0) {
+        quotes[res.value.symbol] = res.value;
+      }
+    });
+  }
+  const nowMs = Date.now();
+  const nowHk = new Date(nowMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false });
+  const hkDate = new Date(nowMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  let holdingsValue = 0;
+  let dayPnl = 0;
+  let prevHoldingsValue = 0;
+  for (const pos of p.positions) {
+    const q = quotes[pos.symbol];
+    if (q && q.price > 0) {
+      pos.lastPrice = q.price;
+      pos.prevClose = q.prevClose > 0 ? q.prevClose : (pos.prevClose || q.price);
+      pos.dayChangePct = Number.isFinite(Number(q.changePct)) ? Math.round(Number(q.changePct) * 100) / 100 : 0;
+      pos.priceSource = q.source || '實時報價';
+      pos.updatedAt = nowHk;
+    }
+    const px = Number(pos.lastPrice) || Number(pos.avgCost) || 0;
+    const prev = Number(pos.prevClose) || px;
+    const sh = Number(pos.shares) || 0;
+    holdingsValue += px * sh;
+    prevHoldingsValue += prev * sh;
+    dayPnl += (px - prev) * sh;
+  }
+  holdingsValue = Math.round(holdingsValue * 100) / 100;
+  dayPnl = Math.round(dayPnl * 100) / 100;
+  const totalEquity = Math.round((p.cash + holdingsValue) * 100) / 100;
+  const totalPnl = p.initialCash > 0 ? Math.round((totalEquity - p.initialCash) * 100) / 100 : 0;
+  const totalRetPct = p.initialCash > 0 ? Math.round((totalPnl / p.initialCash) * 10000) / 100 : 0;
+  const prevEquity = p.cash + prevHoldingsValue;
+  const dayRetPct = prevEquity > 0 ? Math.round((dayPnl / prevEquity) * 10000) / 100 : 0;
+  p.quotesUpdatedAt = nowHk;
+  p.quotesUpdatedMs = nowMs;
+  if (p.initialCash > 0) {
+    const histIdx = p.dailyHistory.findIndex((h) => h.date === hkDate);
+    if (histIdx >= 0) p.dailyHistory[histIdx].equity = totalEquity;
+    else p.dailyHistory.push({ date: hkDate, equity: totalEquity });
+    p.dailyHistory = p.dailyHistory.slice(-90);
+  }
+  return {
+    portfolio: p,
+    quotes,
+    session: activeSession,
+    metrics: {
+      holdingsValue,
+      totalEquity,
+      totalPnl,
+      totalRetPct,
+      dayPnl,
+      dayRetPct,
+      updatedAt: nowHk,
+    },
   };
 }
 
@@ -3906,10 +4068,14 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
   }
 
   const nowHk = new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' });
+  const nowHkTime = new Date().toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false });
   for (const pos of p.positions) {
     if (quotes[pos.symbol]) {
       pos.lastPrice = quotes[pos.symbol].price;
-      pos.updatedAt = nowHk;
+      pos.prevClose = quotes[pos.symbol].prevClose || pos.prevClose || quotes[pos.symbol].price;
+      pos.dayChangePct = Number.isFinite(Number(quotes[pos.symbol].changePct)) ? quotes[pos.symbol].changePct : 0;
+      pos.priceSource = quotes[pos.symbol].source || '實時報價';
+      pos.updatedAt = nowHkTime;
     }
   }
 
@@ -4037,14 +4203,20 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
         existing.avgCost = Math.round(((existing.shares * existing.avgCost + actualCost) / totShares) * 100) / 100;
         existing.shares = totShares;
         existing.lastPrice = q.price;
-        existing.updatedAt = nowHk;
+        existing.prevClose = q.prevClose || existing.prevClose || q.price;
+        existing.dayChangePct = Number.isFinite(Number(q.changePct)) ? q.changePct : 0;
+        existing.priceSource = q.source || '實時報價';
+        existing.updatedAt = nowHkTime;
       } else {
         p.positions.push({
           symbol: sym,
           shares: buyShares,
           avgCost: q.price,
           lastPrice: q.price,
-          updatedAt: nowHk,
+          prevClose: q.prevClose || q.price,
+          dayChangePct: Number.isFinite(Number(q.changePct)) ? q.changePct : 0,
+          priceSource: q.source || '實時報價',
+          updatedAt: nowHkTime,
         });
       }
       const tr = {
@@ -4070,6 +4242,8 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
   p.lastRunDate = hkDate;
   p.lastRunAt = nowHk;
   p.lastRunMs = Date.now();
+  p.quotesUpdatedAt = nowHkTime;
+  p.quotesUpdatedMs = p.lastRunMs;
   p.lastSession = activeSession.label;
   p.lastSessionKey = `${activeSession.usDate}:${activeSession.session}`;
   p.lastSummary = String(decision.summary || (executedTrades.length ? `已完成${activeSession.label}模擬買賣調整。` : `${activeSession.label}觀望，維持現有倉位。`)).slice(0, 500);
@@ -4081,11 +4255,97 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
   return { portfolio: p, executedTrades, totalEquity, holdingsValue, session: activeSession };
 }
 
+app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const watchSymbols = Array.isArray(body.watchSymbols) ? body.watchSymbols : [];
+  const sessionInfo = getUsMarketSession(Date.now());
+  try {
+    const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+    const existingPaper = state.paperPortfolio && typeof state.paperPortfolio === 'object'
+      ? sanitizePaperPortfolio(state.paperPortfolio)
+      : null;
+    const incomingPaper = body.portfolio && typeof body.portfolio === 'object'
+      ? sanitizePaperPortfolio(body.portfolio)
+      : null;
+    const { merged, serverNewer } = mergePaperPortfoliosSafe(existingPaper, incomingPaper, Boolean(body.forceResetPaper));
+    if (!merged) {
+      return res.json({ ok: true, portfolio: null, quotes: {}, session: sessionInfo, autoTradeStarted: false });
+    }
+    const live = await markPortfolioLiveQuotes(merged, watchSymbols, sessionInfo);
+    writeRuntimeJson('reminders.json', { ...state, paperPortfolio: live.portfolio });
+
+    let autoTradeStarted = false;
+    let autoTradeReason = '';
+    const autoTradeIfDue = body.autoTradeIfDue !== false;
+    const autoCheck = shouldEvelynAutoTrade(live.portfolio, sessionInfo, Date.now());
+    if (autoTradeIfDue && autoCheck.shouldRun && !evelynPaperRunning && getGeminiClient()) {
+      autoTradeStarted = true;
+      autoTradeReason = autoCheck.reason;
+      evelynPaperRunning = true;
+      const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+      const runPortfolio = live.portfolio;
+      runEvelynPaperCycle({
+        portfolio: runPortfolio,
+        watchSymbols,
+        hkDate,
+        sessionInfo,
+      })
+        .then((cycle) => {
+          if (!cycle || !cycle.portfolio) return;
+          const latestState = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+          writeRuntimeJson('reminders.json', { ...latestState, paperPortfolio: cycle.portfolio });
+          const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+          pending.paperPortfolio = cycle.portfolio;
+          writeRuntimeJson('pending.json', pending);
+          if (cycle.executedTrades.length) {
+            const retPct = cycle.portfolio.initialCash > 0
+              ? (((cycle.totalEquity - cycle.portfolio.initialCash) / cycle.portfolio.initialCash) * 100).toFixed(2)
+              : '0.00';
+            const tradeStr = cycle.executedTrades
+              .map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`)
+              .join('；');
+            dispatchWebPush({
+              title: `Evelyn ${sessionInfo.label}自動交易（${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
+              body: `${tradeStr}｜淨值 US$${cycle.totalEquity.toFixed(2)}`,
+              url: '/?view=tools&tool=watch',
+            }).catch(() => {});
+          }
+        })
+        .catch((err) => {
+          console.error('Background Evelyn auto paper-trade error:', err?.message || err);
+        })
+        .finally(() => {
+          evelynPaperRunning = false;
+        });
+    }
+
+    return res.json({
+      ok: true,
+      portfolio: live.portfolio,
+      quotes: live.quotes,
+      metrics: live.metrics,
+      session: live.session,
+      serverNewer,
+      autoTradeStarted,
+      autoTradeReason,
+      autoTradeRunning: evelynPaperRunning,
+      autoStatus: autoCheck.reason,
+    });
+  } catch (err) {
+    console.error('Evelyn paper-live error:', err?.message || err);
+    return res.status(502).json({ error: err?.message || '即時更新報價失敗，請稍後再試。' });
+  }
+});
+
 app.post('/api/evelyn/paper-trade', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
   const watchSymbols = Array.isArray(body.watchSymbols) ? body.watchSymbols : [];
   const sessionInfo = getUsMarketSession(Date.now());
+  if (evelynPaperRunning) {
+    return res.status(409).json({ error: 'Evelyn 已經喺度自動分析緊今輪買賣，請等幾秒自動更新。' });
+  }
+  evelynPaperRunning = true;
   try {
     const result = await runEvelynPaperCycle({
       portfolio: body.portfolio,
@@ -4112,6 +4372,8 @@ app.post('/api/evelyn/paper-trade', requireFirebaseAuth, async (req, res) => {
   } catch (err) {
     console.error('Evelyn paper-trade error:', err?.message || err);
     return res.status(502).json({ error: err?.message || '執行 Evelyn 模擬投資失敗，請稍後再試。' });
+  } finally {
+    evelynPaperRunning = false;
   }
 });
 
