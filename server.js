@@ -97,6 +97,43 @@ function getGeminiClient() {
   });
 }
 
+async function runGeminiInteraction(ai, params, timeoutMs = 35000) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      ai.interactions.create(params),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error('AI 處理逾時，請稍後再試。');
+          err.status = 504;
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function parseGeminiJson(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return {};
+  const cleaned = s
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('AI 回傳格式異常，請再試一次。');
+  }
+}
+
 function getMapsApiKey() {
   const raw = process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
   return String(raw).trim();
@@ -1236,7 +1273,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
   let plan = null;
   try {
-    const rInt = await ai.interactions.create({
+    const rInt = await runGeminiInteraction(ai, {
       model: 'gemini-helium',
       system_instruction: routerSystem,
       input: buildMultimodalInput(`${baseSections.join('\n\n')}\n\n老闆原話：${effectivePrompt}`),
@@ -1247,9 +1284,9 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       },
       generation_config: { thinking_level: 'minimal' },
       store: false,
-    });
+    }, 20000);
     const rawJson = String(rInt?.output_text || '').trim();
-    if (rawJson) plan = JSON.parse(rawJson);
+    if (rawJson) plan = parseGeminiJson(rawJson);
   } catch (e) {
     console.warn('Stage-1 NLU router fallback:', e?.message || e);
   }
@@ -1722,13 +1759,13 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   stage2Sections.push(`老闆 Alex 嘅說話：${effectivePrompt}`);
 
   try {
-    const interaction = await ai.interactions.create({
+    const interaction = await runGeminiInteraction(ai, {
       model: 'gemini-helium',
       system_instruction: responseSystem,
       input: buildMultimodalInput(stage2Sections.join('\n\n')),
       generation_config: { thinking_level: 'low' },
       store: false,
-    });
+    }, 35000);
 
     const rawText = String(interaction?.output_text || '').trim();
     if (!rawText) {
@@ -1828,13 +1865,13 @@ app.post('/api/alan/read-book', requireFirebaseAuth, async (req, res) => {
   }
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
+    const interaction = await runGeminiInteraction(ai, {
+      model: 'gemini-helium',
       system_instruction: systemInstruction,
       input: inputPayload,
       generation_config: { thinking_level: 'low' },
       store: false,
-    });
+    }, 45000);
     const report = (interaction?.output_text || '').trim();
     if (!report) {
       return res.status(502).json({ error: 'Dr. Alan 暫時未能整理出內容，請稍後再試。' });
@@ -1904,8 +1941,8 @@ app.post('/api/lucas/storyboard', requireFirebaseAuth, async (req, res) => {
     '請輸出嚴格 JSON，唔好加任何多餘解釋。';
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
+    const interaction = await runGeminiInteraction(ai, {
+      model: 'gemini-helium',
       system_instruction: systemInstruction,
       input: prompt,
       response_format: {
@@ -1915,10 +1952,10 @@ app.post('/api/lucas/storyboard', requireFirebaseAuth, async (req, res) => {
       },
       generation_config: { thinking_level: 'low' },
       store: false,
-    });
+    }, 35000);
 
     const rawText = (interaction?.output_text || '').trim();
-    const parsed = JSON.parse(rawText);
+    const parsed = parseGeminiJson(rawText);
     if (!parsed || !Array.isArray(parsed.scenes) || !parsed.scenes.length) {
       return res.status(502).json({ error: 'Lucas 未能生成完整分鏡，請再試一次。' });
     }
@@ -2028,6 +2065,7 @@ app.post('/api/maps/places', requireFirebaseAuth, async (req, res) => {
         'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12000),
     });
 
     const data = await upstream.json().catch(() => ({}));
@@ -2158,6 +2196,7 @@ app.post('/api/maps/routes', requireFirebaseAuth, async (req, res) => {
         'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12000),
     });
 
     const data = await upstream.json().catch(() => ({}));
@@ -2357,8 +2396,8 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
           },
           required: ['amount', 'merchant', 'source', 'refund'],
         };
-        const interaction = await ai.interactions.create({
-          model: 'gemini-4-hydrogen',
+        const interaction = await runGeminiInteraction(ai, {
+          model: 'gemini-helium',
           input: [
             { type: 'text', text: '從呢張香港付款通知或收據截圖提取港幣金額（數字）、商戶名稱、付款來源（如八達通／AlipayHK／PayMe／銀行卡）同是否退款。輸出嚴格 JSON。' },
             { type: 'image', data: cleanB64, mime_type: mimeType },
@@ -2366,8 +2405,8 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
           response_format: { type: 'text', mime_type: 'application/json', schema: ocrSchema },
           generation_config: { thinking_level: 'low' },
           store: false,
-        });
-        const j = JSON.parse((interaction?.output_text || '').trim());
+        }, 25000);
+        const j = parseGeminiJson(interaction?.output_text || '{}');
         if (typeof j?.amount === 'number' && Number.isFinite(j.amount) && j.amount > 0) {
           parsed = {
             amount: Math.round(j.amount * 100) / 100,
@@ -3673,6 +3712,7 @@ function sanitizePaperPortfolio(raw) {
 async function fetchFinnhubQuoteRaw(symbol, apiKey) {
   const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}`, {
     headers: { 'X-Finnhub-Token': apiKey },
+    signal: AbortSignal.timeout(10000),
   });
   if (!r.ok) return null;
   const q = await r.json().catch(() => null);
@@ -3692,7 +3732,7 @@ async function fetchFinnhubCompanyNews(symbol, apiKey, daysBack = 5) {
   const to = isoDateOffset(0);
   const r = await fetch(
     `https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}`,
-    { headers: { 'X-Finnhub-Token': apiKey } }
+    { headers: { 'X-Finnhub-Token': apiKey }, signal: AbortSignal.timeout(10000) }
   );
   if (!r.ok) return [];
   const arr = await r.json().catch(() => []);
@@ -3806,16 +3846,16 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate }) {
     '- 若目前接近空倉且有充裕現金，請建立 1–2 隻核心倉位起步。\n' +
     '- 用香港繁體中文精簡交代 summary 同每筆 reason（唔好作虛假價格）。';
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
+  const interaction = await runGeminiInteraction(ai, {
+    model: 'gemini-helium',
     system_instruction: '你係 OneCorp 投資長 Evelyn，管理老闆 Alex 嘅純模擬投資實驗倉（Paper Trading），只基於真實市價做理性倉位控制並回傳嚴格 JSON。',
     input: promptText,
     response_format: { type: 'text', mime_type: 'application/json', schema: decisionSchema },
     generation_config: { thinking_level: 'low' },
     store: false,
-  });
+  }, 35000);
 
-  const decision = JSON.parse((interaction?.output_text || '{}').trim());
+  const decision = parseGeminiJson(interaction?.output_text || '{}');
   const orders = Array.isArray(decision.orders) ? decision.orders.slice(0, 3) : [];
   const executedTrades = [];
   const maxSingleRatio = p.style === '穩健' ? 0.30 : p.style === '進取' ? 0.50 : 0.38;
@@ -3991,13 +4031,13 @@ app.post('/api/evelyn/news', requireFirebaseAuth, async (req, res) => {
     if (ai && topNews.length) {
       try {
         const lines = topNews.slice(0, 8).map((n) => `- [${n.symbol}] ${n.headline} (${n.source})`).join('\n');
-        const inter = await ai.interactions.create({
-          model: 'gemini-4-hydrogen',
+        const inter = await runGeminiInteraction(ai, {
+          model: 'gemini-helium',
           system_instruction: '你係 OneCorp 投資長 Evelyn，用香港繁體中文寫 3–4 句超精簡重點，總結以下關注股票最新新聞對股價情緒影響，第一句以「結論先行：」開頭。',
           input: lines,
           generation_config: { thinking_level: 'low' },
           store: false,
-        });
+        }, 20000);
         digest = (inter?.output_text || '').trim();
       } catch {
         // Optional AI digest
@@ -4160,8 +4200,8 @@ app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
         },
         required: ['score', 'luckColor', 'luckDir', 'suitable', 'avoid', 'report'],
       };
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
+      const interaction = await runGeminiInteraction(ai, {
+        model: 'gemini-helium',
         system_instruction:
           '你係 OneCorp 風水命理師 Master Vance，精通傳統子平八字同流日干支生剋。用優雅自然嘅香港繁體中文回覆老闆 Alex，理性務實、唔迷信恐嚇，輸出嚴格 JSON。',
         input:
@@ -4181,8 +4221,8 @@ app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
         response_format: { type: 'text', mime_type: 'application/json', schema: dailySchema },
         generation_config: { thinking_level: 'low' },
         store: false,
-      });
-      const parsed = JSON.parse((interaction?.output_text || '{}').trim());
+      }, 35000);
+      const parsed = parseGeminiJson(interaction?.output_text || '{}');
       return res.json({
         ok: true,
         mode: 'daily',
@@ -4201,8 +4241,8 @@ app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
       });
     }
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
+    const interaction = await runGeminiInteraction(ai, {
+      model: 'gemini-helium',
       system_instruction:
         '你係 OneCorp 風水命理師 Master Vance，精通子平八字與傳統命理。用自然香港繁體中文為老闆 Alex 進行專業八字詳批，語氣沉穩具啟發性、務實正面（唔恐嚇、只作文化與自我規劃參考）。\n' +
         '格式：第一行必為「結論先行：一句話概括此命造核心格局與最大優勢。」\n' +
@@ -4214,13 +4254,13 @@ app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
         (question ? `老闆特別想了解：${question}` : '請幫老闆詳批一生八字格局與今年流年運勢。'),
       generation_config: { thinking_level: 'low' },
       store: false,
-    });
+    }, 35000);
     const report = (interaction?.output_text || '').trim();
     if (!report) return res.status(502).json({ error: 'Master Vance 暫時未能完成解盤，請稍後再試。' });
     return res.json({ ok: true, mode: 'chart', chart, report });
   } catch (err) {
     console.error('Vance BaZi error:', err?.message || err);
-    return res.status(502).json({ error: 'Master Vance 排盤計算失敗，請稍後再試。' });
+    return res.status(Number(err?.status) === 504 ? 504 : 502).json({ error: err?.message || 'Master Vance 排盤計算失敗，請稍後再試。' });
   }
 });
 
@@ -4243,6 +4283,7 @@ app.get('/api/finnhub', requireFirebaseAuth, async (req, res) => {
       `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(rawSymbol)}`,
       {
         headers: { 'X-Finnhub-Token': String(apiKey).trim() },
+        signal: AbortSignal.timeout(10000),
       }
     );
     if (upstream.status === 401 || upstream.status === 403) {

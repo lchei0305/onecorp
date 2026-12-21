@@ -36,11 +36,24 @@
     const headers = await authHeaders(
       Object.assign(o.body ? { "Content-Type": "application/json" } : {}, o.headers || {})
     );
-    const res = await fetch(url, {
-      method: o.method,
-      headers,
-      body: o.body ? JSON.stringify(o.body) : undefined,
-    });
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), Number(o.timeoutMs) || 45000) : null;
+    let res;
+    try {
+      res = await fetch(url, {
+        method: o.method,
+        headers,
+        body: o.body ? JSON.stringify(o.body) : undefined,
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+    } catch (e) {
+      if (timer) clearTimeout(timer);
+      if (e?.name === "AbortError") {
+        throw new Error("連線逾時，後端處理較耐或網路不穩，請稍後再試。");
+      }
+      throw e;
+    }
+    if (timer) clearTimeout(timer);
     const data = await res.json().catch(() => ({}));
     if (res.status === 429 && data.quotaExceeded) {
       reportMapsQuotaExceeded();
@@ -352,6 +365,7 @@
         if (placesState.loading) return;
         placesState.loading = true;
         placesState.error = "";
+        window.__onecorpToast?.("✓ 已發出給 Claire 搜尋餐廳");
         refresh();
         try {
           const data = await apiJson("/api/maps/places", {
@@ -1568,6 +1582,7 @@
         if (routeState.loading) return;
         routeState.loading = true;
         routeState.error = "";
+        window.__onecorpToast?.("✓ 已發出給 Nathan 計算路線");
         refresh();
         try {
           const data = await apiJson("/api/maps/routes", {
@@ -2268,6 +2283,7 @@
         if (lucasUi.loading) return;
         lucasUi.loading = true;
         lucasUi.error = "";
+        window.__onecorpToast?.("✓ 已發出給 Lucas 寫劇本同分鏡");
         refresh();
         try {
           const data = await apiJson("/api/lucas/storyboard", {

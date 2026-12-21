@@ -461,6 +461,53 @@ function warmBackend(force){
 warmBackend(true);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)warmBackend(false)});
 
+/* ---- 共用：已發出提示、發送回執、防無限掛起 fetch ---- */
+let _sentToastTimer=null;
+function showSentToast(msg){
+  if(!msg)return;
+  let el=document.getElementById("onecorpSentToast");
+  if(!el){
+    el=document.createElement("div");
+    el.id="onecorpSentToast";
+    el.className="sent-toast";
+    el.setAttribute("role","status");
+    el.setAttribute("aria-live","polite");
+    document.body.appendChild(el);
+  }
+  el.textContent=msg;
+  el.classList.remove("show");
+  void el.offsetWidth;
+  el.classList.add("show");
+  if(_sentToastTimer)clearTimeout(_sentToastTimer);
+  _sentToastTimer=setTimeout(()=>{if(el.isConnected)el.classList.remove("show")},3200);
+}
+window.__onecorpToast=showSentToast;
+function renderSentReceipt(container,targetName,text,hasImg,statusLabel){
+  if(!container)return;
+  const tStr=new Date().toLocaleTimeString("zh-HK",{hour:"2-digit",minute:"2-digit",hour12:false});
+  const preview=String(text||"").trim()||(hasImg?"（已附上相片／截圖）":"");
+  const st=statusLabel||`${targetName} 處理緊…`;
+  container.innerHTML=`<div class="sent-receipt-box">
+    <div class="sent-receipt-head">
+      <span>✓ 已發出給 ${esc(targetName)} · ${esc(tStr)}</span>
+      <span class="sent-receipt-status"><i class="sent-receipt-dot"></i>${esc(st)}</span>
+    </div>
+    <div class="sent-receipt-text">${esc(preview.slice(0,180))}${preview.length>180?"…":""}</div>
+  </div>`;
+}
+async function fetchWithTimeout(url,opts,timeoutMs=45000){
+  const ctrl=typeof AbortController==="function"?new AbortController():null;
+  const timer=ctrl?setTimeout(()=>ctrl.abort(),timeoutMs):null;
+  try{
+    return await fetch(url,Object.assign({},opts||{},{signal:ctrl?ctrl.signal:undefined}));
+  }catch(e){
+    if(e?.name==="AbortError")throw new Error("請求逾時，後端處理較耐或連線不穩，請稍後再試。");
+    throw e;
+  }finally{
+    if(timer)clearTimeout(timer);
+  }
+}
+
 /* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
 async function askGemini(colleague,prompt,viaSophie,imageAttachment){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
@@ -728,7 +775,7 @@ async function createTask(colleague,text,viaSophie,imageAttachment){
     task.report=`結論先行：已收到「${displayText}」，${colleague.name} 跟進完成。${execNote}${relayTxt}`;
   }
   task.chatLog=[
-    ...(imageAttachment?.thumbUrl?[{role:"boss",text:displayText,imgPreview:imageAttachment.thumbUrl,at:task.at}]:[]),
+    {role:"boss",text:displayText,at:task.at,...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})},
     {role:"agent",text:task.report,at:Date.now(),...(exec.pushSetup?{pushSetup:exec.pushSetup}:{})}
   ];
   const needApproval=exec.actionType
@@ -743,6 +790,7 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
   const cleanFb=String(fbText||"").trim()||(imageAttachment?"（附上相片／截圖）":"");
   if(!Array.isArray(task.chatLog)||!task.chatLog.length){
     task.chatLog=[
+      {role:"boss",text:task.text||"",at:task.at||Date.now()},
       ...(task.report?[{role:"agent",text:task.report,at:task.at||Date.now()}]:[]),
       ...(task.feedback||[]).map(f=>({role:"boss",text:f,at:Date.now()}))
     ];
@@ -750,10 +798,12 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
   task.feedback.push(cleanFb);
   task.chatLog.push({role:"boss",text:cleanFb,at:Date.now(),...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})});
   task.status="進行中";
+  showSentToast(`✓ 已發出給 ${c.name}`);
   store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
   let needApproval=opts?.forceStatus?false:isRedLineTask(c,task.text+" "+cleanFb);
   let replyText="";
   let pushSetup=null;
+  let failed=false;
   try{
     const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${cleanFb}」\n請按老闆意見修訂匯報；如果老闆已經批准叫你繼續、要求推送通知、附上相片，或提出記帳／行程／打卡／長期習慣，請即時執行並直接俾下一步行動結果。`,false,imageAttachment);
     if(aiRes&&aiRes.text){
@@ -767,15 +817,15 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
       task.report=replyText;
       if(!opts?.forceStatus&&typeof aiRes.needsApproval==="boolean")needApproval=aiRes.needsApproval;
     }else{
-      replyText="已按老闆意見修訂："+cleanFb;
-      task.report+="\n"+replyText;
+      failed=true;
+      replyText="暫時未收到後端回覆，原報告未有改動，請稍後再試一次。";
     }
-  }catch{
-    replyText="已按老闆意見修訂："+cleanFb;
-    task.report+="\n"+replyText;
+  }catch(err){
+    failed=true;
+    replyText=`未能連線後端（${err?.message||"請檢查連線"}），原報告未有改動，請稍後再試一次。`;
   }
-  task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:true,...(pushSetup?{pushSetup}:{})});
-  task.status=opts?.forceStatus||(needApproval?"等你批准":"已完成");
+  task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:!failed,isError:failed,...(pushSetup?{pushSetup}:{})});
+  task.status=failed?"已完成":(opts?.forceStatus||(needApproval?"等你批准":"已完成"));
   store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
 }
 async function approveTaskAndContinue(task,afterRender){
@@ -1215,7 +1265,9 @@ function bindAlanBookReader(){
       if(window.__onecorpIdToken){
         try{const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}catch{}
       }
-      const resp=await fetch("/api/alan/read-book",{method:"POST",headers,body:JSON.stringify(payload)});
+      showSentToast("✓ 已發出給 Dr. Alan 睇書整理");
+      if(st)st.textContent="✓ 已發出請求，Dr. Alan 閱讀並整理緊重點…";
+      const resp=await fetchWithTimeout("/api/alan/read-book",{method:"POST",headers,body:JSON.stringify(payload)},55000);
       const data=await resp.json().catch(()=>({}));
       if(!resp.ok||!data.report)throw new Error(data.error||("HTTP "+resp.status));
       const label=data.title||title||(pickedFile?pickedFile.name:"書本重點");
@@ -1290,6 +1342,7 @@ function renderPeople(){
     ${c.id==="alan"?alanBookReaderHtml():""}
     ${c.id==="vance"?vanceBaziHtml():""}
     <div class="wide-chat-card">
+      <div id="orderSentBox"></div>
       <div class="chip-row">${quickMap.map(x=>`<button type="button" class="chip order-chip">${esc(x)}</button>`).join("")}</div>
       <div class="composer-voice-hint" id="orderVoiceHint"></div>
       <div class="composer-attach-preview" id="orderAttachPrev"></div>
@@ -1371,9 +1424,11 @@ function renderPeople(){
         if(!v&&!img){oi?.focus();return}
         const origLabel=ob.textContent;
         ob.disabled=true;
-        ob.textContent="處理緊…";
+        ob.textContent="已發出…";
+        showSentToast(`✓ 已發出給 ${c.name}`);
+        renderSentReceipt($("#orderSentBox"),c.name,v,Boolean(img),`${c.name} 處理緊…`);
         const sp=$("#colleagueBody .speech-box");
-        const ack=`收到！${c.name} 正在理解你嘅意思${img?"同睇緊你張相":""}並即時處理，請等幾秒…`;
+        const ack=`✓ 已收到！${c.name} 正在理解你嘅意思${img?"同睇緊你張相":""}並即時處理，請等幾秒…`;
         if(sp)sp.textContent=ack;
         if(window.OneCorp3D?.speak)window.OneCorp3D.speak(ack);
         try{
@@ -1513,11 +1568,12 @@ function bindVanceBazi(refresh){
     const dBtn=$("#vanceDailyBtn"),cBtn=$("#vanceChartBtn");
     if(dBtn)dBtn.disabled=true;
     if(cBtn)cBtn.disabled=true;
-    if(st)st.textContent=mode==="daily"?"Master Vance 推算緊流日干支與今日運程…":"Master Vance 排緊四柱八字並撰寫命理詳批…";
+    showSentToast(mode==="daily"?"✓ 已發出給 Master Vance 算運程":"✓ 已發出給 Master Vance 排八字");
+    if(st)st.textContent=mode==="daily"?"✓ 已發出請求！Master Vance 推算緊流日干支與今日運程…":"✓ 已發出請求！Master Vance 排緊四柱八字並撰寫命理詳批…";
     try{
       const headers={"Content-Type":"application/json"};
       if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
-      const r=await fetch("/api/vance/bazi",{method:"POST",headers,body:JSON.stringify({mode,birthDate,birthHour:birthHour===""?null:Number(birthHour),gender,targetDate,question})});
+      const r=await fetchWithTimeout("/api/vance/bazi",{method:"POST",headers,body:JSON.stringify({mode,birthDate,birthHour:birthHour===""?null:Number(birthHour),gender,targetDate,question})},45000);
       const data=await r.json().catch(()=>({}));
       if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
       if(data.chart)baziProfile.lastChart=data.chart;
@@ -1694,11 +1750,12 @@ function watchHtml(){
 async function refreshFinnhub(){
   const st=$("#finnhubStatus"),ep=window.ONECORP_CONFIG?.finnhubEndpoint;
   if(!ep){if(st)st.textContent="未接 Finnhub 後端，暫未能更新報價。";return}
-  if(st)st.textContent="Finnhub 即時更新緊…";
+  showSentToast("✓ 已發出給 Evelyn 更新即時報價");
+  if(st)st.textContent="✓ 已發出請求！Finnhub 即時更新緊…";
   try{const headers={};
     if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken();if(tok)headers.Authorization="Bearer "+tok}
     for(const w of watch){
-      const r=await fetch(ep+"?symbol="+encodeURIComponent(w.code),{headers});
+      const r=await fetchWithTimeout(ep+"?symbol="+encodeURIComponent(w.code),{headers},20000);
       const q=await r.json().catch(()=>({}));
       if(!r.ok)throw new Error(q.error||("Finnhub endpoint "+r.status));
       w.price=q.price;w.rawPrice=q.rawPrice??null;w.changePct=q.changePct??null;w.prevClose=q.prevClose??null;w.high=q.high??null;w.low=q.low??null;w.source=q.source||"Finnhub";w.at=q.at||new Date().toLocaleString("zh-HK")}
@@ -1816,13 +1873,14 @@ async function refreshHoldingIntel(targetId){
   if(!ep){if(st)st.textContent="未設定 Finnhub 後端接口，價格同新聞未能核實。";return}
   const targets=targetId?holdings.filter(h=>h.id===targetId):holdings;
   if(!targets.length){if(st)st.textContent="未有持股可以更新。";return}
-  if(st)st.textContent="Evelyn 更新緊 Finnhub 報價、持股新聞同事件日曆…";
+  showSentToast("✓ 已發出給 Evelyn 更新持股報價");
+  if(st)st.textContent="✓ 已發出請求！Evelyn 更新緊 Finnhub 報價、持股新聞同事件日曆…";
   const headers={};
   if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken();if(tok)headers.Authorization="Bearer "+tok}
   let okCount=0,failMsgs=[];
   for(const h of targets){
     try{
-      const r=await fetch(ep+"?symbol="+encodeURIComponent(h.code),{headers});
+      const r=await fetchWithTimeout(ep+"?symbol="+encodeURIComponent(h.code),{headers},20000);
       const data=await r.json().catch(()=>({}));
       if(!r.ok){failMsgs.push(`${h.code}：${data.error||("錯誤 "+r.status)}`);continue}
       if(data.quote&&typeof data.quote.rawPrice==="number"&&data.quote.rawPrice>0){
@@ -2502,12 +2560,13 @@ function bindWatch(refresh){
   if(paperRun)paperRun.onclick=async()=>{
     const st=$("#evPaperStatus");
     paperRun.disabled=true;
-    paperRun.textContent="Evelyn 分析行情同執行模擬交易中…";
-    if(st)st.textContent="正在從 Finnhub 讀取實時美股報價同新聞，再由 Evelyn 落單…";
+    paperRun.textContent="✓ 已發出・Evelyn 分析交易中…";
+    showSentToast("✓ 已發出給 Evelyn 執行模擬買賣");
+    if(st)st.textContent="✓ 已發出請求！正從 Finnhub 讀取實時美股報價同新聞，再由 Evelyn 落單…";
     try{
       const headers={"Content-Type":"application/json"};
       if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
-      const r=await fetch("/api/evelyn/paper-trade",{method:"POST",headers,body:JSON.stringify({portfolio:paperPortfolio,watchSymbols:getAllTrackedSymbols(),pushNotify:true})});
+      const r=await fetchWithTimeout("/api/evelyn/paper-trade",{method:"POST",headers,body:JSON.stringify({portfolio:paperPortfolio,watchSymbols:getAllTrackedSymbols(),pushNotify:true})},45000);
       const data=await r.json().catch(()=>({}));
       if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
       paperPortfolio=Object.assign(defaultPaperPortfolio(),data.portfolio||{});
@@ -2535,11 +2594,12 @@ function bindWatch(refresh){
     if(!syms.length){if(st)st.textContent="請先喺下面加入至少一隻關注股票代號（例：NVDA、AAPL）。";return}
     const b1=$("#evNewsCheckBtn"),b2=$("#evNewsPushBtn");
     if(b1)b1.disabled=true;if(b2)b2.disabled=true;
-    if(st)st.textContent=`Evelyn 查緊 ${syms.slice(0,6).join("、")} 最新公司新聞…`;
+    showSentToast("✓ 已發出給 Evelyn 查股票新聞");
+    if(st)st.textContent=`✓ 已發出請求！Evelyn 查緊 ${syms.slice(0,6).join("、")} 最新公司新聞…`;
     try{
       const headers={"Content-Type":"application/json"};
       if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
-      const r=await fetch("/api/evelyn/news",{method:"POST",headers,body:JSON.stringify({symbols:syms,pushNew})});
+      const r=await fetchWithTimeout("/api/evelyn/news",{method:"POST",headers,body:JSON.stringify({symbols:syms,pushNew})},45000);
       const data=await r.json().catch(()=>({}));
       if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
       evelynNewsCache={news:data.news||[],digest:data.digest||"",fetchedAt:data.fetchedAt||new Date().toLocaleString("zh-HK")};
@@ -2660,13 +2720,16 @@ function openReport(task,tab){
     const chatBubbles=turns.map((turn,idx)=>{
       if(turn.role==="boss"){
         const imgTag=turn.imgPreview?`<img class="chat-img-thumb" src="${esc(turn.imgPreview)}" alt="附上相片">`:"";
-        return`<div class="chat-msg boss"><div class="chat-sender">Alex（老闆）</div>${imgTag}<div class="chat-text">${fmtRichText(turn.text)}</div></div>`;
+        return`<div class="chat-msg boss"><div class="chat-sender">Alex（老闆）<span class="chat-sent-tag">已發出 ✓</span></div>${imgTag}<div class="chat-text">${fmtRichText(turn.text)}</div></div>`;
       }
       const pushBtn=turn.pushSetup
         ? `<div style="margin-top:10px"><button type="button" class="primary chat-push-enable-btn" data-push-turn="${idx}" style="width:100%;min-height:42px;font-size:14px">🔔 開啟手機通知並即刻推送</button><div class="hint" data-push-turn-msg="${idx}" style="margin:6px 0 0"></div></div>`
         : "";
       return`<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}${turn.revised?"（已按意見修訂）":""}</div><div class="chat-text">${fmtRichText(turn.text)}</div>${pushBtn}</div>`;
     });
+    if(task.status==="進行中"){
+      chatBubbles.push(`<div class="chat-msg agent thinking"><div class="chat-sender">${esc(c.name)}</div><div class="chat-thinking-row"><i class="sent-receipt-dot"></i><span>已收到你嘅訊息，${esc(c.name)} 處理緊…</span></div></div>`);
+    }
     const turnCount=turns.length;
     body=`<div class="chat-workspace">
       <div class="chat-count-head">同 ${esc(c.name)} 對話（${turnCount} 句）</div>
@@ -2771,6 +2834,7 @@ function openReport(task,tab){
   }
   if(reportTab==="對話"){
     if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
+    requestAnimationFrame(()=>{const th=$(".chat-thread");if(th)th.scrollTop=th.scrollHeight});
     $$(".fb-chip").forEach(b=>b.onclick=()=>{const inp=$("#fbText");if(inp){inp.value=b.textContent;inp.focus()}});
     $$(".chat-push-enable-btn").forEach(btn=>{
       btn.onclick=async()=>{
@@ -3208,6 +3272,7 @@ $("#sophieBtn").onclick=()=>{
   <div class="present-name">Sophie<span>秘書</span></div></div>
   <div class="speech-box" id="sophieSpeech">Alex，直接講廣東話、打字或者影張相俾我，我會即時分派俾最啱嘅同事查資料同處理！</div>
   <div class="wide-chat-card">
+    <div id="sophieSentBox"></div>
     <div class="chip-row">${["961過海兆麟站未來30分鐘班次","收到朋友過數38蚊","食午飯洗咗65蚊","銅鑼灣搵高分日本菜","NVDA今日咩表現","算今日運程"].map(x=>`<button type="button" class="chip sophie-chip">${x}</button>`).join("")}</div>
     <div class="composer-voice-hint" id="sophieVoiceHint"></div>
     <div class="composer-attach-preview" id="sophieAttachPrev"></div>
@@ -3238,12 +3303,14 @@ $("#sophieBtn").onclick=()=>{
     if(!v&&!img){inp?.focus();return}
     const origLabel=btn.textContent;
     btn.disabled=true;
-    btn.textContent="處理緊…";
+    btn.textContent="已發出…";
     const sp=$("#sophieSpeech");
     const guess=v?assign(v):byId("claire");
+    showSentToast(`✓ 已發出給 Sophie（轉交 ${guess?.name||"專責同事"}）`);
+    renderSentReceipt($("#sophieSentBox"),`Sophie → ${guess?.name||"專責同事"}`,v,Boolean(img),"分派並處理緊…");
     const ack=img
-      ? "收到你張相！我即刻幫你辨識內容並分派俾最啱嘅專責同事處理，請等幾秒…"
-      : `收到！我即刻幫你分派俾 ${guess?.name||"專責同事"} 即時查實時資料同處理，請等幾秒…`;
+      ? "✓ 已收到你張相！我即刻幫你辨識內容並分派俾最啱嘅專責同事處理，請等幾秒…"
+      : `✓ 已收到！我即刻幫你分派俾 ${guess?.name||"專責同事"} 即時查實時資料同處理，請等幾秒…`;
     if(sp)sp.textContent=ack;
     if(window.OneCorp3D?.speak)window.OneCorp3D.speak(ack);
     try{
@@ -3360,10 +3427,18 @@ window.__onecorpMergePendingHealth=incomingMap=>{
 renderAll();
 const qs=new URLSearchParams(location.search),imp=qs.get("import");
 if(imp){toolTab="money";showView("tools");addDraft(imp,true);renderAll()}
-const splash=$("#splash"),hide=()=>{if(!splash.isConnected)return;splash.style.opacity=0;setTimeout(()=>splash.remove(),320)};
-splash.onclick=hide;
+const splash=$("#splash");
+let splashHidden=false;
+const hide=()=>{
+  if(splashHidden||!splash||!splash.isConnected)return;
+  splashHidden=true;
+  splash.style.opacity="0";
+  setTimeout(()=>{if(splash.isConnected)splash.remove()},480);
+};
+const prefersReducedMotion=Boolean(window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 const splashSeen=sessionStorage.getItem("onecorp_splash_seen")==="1";
-if(qs.has("preview")||imp||qs.get("view")||qs.get("tool")||splashSeen){splash.remove();
+if(qs.has("preview")||imp||qs.get("view")||qs.get("tool")||splashSeen||prefersReducedMotion){
+  if(splash&&splash.isConnected)splash.remove();
   const pc=byId(qs.get("present"));if(pc)colleagueSheet(pc,qs.get("tab")||"簡報");
   if(qs.get("view"))showView(qs.get("view"));
   if(qs.get("tool")){
@@ -3372,8 +3447,16 @@ if(qs.has("preview")||imp||qs.get("view")||qs.get("tool")||splashSeen){splash.re
     else{toolTab=t;renderTools()}
   }
   if(qs.get("task")){const t=tasks.find(x=>x.id==qs.get("task"));if(t)openReport(t,qs.get("rtab")||"簡報")}
-  if(qs.get("wsub")){workSub=qs.get("wsub");renderPeople()}}
-else{sessionStorage.setItem("onecorp_splash_seen","1");setTimeout(hide,550)}
+  if(qs.get("wsub")){workSub=qs.get("wsub");renderPeople()}
+}else{
+  sessionStorage.setItem("onecorp_splash_seen","1");
+  const nameEl=splash?.querySelector(".splash-name");
+  if(nameEl){
+    nameEl.addEventListener("animationend",()=>setTimeout(hide,480),{once:true});
+  }
+  /* 保底計時：4盞燈 + 開門 + OneCorp 亮起合共 2.6s，再停留 0.55s 完整播完才淡出 */
+  setTimeout(hide,3200);
+}
 if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
 /* 定時推播一律由後台 server.js 執行（包括每日晨早簡報、Claire/Marcus/Ryan 定時提醒、Nathan 實時巴士提醒、行事曆提醒、Evelyn 模擬倉與到價提醒），前端唔再重複偷跑假任務。 */
 window.__onecorpHydrateFromCloud=function(cloudData){
