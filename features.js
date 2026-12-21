@@ -492,8 +492,9 @@
     selectedStopId: "",
     quickEta: null,
     loadingQuickEta: false,
-    label: "收工返屋企",
-    offWorkTime: initBusDef?.offWorkTime || "17:30",
+    label: "常搭巴士",
+    tripType: initBusDef?.tripType || "morning", // "morning" | "evening" | "custom"
+    offWorkTime: initBusDef?.offWorkTime || "07:15",
     windowMode: initBusDef?.windowMode || "after", // "after" | "before" | "around"
     windowBeforeMin: initBusDef?.windowBeforeMin || 30,
     walkMinutes: initBusDef?.walkMinutes ?? 6,
@@ -537,26 +538,51 @@
     return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
   }
 
-  function describeBusWindow(offWorkTime, windowMode, windowMin) {
+  function inferBusTripType(a) {
+    if (a && (a.tripType === "morning" || a.tripType === "evening" || a.tripType === "custom")) {
+      return a.tripType;
+    }
+    const lbl = String(a?.label || "");
+    if (/上班|返工|出門|朝早|晨早|返學/.test(lbl)) return "morning";
+    if (/放工|收工|下班|返屋企|歸家/.test(lbl)) return "evening";
+    const m = String(a?.offWorkTime || "").match(/^(\d{2}):(\d{2})$/);
+    if (m) {
+      const hh = parseInt(m[1], 10);
+      if (hh < 12) return "morning";
+      if (hh >= 16) return "evening";
+    }
+    return "custom";
+  }
+
+  function describeBusWindow(offWorkTime, windowMode, windowMin, tripType) {
     const base = /^\d{2}:\d{2}$/.test(String(offWorkTime || "")) ? offWorkTime : "17:30";
-    const span = Math.max(10, Math.min(90, Number(windowMin) || 30));
+    const span = Math.max(10, Math.min(120, Number(windowMin) || 30));
     const mode = windowMode === "after" || windowMode === "around" ? windowMode : "before";
+    const tt = tripType === "morning" || tripType === "evening" || tripType === "custom"
+      ? tripType
+      : inferBusTripType({ offWorkTime: base });
+    const labels =
+      tt === "morning"
+        ? { after: "上班出門時段", before: "上班出門前查", around: "上班出門前後查" }
+        : tt === "evening"
+          ? { after: "放工後開始查", before: "放工前開始查", around: "放工前後都查" }
+          : { after: "定時起查", before: "提早開始查", around: "前後時段查" };
     if (mode === "after") {
       return {
-        label: "放工後開始查",
+        label: labels.after,
         start: base,
         end: shiftHHMM(base, span),
       };
     }
     if (mode === "around") {
       return {
-        label: "放工前後都查",
+        label: labels.around,
         start: shiftHHMM(base, -Math.round(span / 2)),
         end: shiftHHMM(base, span),
       };
     }
     return {
-      label: "放工前開始查",
+      label: labels.before,
       start: shiftHHMM(base, -span),
       end: shiftHHMM(base, 10),
     };
@@ -636,27 +662,37 @@
       ? alerts
           .map((a) => {
             const etaData = busUi.liveEtaById[a.id];
-            const winInfo = describeBusWindow(a.offWorkTime, a.windowMode || "before", a.windowBeforeMin || 30);
+            const tripType = inferBusTripType(a);
+            const winInfo = describeBusWindow(a.offWorkTime, a.windowMode || "before", a.windowBeforeMin || 30, tripType);
             const coLabel = a.company === "CTB" ? "城巴" : "九巴";
             const etaStripHtml = renderBusEtaStrip(etaData, a.walkMinutes ?? 6);
             const isEditing = busUi.editingId === a.id && busUi.editDraft;
             const ed = isEditing ? busUi.editDraft : null;
-            const edPreview = ed ? describeBusWindow(ed.offWorkTime, ed.windowMode, ed.windowBeforeMin) : null;
+            const edPreview = ed ? describeBusWindow(ed.offWorkTime, ed.windowMode, ed.windowBeforeMin, ed.tripType) : null;
 
             const editBoxHtml = isEditing
               ? `
                 <div class="bus-wizard" style="margin-top:10px">
                   <div class="bus-form-grid">
                     <label><small>提醒名稱</small><input id="busEditLabel" value="${esc(ed.label)}"></label>
-                    <label><small>下班／基準時間</small><input id="busEditTime" type="time" value="${esc(ed.offWorkTime)}"></label>
+                    <label><small>基準時間</small><input id="busEditTime" type="time" value="${esc(ed.offWorkTime)}"></label>
                   </div>
-                  <label><small>查車時段方向</small>
-                    <select id="busEditMode">
-                      <option value="after" ${ed.windowMode === "after" ? "selected" : ""}>放工後開始查</option>
-                      <option value="before" ${ed.windowMode === "before" ? "selected" : ""}>放工前開始查</option>
-                      <option value="around" ${ed.windowMode === "around" ? "selected" : ""}>放工前後都查</option>
-                    </select>
-                  </label>
+                  <div class="bus-form-grid">
+                    <label><small>通勤用途</small>
+                      <select id="busEditTripType">
+                        <option value="morning" ${ed.tripType === "morning" ? "selected" : ""}>上班出門</option>
+                        <option value="evening" ${ed.tripType === "evening" ? "selected" : ""}>放工返屋企</option>
+                        <option value="custom" ${ed.tripType === "custom" ? "selected" : ""}>自訂出門</option>
+                      </select>
+                    </label>
+                    <label><small>查車時段方向</small>
+                      <select id="busEditMode">
+                        <option value="after" ${ed.windowMode === "after" ? "selected" : ""}>由基準時間起查</option>
+                        <option value="before" ${ed.windowMode === "before" ? "selected" : ""}>基準時間前開始查</option>
+                        <option value="around" ${ed.windowMode === "around" ? "selected" : ""}>基準時間前後都查</option>
+                      </select>
+                    </label>
+                  </div>
                   <div class="bus-form-grid">
                     <label><small>查車持續（分鐘）</small><input id="busEditWin" type="number" min="10" max="90" value="${esc(ed.windowBeforeMin)}"></label>
                     <label><small>步行去車站（分鐘）</small><input id="busEditWalk" type="number" min="0" max="45" value="${esc(ed.walkMinutes)}"></label>
@@ -705,7 +741,7 @@
                   <small>${esc(a.onlyDate ? `${a.onlyDate}（單日）` : formatBusDays(a.days))}・${esc(winInfo.label)}（${winInfo.start}–${winInfo.end}｜步行 ${a.walkMinutes ?? 6} 分鐘｜每 ${a.notifyGapMin || 10} 分鐘推）</small>
                 </div>
                 ${etaStripHtml}
-                <div class="row" style="margin-top:8px">
+                <div class="bus-card-actions" style="margin-top:8px">
                   <button type="button" class="primary" data-bus-eta="${esc(a.id)}" ${busUi.loadingEtaId === a.id ? "disabled" : ""}>${busUi.loadingEtaId === a.id ? "查詢緊…" : "即查下一班"}</button>
                   <button type="button" data-bus-edit="${esc(a.id)}">${isEditing ? "收起修改" : "改時間"}</button>
                   <button type="button" data-bus-push="${esc(a.id)}" ${busUi.pushingId === a.id ? "disabled" : ""}>${busUi.pushingId === a.id ? "推送緊…" : "試推"}</button>
@@ -715,9 +751,9 @@
               </div>`;
           })
           .join("")
-      : `<p class="hint">未記住常用巴士。撳下面「查巴士班次／新增提醒」，揀完站就會即刻顯示下一班車；順手撳「記住並自動推播」，以後放工就會記住你嘅時間自動報車，唔洗再 search！</p>`;
+      : `<p class="hint">未記住常用巴士。撳下面「即查巴士班次／新增常搭提醒」，揀完站就會即刻顯示下一班車；順手撳「設為常搭路線」，返工或放工就會自動報車，唔洗再 search！</p>`;
 
-    const winPreview = describeBusWindow(busUi.offWorkTime, busUi.windowMode, busUi.windowBeforeMin);
+    const winPreview = describeBusWindow(busUi.offWorkTime, busUi.windowMode, busUi.windowBeforeMin, busUi.tripType);
     const selectedStopObj = busUi.stops.find((s) => s.stopId === busUi.selectedStopId) || null;
 
     const formHtml = busUi.formOpen
@@ -792,18 +828,27 @@
             ${
               selectedStopObj && busUi.scheduleExpanded
                 ? `
-            <div class="bus-step-lbl">步驟 4：記住下班時間並每日自動推播</div>
+            <div class="bus-step-lbl">步驟 4：記住出門時間並自動推播</div>
             <div class="bus-form-grid">
-              <label><small>提醒名稱</small><input id="busLabelIn" value="${esc(busUi.label)}" placeholder="例：收工返屋企"></label>
-              <label><small>下班／基準時間</small><input id="busOffTimeIn" type="time" value="${esc(busUi.offWorkTime)}"></label>
+              <label><small>提醒名稱</small><input id="busLabelIn" value="${esc(busUi.label)}" placeholder="例：返工出門／收工返屋企"></label>
+              <label><small>基準時間</small><input id="busOffTimeIn" type="time" value="${esc(busUi.offWorkTime)}"></label>
             </div>
-            <label><small>查車時段方向</small>
-              <select id="busWinModeSel">
-                <option value="after" ${busUi.windowMode === "after" ? "selected" : ""}>放工後開始查（例：17:30 後自動報車）</option>
-                <option value="before" ${busUi.windowMode === "before" ? "selected" : ""}>放工前開始查（例：17:30 前提早報車）</option>
-                <option value="around" ${busUi.windowMode === "around" ? "selected" : ""}>放工前後都查（提早少少＋放工後持續報）</option>
-              </select>
-            </label>
+            <div class="bus-form-grid">
+              <label><small>通勤用途</small>
+                <select id="busTripTypeSel">
+                  <option value="morning" ${busUi.tripType === "morning" ? "selected" : ""}>上班出門</option>
+                  <option value="evening" ${busUi.tripType === "evening" ? "selected" : ""}>放工返屋企</option>
+                  <option value="custom" ${busUi.tripType === "custom" ? "selected" : ""}>自訂出門</option>
+                </select>
+              </label>
+              <label><small>查車時段方向</small>
+                <select id="busWinModeSel">
+                  <option value="after" ${busUi.windowMode === "after" ? "selected" : ""}>由基準時間起查</option>
+                  <option value="before" ${busUi.windowMode === "before" ? "selected" : ""}>基準時間前開始查</option>
+                  <option value="around" ${busUi.windowMode === "around" ? "selected" : ""}>基準時間前後都查</option>
+                </select>
+              </label>
+            </div>
             <div class="bus-form-grid">
               <label><small>查車持續（分鐘）</small><input id="busWinIn" type="number" min="10" max="90" value="${esc(busUi.windowBeforeMin)}"></label>
               <label><small>步行去車站（分鐘）</small><input id="busWalkIn" type="number" min="0" max="45" value="${esc(busUi.walkMinutes)}"></label>
@@ -849,7 +894,7 @@
           <h3>Nathan 香港巴士實時 ETA</h3>
           <span class="be-role-tag claire">免費官方實時</span>
         </div>
-        <p class="hint">出街臨時查車直接搜尋即睇（唔會記線）；常搭收工路線先按需要記住並設自動推播。</p>
+        <p class="hint">出街臨時查車直接搜尋即睇（唔會記線）；常搭返工／放工路線先按需要記住並設自動推播。</p>
         ${savedHtml}
         <button type="button" class="primary" id="busToggleWizardBtn" style="width:100%;margin-top:10px">${busUi.formOpen ? "收起查車面板" : "即查巴士班次／新增常搭提醒"}</button>
         ${!pushUi.subscribed ? `<button type="button" id="busGoPushBtn" style="width:100%;margin-top:8px">去開手機通知中心提醒</button>` : ""}
@@ -1061,12 +1106,13 @@
     const updateWinPreview = () => {
       const el = document.getElementById("busWinPreview");
       if (!el) return;
-      const w = describeBusWindow(busUi.offWorkTime, busUi.windowMode, busUi.windowBeforeMin);
+      const w = describeBusWindow(busUi.offWorkTime, busUi.windowMode, busUi.windowBeforeMin, busUi.tripType);
       el.textContent = `自動推播時段：${w.start} – ${w.end}（${w.label}｜每 ${Number(busUi.notifyGapMin) || 10} 分鐘更新）`;
     };
 
     const lblEl = document.getElementById("busLabelIn");
     const offEl = document.getElementById("busOffTimeIn");
+    const tripEl = document.getElementById("busTripTypeSel");
     const modeEl = document.getElementById("busWinModeSel");
     const winEl = document.getElementById("busWinIn");
     const walkEl = document.getElementById("busWalkIn");
@@ -1074,7 +1120,13 @@
     if (lblEl) lblEl.oninput = () => (busUi.label = lblEl.value);
     if (offEl) {
       offEl.onchange = () => {
-        busUi.offWorkTime = offEl.value || "17:30";
+        busUi.offWorkTime = offEl.value || "07:15";
+        updateWinPreview();
+      };
+    }
+    if (tripEl) {
+      tripEl.onchange = () => {
+        busUi.tripType = tripEl.value || "morning";
         updateWinPreview();
       };
     }
@@ -1150,7 +1202,8 @@
         const newAlert = {
           id: `bus-${Date.now()}`,
           enabled: true,
-          label: (lblEl?.value || busUi.label || "收工巴士").trim().slice(0, 50),
+          label: (lblEl?.value || busUi.label || "常搭巴士").trim().slice(0, 50),
+          tripType: tripEl?.value || busUi.tripType || inferBusTripType({ offWorkTime: offEl?.value || busUi.offWorkTime }),
           company: dir.company,
           route: dir.route,
           direction: dir.direction,
@@ -1159,28 +1212,28 @@
           stopId: stopObj.stopId,
           stopSeq: stopObj.seq || null,
           stopName: stopObj.nameTc || stopObj.stopId,
-          offWorkTime: offEl?.value || busUi.offWorkTime || "17:30",
+          offWorkTime: offEl?.value || busUi.offWorkTime || "07:15",
           windowMode: modeEl?.value || busUi.windowMode || "after",
-          windowBeforeMin: Math.max(10, Math.min(90, Number(winEl?.value ?? busUi.windowBeforeMin) || 30)),
+          windowBeforeMin: Math.max(10, Math.min(120, Number(winEl?.value ?? busUi.windowBeforeMin) || 30)),
           walkMinutes: Math.max(0, Math.min(45, Number(walkEl?.value ?? busUi.walkMinutes) || 6)),
-          notifyGapMin: Math.max(5, Math.min(30, Number(gapEl?.value ?? busUi.notifyGapMin) || 10)),
+          notifyGapMin: Math.max(3, Math.min(30, Number(gapEl?.value ?? busUi.notifyGapMin) || 10)),
           days: busUi.days.length ? [...busUi.days] : [1, 2, 3, 4, 5],
         };
         saveBusDefaults(newAlert);
         const list = [newAlert, ...getCommuteAlerts()].slice(0, 20);
         saveCommuteAlerts(list);
         if (typeof window.__onecorpRememberFact === "function") {
-          const wDesc = describeBusWindow(newAlert.offWorkTime, newAlert.windowMode, newAlert.windowBeforeMin);
+          const wDesc = describeBusWindow(newAlert.offWorkTime, newAlert.windowMode, newAlert.windowBeforeMin, newAlert.tripType);
           window.__onecorpRememberFact(
             "通勤",
-            `${formatBusDays(newAlert.days)} ${newAlert.offWorkTime} 下班（${wDesc.label}），常喺${newAlert.stopName}搭 ${newAlert.route}（往${newAlert.destName || "目的地"}），步行約 ${newAlert.walkMinutes} 分鐘`,
+            `${formatBusDays(newAlert.days)} ${newAlert.offWorkTime}（${wDesc.label}），常喺${newAlert.stopName}搭 ${newAlert.route}（往${newAlert.destName || "目的地"}），步行約 ${newAlert.walkMinutes} 分鐘`,
             "Nathan"
           );
         }
         busUi.formOpen = false;
         busUi.scheduleExpanded = false;
         busUi.error = "";
-        busUi.status = `已記住「${newAlert.label}」(${newAlert.route}｜${newAlert.stopName}) 同你嘅下班時間，以後每日自動推播，隨時一撳即查！`;
+        busUi.status = `已記住「${newAlert.label}」(${newAlert.route}｜${newAlert.stopName})，以後會按時自動推播，隨時一撳即查！`;
         refresh();
       };
     }
@@ -1196,7 +1249,8 @@
           if (!a) return;
           busUi.editingId = id;
           busUi.editDraft = {
-            label: a.label || "收工返屋企",
+            label: a.label || "常搭巴士",
+            tripType: inferBusTripType(a),
             offWorkTime: a.offWorkTime || "17:30",
             windowMode: a.windowMode || "before",
             windowBeforeMin: a.windowBeforeMin || 30,
@@ -1214,17 +1268,19 @@
       const updateEdPreview = () => {
         const el = document.getElementById("busEditPreview");
         if (!el) return;
-        const w = describeBusWindow(ed.offWorkTime, ed.windowMode, ed.windowBeforeMin);
+        const w = describeBusWindow(ed.offWorkTime, ed.windowMode, ed.windowBeforeMin, ed.tripType);
         el.textContent = `自動推播時段：${w.start} – ${w.end}（${w.label}｜每 ${Number(ed.notifyGapMin) || 10} 分鐘更新）`;
       };
       const eLbl = document.getElementById("busEditLabel");
       const eTime = document.getElementById("busEditTime");
+      const eTrip = document.getElementById("busEditTripType");
       const eMode = document.getElementById("busEditMode");
       const eWin = document.getElementById("busEditWin");
       const eWalk = document.getElementById("busEditWalk");
       const eGap = document.getElementById("busEditGap");
       if (eLbl) eLbl.oninput = () => (ed.label = eLbl.value);
       if (eTime) eTime.onchange = () => { ed.offWorkTime = eTime.value || "17:30"; updateEdPreview(); };
+      if (eTrip) eTrip.onchange = () => { ed.tripType = eTrip.value || "morning"; updateEdPreview(); };
       if (eMode) eMode.onchange = () => { ed.windowMode = eMode.value || "after"; updateEdPreview(); };
       if (eWin) eWin.oninput = () => { ed.windowBeforeMin = Number(eWin.value) || 30; updateEdPreview(); };
       if (eWalk) eWalk.oninput = () => (ed.walkMinutes = Number(eWalk.value) || 0);
@@ -1257,15 +1313,17 @@
       if (eSave) {
         eSave.onclick = () => {
           const updatedFields = {
-            label: (ed.label || "收工巴士").trim().slice(0, 50),
+            label: (ed.label || "常搭巴士").trim().slice(0, 50),
+            tripType: ed.tripType || inferBusTripType(ed),
             offWorkTime: ed.offWorkTime || "17:30",
             windowMode: ed.windowMode || "after",
-            windowBeforeMin: Math.max(10, Math.min(90, Number(ed.windowBeforeMin) || 30)),
+            windowBeforeMin: Math.max(10, Math.min(120, Number(ed.windowBeforeMin) || 30)),
             walkMinutes: Math.max(0, Math.min(45, Number(ed.walkMinutes) || 6)),
-            notifyGapMin: Math.max(5, Math.min(30, Number(ed.notifyGapMin) || 10)),
+            notifyGapMin: Math.max(3, Math.min(30, Number(ed.notifyGapMin) || 10)),
             days: ed.days.length ? [...ed.days] : [1, 2, 3, 4, 5],
           };
           saveBusDefaults(updatedFields);
+          busUi.tripType = updatedFields.tripType;
           busUi.offWorkTime = updatedFields.offWorkTime;
           busUi.windowMode = updatedFields.windowMode;
           busUi.windowBeforeMin = updatedFields.windowBeforeMin;

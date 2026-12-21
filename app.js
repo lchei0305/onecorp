@@ -251,11 +251,17 @@ function buildAgentContext(){
   const parts=[];
   const today=todayKey();
   if(Array.isArray(commuteAlerts)&&commuteAlerts.length){
-    parts.push("常用巴士同下班時間："+commuteAlerts.slice(0,4).map(a=>`${a.label||"收工"}（${a.route} 往${a.destName||""}｜${a.stopName}｜${a.offWorkTime||"17:30"} ${a.windowMode==="after"?"放工後查":a.windowMode==="around"?"前後都查":"放工前查"}｜步行${a.walkMinutes??6}分）`).join("；"));
+    parts.push("現有巴士自動提醒（可透過 id 直接修改或刪除）："+commuteAlerts.slice(0,6).map(a=>{
+      const tt=a.tripType==="morning"?"上班出門":a.tripType==="evening"?"放工返屋企":a.tripType==="custom"?"自訂時段":(Number(String(a.offWorkTime||"17:30").slice(0,2))<12?"上班出門":"放工返屋企");
+      const stM=String(a.offWorkTime||"17:30").split(":").map(Number);
+      const tot=((stM[0]||0)*60+(stM[1]||0)+(Number(a.windowBeforeMin)||30))%1440;
+      const endStr=`${String(Math.floor(tot/60)).padStart(2,"0")}:${String(tot%60).padStart(2,"0")}`;
+      return `[id=${a.id}] ${a.label||"常搭巴士"}（${a.route} 往${a.destName||""}｜${a.stopName}｜用途：${tt}｜時段：${a.offWorkTime||"17:30"}–${endStr}｜每${a.notifyGapMin||10}分推｜步行${a.walkMinutes??6}分｜${a.enabled!==false?"啟用中":"已暫停"}）`;
+    }).join("；"));
   }
   if(Array.isArray(calendarEvents)&&calendarEvents.length){
-    const upcoming=calendarEvents.filter(e=>e?.date>=today).sort((a,b)=>`${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)).slice(0,5);
-    if(upcoming.length)parts.push("嚟緊日程："+upcoming.map(e=>`${e.date} ${e.time||""} ${e.title}${e.location?`（${e.location}）`:""}`).join("；"));
+    const upcoming=calendarEvents.filter(e=>e?.date>=today).sort((a,b)=>`${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)).slice(0,6);
+    if(upcoming.length)parts.push("嚟緊日程（可透過 id 修改或刪除）："+upcoming.map(e=>`[id=${e.id}] ${e.date} ${e.time||""} ${e.title}${e.location?`（${e.location}）`:""}`).join("；"));
   }
   if(Array.isArray(holdings)&&holdings.length){
     parts.push("持股清單："+holdings.slice(0,8).map(h=>`${h.code||h.symbol||""}${h.name?`(${h.name})`:""}`).join("、"));
@@ -511,7 +517,7 @@ async function fetchWithTimeout(url,opts,timeoutMs=45000){
 /* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
 async function askGemini(colleague,prompt,viaSophie,imageAttachment){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
-  const bodyObj={colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext()};
+  const bodyObj={colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext(),commuteAlerts:(commuteAlerts||[]).slice(0,20),calendarEvents:(calendarEvents||[]).slice(-60)};
   if(imageAttachment&&imageAttachment.data){
     bodyObj.image={mimeType:imageAttachment.mimeType||"image/jpeg",data:imageAttachment.data};
   }
@@ -803,10 +809,45 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
       store.set("commuteAlerts",commuteAlerts);
       window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
       const coLbl=a.company==="CTB"?"城巴":"九巴";
+      const tripLbl=a.tripType==="morning"?"上班出門":a.tripType==="evening"?"放工返屋企":"自訂時段";
       const stM=String(a.offWorkTime||"07:15").split(":").map(Number);
       const tot=(stM[0]*60+(stM[1]||0)+(Number(a.windowBeforeMin)||45))%1440;
       const endStr=`${String(Math.floor(tot/60)).padStart(2,"0")}:${String(tot%60).padStart(2,"0")}`;
-      notes.push(`已建立 Nathan 實時巴士自動提醒：${coLbl} ${a.route}${a.destName?` 往${a.destName}`:""}｜${a.stopName}｜${a.onlyDate?`${a.onlyDate}（單日）`:"重複日子"} ${a.offWorkTime}–${endStr}（每 ${a.notifyGapMin||5} 分鐘推剩餘分鐘，已同步去「工具 → 巴士」）`);
+      notes.push(`已建立 Nathan 實時巴士自動提醒（${tripLbl}）：${coLbl} ${a.route}${a.destName?` 往${a.destName}`:""}｜${a.stopName}｜${a.onlyDate?`${a.onlyDate}（單日）`:"重複日子"} ${a.offWorkTime}–${endStr}（每 ${a.notifyGapMin||5} 分鐘推剩餘分鐘，已同步去「工具 → 巴士」）`);
+    }else if(act.type==="commute_alert_update"&&act.alert&&act.alert.id){
+      actionType=actionType||"bus";
+      const a=act.alert;
+      const exists=commuteAlerts.some(x=>x&&x.id===a.id);
+      commuteAlerts=exists
+        ? commuteAlerts.map(x=>x&&x.id===a.id?{...x,...a}:x)
+        : [a,...commuteAlerts].slice(0,20);
+      store.set("commuteAlerts",commuteAlerts);
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+      const tripLbl=a.tripType==="morning"?"上班出門":a.tripType==="evening"?"放工返屋企":"自訂時段";
+      notes.push(`已即時更新巴士提醒：${a.label||a.route}（用途：${tripLbl}｜基準時間 ${a.offWorkTime}｜${a.enabled!==false?"自動推播中":"已暫停"}）✓`);
+    }else if(act.type==="commute_alert_delete"&&act.id){
+      actionType=actionType||"bus";
+      commuteAlerts=commuteAlerts.filter(x=>x&&x.id!==act.id);
+      store.set("commuteAlerts",commuteAlerts);
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+      notes.push(`已刪除巴士自動提醒：${act.label||act.route||act.id} ✓`);
+    }else if(act.type==="calendar_update"&&act.event&&act.event.id){
+      actionType=actionType||"calendar";
+      const ev=act.event;
+      const exists=calendarEvents.some(x=>x&&String(x.id)===String(ev.id));
+      calendarEvents=exists
+        ? calendarEvents.map(x=>x&&String(x.id)===String(ev.id)?{...x,...ev}:x)
+        : [ev,...calendarEvents];
+      calendarEvents.sort((a,b)=>`${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
+      store.set("calendar",calendarEvents);
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+      notes.push(`已即時更新行事曆：${ev.date} ${ev.time}「${ev.title}」✓`);
+    }else if(act.type==="calendar_delete"&&act.id){
+      actionType=actionType||"calendar";
+      calendarEvents=calendarEvents.filter(x=>x&&String(x.id)!==String(act.id));
+      store.set("calendar",calendarEvents);
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+      notes.push(`已刪除行事曆行程：${act.title||act.id} ✓`);
     }else if(act.type==="bus_lookup"){
       actionType=actionType||"bus";
       busLookup={route:String(act.route||"").toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,8),stopKeyword:String(act.stopKeyword||"").trim().slice(0,30)};

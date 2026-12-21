@@ -535,6 +535,8 @@ html,body{font-family:"Plus Jakarta Sans",-apple-system,"PingFang HK","Noto Sans
 .bus-switch input{width:auto;margin:0}
 .bus-alert-meta{font-size:13px;line-height:1.5}
 .bus-alert-meta small{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.bus-card-actions{display:grid;grid-template-columns:1.35fr 1fr .82fr .82fr;gap:6px;align-items:stretch}
+.bus-card-actions button{min-width:0;padding:9px 6px;font-size:12.5px;white-space:nowrap;text-align:center}
 .bus-eta-strip{margin-top:9px;padding:9px 10px;border-radius:10px;background:#0a0c0e;border:1px solid rgba(45,212,191,.28)}
 .bus-eta-pills{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:5px}
 .bus-eta-pill{display:inline-flex;align-items:baseline;gap:5px;padding:4px 9px;border-radius:8px;font-size:13px;font-weight:800}

@@ -1216,6 +1216,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           route: { type: 'string' },
           stopKeyword: { type: 'string' },
           directionHint: { type: 'string' },
+          tripType: { type: 'string', enum: ['', 'morning', 'evening', 'custom'] },
           startTime: { type: 'string' },
           endTime: { type: 'string' },
           onlyDate: { type: 'string' },
@@ -1225,6 +1226,39 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           label: { type: 'string' },
         },
         required: ['create'],
+      },
+      busAlertUpdate: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['none', 'update', 'delete'] },
+          targetId: { type: 'string' },
+          route: { type: 'string' },
+          matchTime: { type: 'string' },
+          tripType: { type: 'string', enum: ['', 'morning', 'evening', 'custom'] },
+          label: { type: 'string' },
+          startTime: { type: 'string' },
+          endTime: { type: 'string' },
+          windowMode: { type: 'string', enum: ['', 'after', 'before', 'around'] },
+          days: { type: 'array', items: { type: 'integer' } },
+          notifyGapMin: { type: 'integer' },
+          walkMinutes: { type: 'integer' },
+          enabled: { type: 'boolean' },
+        },
+        required: ['action'],
+      },
+      calendarUpdate: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['none', 'update', 'delete'] },
+          targetId: { type: 'string' },
+          matchTitle: { type: 'string' },
+          date: { type: 'string' },
+          time: { type: 'string' },
+          title: { type: 'string' },
+          location: { type: 'string' },
+          remindBefore: { type: 'integer' },
+        },
+        required: ['action'],
       },
       pushAction: {
         type: 'object',
@@ -1253,14 +1287,17 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `   - 只要問今日運程、算命、八字、流日吉凶、適合做咩 → toolType="bazi_today"，且 routedColleague="vance"。\n` +
     `   - 其他一般對話／記帳／行程／打卡／傾心事／劇本／睇書／轉工 → toolType="none"。\n` +
     `3. ledgerActions：只要講到任何消費、食飯、買嘢、夾錢、收錢、過數、回水、出糧、請客（包括尋日/前日/今日），即刻抽出記錄（YYYY-MM-DD，尋日=${yesterdayIso}，今日=${todayIso}）。PayMe/Alipay/八達通增值屬於內部轉帳，唔好入 ledgerActions。\n` +
-    `4. busAlertAction（重要！實時巴士自動彈通知提醒）：\n` +
-    `   - 只要老闆要求喺某個未來時段自動彈通知提醒某巴士路線剩餘分鐘（例如「聽日07:15開始幫我彈通知提醒我961往灣仔班次去到08:00，喺兆麟站上車」「每朝7點半至8點提我961」「今日18:00至18:45每5分鐘報268X」），必須設 busAlertAction.create=true！\n` +
-    `   - 填寫 route（例 "961"）、stopKeyword（例 "兆麟"）、directionHint（例 "灣仔"）、startTime（24小時制 HH:MM，例 "07:15"）、endTime（例 "08:00"，冇講就比 startTime 後 45 分鐘）、notifyGapMin（預設 5）、walkMinutes（預設 5）、label（例 "961 往灣仔班次提醒"）。\n` +
-    `   - 若係單日一次性（「聽日」填 onlyDate="${tomorrowIso}"，「今日」填 onlyDate="${todayIso}"，明確指定日期填 YYYY-MM-DD）；若係重複（「每朝／每日／逢一至五」）則 onlyDate="" 並填 days（0=日..6=六，平日=[1,2,3,4,5]，每日=[0,1,2,3,4,5,6]）。\n` +
-    `   - 注意：一旦 busAlertAction.create=true，千祈唔好再重覆加入 calendarActions，亦唔好設 pushAction.send=true（除非老闆明確要求「而家即刻測試推一次」），免得半夜無端端即刻彈通知！\n` +
-    `5. calendarActions：一般約會／會議／非巴士行程提醒先入 calendarActions（YYYY-MM-DD，HH:MM 24小時制）。remindBefore（整數分鐘）：如果老闆話「X點提我／準時提醒」填 0；一般會議／約會填 15 或 30。注意：一旦加入咗未來時間嘅 calendarActions，千祈唔好再設 pushAction.send=true（除非老闆明確要求「而家即刻推一次」），免得今晚無端端即刻彈通知！\n` +
+    `4. busAlertAction（重要！新增實時巴士自動彈通知提醒）：\n` +
+    `   - 只要老闆要求新增某個巴士路線定時自動推送（例如「聽日07:15開始幫我彈通知提醒我961往灣仔班次去到08:00，喺兆麟站上車」「每朝7點半至8點提我961」），必須設 busAlertAction.create=true！\n` +
+    `   - 填寫 route（例 "961"）、stopKeyword（例 "兆麟"）、directionHint（例 "灣仔"）、tripType（朝早返工／出門填 "morning"，放工收工返屋企填 "evening"，其他填 "custom"）、startTime（24小時制 HH:MM，例 "07:15"）、endTime（例 "08:00"）、notifyGapMin（預設 5）、walkMinutes（預設 5）、label（例 "上班 961 往灣仔"）。\n` +
+    `   - 若係單日一次性（「聽日」填 onlyDate="${tomorrowIso}"，「今日」填 onlyDate="${todayIso}"）；若係重複（「每朝／每日／逢一至五」）則 onlyDate="" 並填 days（0=日..6=六，平日=[1,2,3,4,5]，每日=[0,1,2,3,4,5,6]）。\n` +
+    `   - 注意：一旦 busAlertAction.create=true，千祈唔好再重覆加入 calendarActions，亦唔好設 pushAction.send=true（除非老闆明確要求「而家即刻測試推一次」）。\n` +
+    `4b. busAlertUpdate（極重要！更正／修改／暫停／刪除現有巴士提醒！）：\n` +
+    `   - 只要老闆喺對話入面更正、修改、開關或刪除已經存在嘅巴士提醒（例如「07:15-08:00那個不是放工前後查，是我上班出門口」、「改做07:20開始」、「改每3分鐘推」、「唔要961個提醒」、「暫停巴士推播」），必須設 busAlertUpdate.action="update"（或 "delete"）！\n` +
+    `   - 從公司近況嘅 [id=...] 抽出 targetId（冇就填 route 同 matchTime 例 "07:15"），並填入要修改嘅欄位：tripType（"morning" 上班出門 / "evening" 放工返屋企 / "custom" 自訂）、label、startTime、endTime、windowMode、days、notifyGapMin、walkMinutes、enabled。同時設 routedColleague="nathan"、needsApproval=false！\n` +
+    `5. calendarActions 與 calendarUpdate：新增非巴士約會／會議／行程提醒入 calendarActions（YYYY-MM-DD，HH:MM）。如果老闆要求更改現有行程嘅時間／日期／標題或者取消／刪除某個行程，必須設 calendarUpdate.action="update"（或 "delete"），填 targetId（從公司近況 [id=...] 攞）或 matchTitle 及新欄位，且 needsApproval=false！\n` +
     `6. healthAction：只要講做完運動、跑步、做gym、報步數或上磅體重，設 hasAction=true 並填數值及日期（支援尋日/今日）。\n` +
-    `7. pushAction：OneCorp 具備真實手機 Web Push 推送通知功能！只有當老闆要求「而家即刻推送／彈個通知過嚟／X分鐘後提我」（而且唔係設定未來時段巴士提醒 busAlertAction）先設 send=true；即刻推 delayMinutes=0，講「X分鐘後提我」設 delayMinutes=X。\n` +
+    `7. pushAction：OneCorp 具備真實手機 Web Push 推送通知功能！只有當老闆要求「而家即刻推送／彈個通知過嚟／X分鐘後提我」（而且唔係設定或修改巴士／行事曆提醒）先設 send=true；即刻推 delayMinutes=0，講「X分鐘後提我」設 delayMinutes=X。\n` +
     `8. 圖片／截圖智能辨識（如果老闆附咗相片）：\n` +
     `   - 收據／單據／餐單帳單／PayMe・FPS 過數截圖 → routedColleague="marcus"，並直接從相片抽出銀碼、商戶、日期填入 ledgerActions！\n` +
     `   - 書本封面／書頁／文章／筆記截圖 → routedColleague="alan"。\n` +
@@ -1269,7 +1306,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `   - 巴士站牌／路線圖 → routedColleague="nathan"。\n` +
     `   - 運動紀錄／體重磅／Apple Health 截圖 → routedColleague="ryan"，並抽出步數／體重填入 healthAction！\n` +
     `9. learnedMemories：只有值得全公司同事長期記住嘅習慣/喜好/重要事項先填（最多 2 條）；一次性問巴士班次或一次性消費唔好加入記憶。\n` +
-    `10. needsApproval：只有真正涉及紅線操作（實際股票買賣／大額轉帳／落實訂座訂車）先係 true，所有日常查班次、設巴士提醒、查股價新聞、記帳、睇相分析、加行程、打卡、推送通知、傾計、問建議全部係 false！`;
+    `10. needsApproval：只有真正涉及紅線操作（實際真錢股票買賣／大額轉帳／落實外部訂座訂車）先係 true，所有日常查班次、設／改／刪巴士提醒、查股價新聞、記帳、睇相分析、加／改／刪行程、打卡、推送通知、更正設定、傾計、問建議全部係 false！`;
 
   let plan = null;
   try {
@@ -1503,10 +1540,17 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     const walkMinutes = Math.max(0, Math.min(45, Number(busAlertSpec.walkMinutes) || 5));
     const label = String(busAlertSpec.label || `${r.route} 往${r.destName || ''}班次提醒`).trim().slice(0, 50);
 
+    const inferredTripType = ['morning', 'evening', 'custom'].includes(String(busAlertSpec.tripType || ''))
+      ? String(busAlertSpec.tripType)
+      : (/上班|返工|出門|朝早|晨早/.test(latestTurnText) || st.hh < 12
+          ? 'morning'
+          : (/放工|收工|下班|返屋企/.test(latestTurnText) || st.hh >= 16 ? 'evening' : 'custom'));
+
     createdBusAlert = {
       id: `bus-chat-${r.company}-${r.route}-${r.stopId}-${st.str.replace(':', '')}${onlyDate ? `-${onlyDate}` : ''}`.slice(0, 64),
       enabled: true,
       label,
+      tripType: inferredTripType,
       company: r.company,
       route: r.route,
       direction: r.direction,
@@ -1574,6 +1618,176 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     autoExecutedSummary.push(
       `未能自動鎖定精準上車站（路線：${busRoute || '未明'}，站名關鍵字：${busStopKeyword || '未提供'}），所以暫未寫入背景自動提醒；請叫老闆講清楚上車站全名，或者去「工具 → 巴士」直接點選車站儲存。`
     );
+  }
+
+  const clientCommuteAlerts = Array.isArray(body.commuteAlerts) ? body.commuteAlerts.filter((a) => a && a.id) : [];
+  const clientCalendarEvents = Array.isArray(body.calendarEvents) ? body.calendarEvents.filter((e) => e && e.id) : [];
+
+  /* ---- Execute Real Chat UPDATE / DELETE on Existing Bus Commute Alerts ---- */
+  let busUpdateSpec = plan?.busAlertUpdate && plan.busAlertUpdate.action && plan.busAlertUpdate.action !== 'none'
+    ? { ...plan.busAlertUpdate }
+    : null;
+  if (!busUpdateSpec && !createdBusAlert) {
+    const looksLikeBusCorrection =
+      /(?:不是放工|唔係放工|上班|返工|出門|放工|收工|改做|改為|更正|改時間|暫停|停用|重新開啟|刪除|取消)/.test(latestTurnText) &&
+      (timeMatches.length >= 1 || /巴士|班次|961|提醒|放工前後|上班出門/.test(latestTurnText));
+    if (looksLikeBusCorrection) {
+      const remChk = readRuntimeJson('reminders.json', { commuteAlerts: [] });
+      const curAlerts = (Array.isArray(remChk.commuteAlerts) && remChk.commuteAlerts.length) ? remChk.commuteAlerts : clientCommuteAlerts;
+      if (curAlerts.length) {
+        const isDelete = /(?:刪除|刪咗|移除|取消).*?(?:巴士|提醒|班次)/.test(latestTurnText);
+        const wantedTrip = /上班|返工|出門口|出門|朝早|晨早/.test(latestTurnText)
+          ? 'morning'
+          : (/放工|收工|下班|返屋企/.test(latestTurnText) && !/(?:不是|唔係|並非)放工/.test(latestTurnText) ? 'evening' : '');
+        const matchTime = timeMatches[0] || '';
+        const rm = latestTurnText.toUpperCase().match(/(?:^|[^0-9A-Z:])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z:])/);
+        if (isDelete || wantedTrip || /暫停|停用|改做|改為/.test(latestTurnText)) {
+          busUpdateSpec = {
+            action: isDelete ? 'delete' : 'update',
+            route: rm ? sanitizeBusRoute(rm[1]) : '',
+            matchTime,
+            tripType: wantedTrip,
+            enabled: /暫停|停用|關閉/.test(latestTurnText) ? false : (/開啟|啟用/.test(latestTurnText) ? true : undefined),
+          };
+        }
+      }
+    }
+  }
+
+  if (busUpdateSpec && (busUpdateSpec.action === 'update' || busUpdateSpec.action === 'delete')) {
+    const remStateUpd = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+    const prevAlerts = (Array.isArray(remStateUpd.commuteAlerts) && remStateUpd.commuteAlerts.length)
+      ? remStateUpd.commuteAlerts
+      : clientCommuteAlerts;
+    const targetId = String(busUpdateSpec.targetId || '').trim();
+    const targetRoute = sanitizeBusRoute(busUpdateSpec.route || '');
+    const targetMatchTime = /^\d{1,2}:\d{2}$/.test(String(busUpdateSpec.matchTime || '').trim())
+      ? String(busUpdateSpec.matchTime).trim().replace(/^(\d):/, '0$1:')
+      : (timeMatches[0] || '');
+
+    let matchIdx = -1;
+    if (targetId) matchIdx = prevAlerts.findIndex((a) => a && a.id === targetId);
+    if (matchIdx < 0 && targetRoute && targetMatchTime) {
+      matchIdx = prevAlerts.findIndex((a) => a && a.route === targetRoute && a.offWorkTime === targetMatchTime);
+    }
+    if (matchIdx < 0 && targetMatchTime) {
+      matchIdx = prevAlerts.findIndex((a) => a && a.offWorkTime === targetMatchTime);
+    }
+    if (matchIdx < 0 && targetRoute) {
+      matchIdx = prevAlerts.findIndex((a) => a && a.route === targetRoute);
+    }
+    if (matchIdx < 0 && prevAlerts.length === 1) {
+      matchIdx = 0;
+    }
+
+    if (matchIdx >= 0) {
+      const target = prevAlerts[matchIdx];
+      if (busUpdateSpec.action === 'delete') {
+        const nextAlerts = prevAlerts.filter((_, i) => i !== matchIdx);
+        writeRuntimeJson('reminders.json', { ...remStateUpd, commuteAlerts: nextAlerts, updatedAt: new Date().toISOString() });
+        actions.push({ type: 'commute_alert_delete', id: target.id, label: target.label, route: target.route });
+        autoExecutedSummary.push(`已真正刪除巴士自動提醒：${target.route}（${target.stopName}｜${target.offWorkTime}）。`);
+      } else {
+        const parseHM2 = (s) => {
+          const m = String(s || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+          if (!m) return null;
+          const hh = Math.max(0, Math.min(23, parseInt(m[1], 10)));
+          const mm = Math.max(0, Math.min(59, parseInt(m[2], 10)));
+          return { str: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, total: hh * 60 + mm };
+        };
+        const updated = { ...target };
+        if (['morning', 'evening', 'custom'].includes(String(busUpdateSpec.tripType || ''))) {
+          updated.tripType = String(busUpdateSpec.tripType);
+          if (updated.tripType === 'morning' && (!updated.label || /放工|收工|下班/.test(updated.label) || updated.label === `${updated.route} 往${updated.destName}班次提醒`)) {
+            updated.label = `上班出門・${updated.route} 往${updated.destName || ''}`.slice(0, 50);
+          } else if (updated.tripType === 'evening' && (!updated.label || /上班|返工/.test(updated.label))) {
+            updated.label = `放工・${updated.route} 往${updated.destName || ''}`.slice(0, 50);
+          }
+        }
+        if (busUpdateSpec.label && String(busUpdateSpec.label).trim()) {
+          updated.label = String(busUpdateSpec.label).trim().slice(0, 50);
+        }
+        const newSt = parseHM2(busUpdateSpec.startTime);
+        const newEt = parseHM2(busUpdateSpec.endTime);
+        if (newSt) {
+          updated.offWorkTime = newSt.str;
+          if (newEt) {
+            let diff = newEt.total - newSt.total;
+            if (diff <= 0) diff += 1440;
+            updated.windowBeforeMin = Math.max(10, Math.min(120, diff));
+          }
+        } else if (newEt) {
+          const curSt = parseHM2(updated.offWorkTime);
+          if (curSt) {
+            let diff = newEt.total - curSt.total;
+            if (diff <= 0) diff += 1440;
+            updated.windowBeforeMin = Math.max(10, Math.min(120, diff));
+          }
+        }
+        if (['after', 'before', 'around'].includes(String(busUpdateSpec.windowMode || ''))) {
+          updated.windowMode = String(busUpdateSpec.windowMode);
+        }
+        if (Array.isArray(busUpdateSpec.days) && busUpdateSpec.days.length) {
+          const cleanDays = busUpdateSpec.days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+          if (cleanDays.length) updated.days = cleanDays;
+        }
+        if (Number.isFinite(Number(busUpdateSpec.notifyGapMin)) && Number(busUpdateSpec.notifyGapMin) >= 3) {
+          updated.notifyGapMin = Math.max(3, Math.min(30, Number(busUpdateSpec.notifyGapMin)));
+        }
+        if (Number.isFinite(Number(busUpdateSpec.walkMinutes)) && Number(busUpdateSpec.walkMinutes) >= 0) {
+          updated.walkMinutes = Math.max(0, Math.min(45, Number(busUpdateSpec.walkMinutes)));
+        }
+        if (typeof busUpdateSpec.enabled === 'boolean') {
+          updated.enabled = busUpdateSpec.enabled;
+        }
+        const nextAlerts = prevAlerts.map((a, i) => (i === matchIdx ? updated : a));
+        writeRuntimeJson('reminders.json', { ...remStateUpd, commuteAlerts: nextAlerts, updatedAt: new Date().toISOString() });
+        actions.push({ type: 'commute_alert_update', alert: updated });
+        const tripLbl = updated.tripType === 'morning' ? '上班出門' : updated.tripType === 'evening' ? '放工返屋企' : '自訂時段';
+        autoExecutedSummary.push(
+          `已真正更新現有巴士自動提醒（已同步伺服器及 App「工具 → 巴士」）：${updated.label}（${updated.route} 往${updated.destName || ''}｜${updated.stopName}｜用途：${tripLbl}｜時間：${updated.offWorkTime} 起 ${updated.windowBeforeMin} 分鐘｜狀態：${updated.enabled !== false ? '自動推播中' : '已暫停'}）。`
+        );
+      }
+    }
+  }
+
+  /* ---- Execute Real Chat UPDATE / DELETE on Existing Calendar Events ---- */
+  const calUpdateSpec = plan?.calendarUpdate && plan.calendarUpdate.action && plan.calendarUpdate.action !== 'none'
+    ? plan.calendarUpdate
+    : null;
+  if (calUpdateSpec && (calUpdateSpec.action === 'update' || calUpdateSpec.action === 'delete')) {
+    const remStateCalUpd = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+    const prevEvs = (Array.isArray(remStateCalUpd.events) && remStateCalUpd.events.length)
+      ? remStateCalUpd.events
+      : clientCalendarEvents;
+    const targetId = String(calUpdateSpec.targetId || '').trim();
+    const matchTitle = String(calUpdateSpec.matchTitle || '').trim().toLowerCase();
+    let idx = targetId ? prevEvs.findIndex((e) => e && String(e.id) === targetId) : -1;
+    if (idx < 0 && matchTitle) {
+      idx = prevEvs.findIndex((e) => e && String(e.title || '').toLowerCase().includes(matchTitle));
+    }
+    if (idx >= 0) {
+      const target = prevEvs[idx];
+      if (calUpdateSpec.action === 'delete') {
+        const nextEvs = prevEvs.filter((_, i) => i !== idx);
+        writeRuntimeJson('reminders.json', { ...remStateCalUpd, events: nextEvs, updatedAt: new Date().toISOString() });
+        actions.push({ type: 'calendar_delete', id: target.id, title: target.title });
+        autoExecutedSummary.push(`已真正刪除行事曆行程：「${target.title}」（${target.date} ${target.time}）。`);
+      } else {
+        const updatedEv = {
+          ...target,
+          ...(/^\d{4}-\d{2}-\d{2}$/.test(String(calUpdateSpec.date || '')) ? { date: String(calUpdateSpec.date) } : {}),
+          ...(/^\d{1,2}:\d{2}$/.test(String(calUpdateSpec.time || '')) ? { time: String(calUpdateSpec.time).replace(/^(\d):/, '0$1:') } : {}),
+          ...(calUpdateSpec.title && String(calUpdateSpec.title).trim() ? { title: String(calUpdateSpec.title).trim().slice(0, 80) } : {}),
+          ...(typeof calUpdateSpec.location === 'string' && calUpdateSpec.location.trim() ? { location: calUpdateSpec.location.trim().slice(0, 120) } : {}),
+          ...(Number.isFinite(Number(calUpdateSpec.remindBefore)) && Number(calUpdateSpec.remindBefore) >= -1 ? { remindBefore: Math.round(Number(calUpdateSpec.remindBefore)) } : {}),
+        };
+        const nextEvs = prevEvs.map((e, i) => (i === idx ? updatedEv : e));
+        writeRuntimeJson('reminders.json', { ...remStateCalUpd, events: nextEvs, updatedAt: new Date().toISOString() });
+        actions.push({ type: 'calendar_update', event: updatedEv });
+        autoExecutedSummary.push(`已真正更新行事曆行程：${updatedEv.date} ${updatedEv.time}「${updatedEv.title}」。`);
+      }
+    }
   }
 
   // Persist any newly created calendar actions immediately into server reminders.json so server scheduler picks them up right away
@@ -1746,7 +1960,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       : '') +
     '2. 聰明理解日常口語，唔好死板要求老闆跟固定指令格式，亦唔好將已經查到嘅實時數據推返俾老闆自己去查！\n' +
     '3. 如果下面提供了【官方實時數據／搜尋結果】，必須直接引用當中嘅真實分鐘、時間、站名、價錢、新聞或餐廳，清楚分點列俾老闆睇（精簡卡片式，每點 1–2 句短句，絕唔好長篇大論）。\n' +
-    '4. 嚴格誠實規則：只可以根據下面【系統已自動執行動作】入面寫明已經完成嘅項目去匯報！絕對唔准吹水或者安撫式亂講「啱啱嗰個只係測試通知」「聽朝一定會準時彈出」。如果【系統已自動執行動作】提到需要開手機通知訂閱或者未偵測到 cron-job.org 外部喚醒，必須老實簡短提老闆一步點做。\n' +
+    '4. 嚴格誠實規則：只可以根據下面【系統已自動執行動作】入面寫明已經完成嘅項目去匯報！如果老闆要求修改／刪除設定、巴士提醒或行程，但下面冇出現【系統已自動執行動作】，絕對唔准吹水話「已幫你更正／改咗」——必須老實講未配對到邊一條紀錄並問清楚要改邊條。亦唔准安撫式亂講「啱啱嗰個只係測試通知」「聽朝一定會準時彈出」。\n' +
     '5. 跨部門主動聯動與共享記憶：你同 OneCorp 其餘 10 位同事共享上述記憶同公司近況。若果相關（例如本月開支逼近或超出預算、今日行事曆有撞期、忌口偏好、或者附圖中有值得其他同事跟進嘅重點），主動自然提一句提醒老闆，展現真正一間公司嘅團隊默契。\n' +
     '6. 排版極度重要：嚴禁輸出任何 Markdown 星號符號（唔好用 **粗體**、* 項目符號 或 ### 標題），亦嚴禁使用任何 Emoji 表情符號！每個主題請單獨換行並用【簡短標題】開頭，每段精簡至 1–2 句或「• 」短點，方便老闆一眼掃完。\n' +
     '7. 唔好虛構未提供嘅實時數據；如實話事但主動俾最實用嘅下一步建議。唔好輸出任何 [[...]] 標記。';
@@ -1777,11 +1991,14 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       .join('\n')
       .trim();
 
+    const hasDirectExecutedAction = actions.some((a) =>
+      a && ['commute_alert', 'commute_alert_update', 'commute_alert_delete', 'calendar', 'calendar_update', 'calendar_delete', 'ledger', 'health', 'bus_lookup'].includes(a.type)
+    );
     return res.json({
       text: cleanText || rawText,
       learnedMemories,
       routedColleague: viaSophie ? targetColleagueId : null,
-      needsApproval: typeof plan?.needsApproval === 'boolean' ? plan.needsApproval : false,
+      needsApproval: hasDirectExecutedAction ? false : (typeof plan?.needsApproval === 'boolean' ? plan.needsApproval : false),
       actions,
     });
   } catch (err) {
@@ -3139,7 +3356,12 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
         .map((a) => ({
           id: String(a.id || `${a.company}-${a.route}-${a.stopId}`).slice(0, 64),
           enabled: a.enabled !== false,
-          label: String(a.label || '收工巴士').trim().slice(0, 50),
+          label: String(a.label || '常搭巴士').trim().slice(0, 50),
+          tripType: ['morning', 'evening', 'custom'].includes(String(a.tripType || ''))
+            ? String(a.tripType)
+            : (/上班|返工|出門|朝早|晨早/.test(String(a.label || '')) || (Number(String(a.offWorkTime || '17:30').slice(0, 2)) < 12)
+                ? 'morning'
+                : (/放工|收工|下班|返屋企/.test(String(a.label || '')) || (Number(String(a.offWorkTime || '17:30').slice(0, 2)) >= 16) ? 'evening' : 'custom')),
           company: String(a.company || 'KMB').toUpperCase() === 'CTB' ? 'CTB' : 'KMB',
           route: sanitizeBusRoute(a.route),
           direction: sanitizeBusDir(a.direction),
