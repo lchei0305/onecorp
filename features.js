@@ -1969,8 +1969,8 @@
           const st = pushUi.serverStatus;
           if (!st) return "";
           const extText = st.externalCronActive
-            ? `✅ 外部喚醒正常（上次 ${new Date(st.lastExternalCronAt).toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit", hour12: false })}）`
-            : "⚠️ 未偵測到 cron-job.org 喚醒（手機鎖屏過夜時雲端可能休眠，建議設定下方免費連結）";
+            ? `外部喚醒正常（上次 ${new Date(st.lastExternalCronAt).toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit", hour12: false })}）✓`
+            : "未偵測到 cron-job.org 喚醒（手機鎖屏過夜時雲端可能休眠，建議設定下方免費連結）";
           return `<div class="hint" style="margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.10);line-height:1.55">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:2px">
               <b>實時推送診斷</b>
@@ -1983,7 +1983,7 @@
 
         <div class="mb-box" style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.08)">
           <div class="gmp-sec-head" style="margin-bottom:6px">
-            <h4 style="margin:0;font-size:14.5px">☀️ 每日老闆晨早簡報</h4>
+            <h4 style="margin:0;font-size:14.5px;display:inline-flex;align-items:center;gap:6px"><svg class="ui-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>每日老闆晨早簡報</h4>
             <button type="button" class="chip ${mb.enabled ? "on" : ""}" id="mbToggleBtn" style="min-height:32px;padding:4px 12px;font-size:12.5px">${mb.enabled ? "已開啟" : "已暫停"}</button>
           </div>
           <p class="hint" style="margin:0 0 8px">每日指定時間由 Claire 綜合今日行程、Master Vance 流日運勢、Evelyn 模擬倉回報同 Marcus 本月開支，一封過推俾你。</p>

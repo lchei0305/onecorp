@@ -30,7 +30,7 @@ nav{position:fixed;left:0;right:0;bottom:0;background:#0a0a0af5;border-top:1px s
 nav button{background:none;border:0;color:var(--muted);font-size:12px;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 6px}
 nav button span{font-size:19px;line-height:1}nav button.active{color:var(--teal);font-weight:800}
 nav .plus{background:var(--teal);color:var(--teal-dark);width:58px;height:58px;border-radius:50%;font-size:31px;font-weight:800;margin-top:-30px;box-shadow:0 8px 22px #000;border:3px solid #000;display:grid;place-items:center;padding:0}
-.sheet{position:fixed;inset:0;background:#000c;z-index:9;display:flex;align-items:flex-end}
+.sheet{position:fixed;inset:0;background:#000c;z-index:60;display:flex;align-items:flex-end}
 .hidden{display:none!important}
 .sheet-card{background:var(--card);color:var(--text);width:100%;max-width:760px;margin:auto;max-height:94dvh;overflow:auto;overscroll-behavior:contain;border-radius:24px 24px 0 0;padding:18px 16px 26px;position:relative;border-top:1px solid var(--border)}
 .close{position:absolute;right:12px;top:12px;border-radius:50%;width:40px;height:40px;padding:0;z-index:2}
@@ -56,16 +56,21 @@ a{color:#5eead4}
 .slide{aspect-ratio:16/10;border-radius:16px;background:linear-gradient(145deg,#173a34,#1c1c1e 60%);border:1px solid var(--border);padding:20px;display:flex;flex-direction:column;justify-content:center}
 .slide b{font-size:22px}.slide p{color:#d7f5ef;line-height:1.55}
 .progress{height:8px;background:var(--card2);border-radius:99px;overflow:hidden}.progress i{display:block;height:100%;background:var(--teal)}
-#splash{position:fixed;inset:0;background:#000;z-index:9999;display:grid;place-items:center;transition:opacity .45s ease}
+#splash{position:fixed;inset:0;background:#000;z-index:9999;display:grid;place-items:center;transition:opacity .55s ease}
 .splash-box{width:170px;text-align:center}
 .lamp{height:15px;margin:0 auto 11px;background:#fff;border-radius:3px;opacity:0;box-shadow:0 0 24px #fff;transform:perspective(120px) rotateX(38deg)}
-.l1{width:158px;animation:on .25s .15s forwards}.l2{width:124px;animation:on .25s .55s forwards}
-.l3{width:92px;animation:on .25s .95s forwards}.l4{width:64px;animation:on .25s 1.35s forwards}
+.l1{width:158px}.l2{width:124px}.l3{width:92px}.l4{width:64px}
+#splash.splash-play .l1{animation:on .25s .15s forwards}
+#splash.splash-play .l2{animation:on .25s .55s forwards}
+#splash.splash-play .l3{animation:on .25s .95s forwards}
+#splash.splash-play .l4{animation:on .25s 1.35s forwards}
 @keyframes on{0%{opacity:0}35%{opacity:.35}55%{opacity:0}100%{opacity:1}}
 .door{width:40px;height:60px;margin:12px auto 3px;border:2px solid #333;position:relative;overflow:hidden;background:#000}
-.door i{position:absolute;inset:0;background:#fff;transform-origin:left;transform:scaleX(0);animation:door .55s 1.8s forwards}
+.door i{position:absolute;inset:0;background:#fff;transform-origin:left;transform:scaleX(0)}
+#splash.splash-play .door i{animation:door .55s 1.8s forwards}
 @keyframes door{to{transform:scaleX(1)}}
-.splash-name{font-weight:900;font-size:24px;opacity:0;animation:on .4s 2.2s forwards}
+.splash-name{font-weight:900;font-size:24px;opacity:0}
+#splash.splash-play .splash-name{animation:on .45s 2.25s forwards}
 @media(max-width:420px){.office{height:55dvh;min-height:425px}.present-stage{height:330px}.grid{gap:9px}.person{padding:12px}}
 @media(prefers-reduced-motion:reduce){#splash{display:none}}
 
@@ -1797,19 +1802,19 @@ nav{
   font-weight:800;
 }
 
-/* 6. Full-Screen Report Modal (matches video 00:05-00:23) */
+/* 6. Full-Screen Report Modal (iOS Safe-Area Top Protected) */
 #sheet .sheet-card.report-fs{
   width:100%;
   max-width:580px;
-  height:96dvh;
-  max-height:96dvh;
+  height:100dvh;
+  max-height:100dvh;
   padding:0;
   overflow:hidden;
   display:flex;
   flex-direction:column;
   background:#0a0b0e;
-  border-radius:20px 20px 0 0;
-  border-top:1px solid #2b2e35;
+  border-radius:0;
+  border-top:0;
 }
 #sheet .sheet-card.report-fs > .close{
   display:none;
@@ -1825,7 +1830,7 @@ nav{
   min-height:0;
   display:flex;
   flex-direction:column;
-  padding:14px 14px 0;
+  padding:calc(max(env(safe-area-inset-top, 0px), 16px) + 12px) 14px 0;
 }
 .rf-topbar{
   display:flex;
@@ -1834,15 +1839,17 @@ nav{
   gap:8px;
   margin-bottom:10px;
   flex:0 0 auto;
+  position:relative;
+  z-index:4;
 }
 .rf-back-btn{
-  min-height:38px;
-  padding:6px 13px;
+  min-height:40px;
+  padding:7px 14px;
   border-radius:999px;
-  background:#1a1c21;
-  border:1px solid #32363f;
-  color:#f2f5f8;
-  font-size:13.5px;
+  background:#1c212b;
+  border:1px solid rgba(52,224,200,.42);
+  color:#f4f8fc;
+  font-size:14px;
   font-weight:800;
   white-space:nowrap;
 }
@@ -2556,6 +2563,231 @@ nav{
   from{opacity:0;transform:translateY(5px)}
   to{opacity:1;transform:translateY(0)}
 }
+
+/* ---- Icon-Assisted Visual Cards, Luck Tiles, 宜/忌 Chips & Evelyn 24/5 Session Badges ---- */
+.deck-pt-title-wrap{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  min-width:0;
+  flex:1;
+}
+.deck-pt-icon{
+  flex:0 0 auto;
+  width:36px;
+  height:36px;
+  border-radius:11px;
+  display:grid;
+  place-items:center;
+  font-size:19px;
+  background:rgba(52,224,200,.14);
+  border:1px solid rgba(52,224,200,.34);
+}
+.deck-pt-icon.gold{background:rgba(245,182,76,.16);border-color:rgba(245,182,76,.38)}
+.deck-pt-icon.rose{background:rgba(251,113,133,.15);border-color:rgba(251,113,133,.36)}
+.deck-pt-icon.sky{background:rgba(96,165,250,.15);border-color:rgba(96,165,250,.36)}
+.deck-bullets{
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  margin:10px 0 8px;
+}
+.deck-bullet-row{
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  padding:9px 11px;
+  border-radius:12px;
+  background:rgba(255,255,255,.035);
+  border:1px solid rgba(255,255,255,.07);
+  font-size:14px;
+  line-height:1.5;
+  color:#e8eef6;
+}
+.deck-bullet-ic{
+  flex:0 0 auto;
+  font-size:15px;
+  line-height:1.35;
+}
+.vis-sec-list{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin-top:6px;
+}
+.vis-sec-card{
+  padding:10px 12px;
+  border-radius:13px;
+  background:rgba(255,255,255,.035);
+  border:1px solid rgba(255,255,255,.08);
+}
+.vis-sec-card.teal{border-color:rgba(52,224,200,.28);background:rgba(15,54,48,.26)}
+.vis-sec-card.gold{border-color:rgba(245,182,76,.28);background:rgba(66,47,12,.22)}
+.vis-sec-card.rose{border-color:rgba(251,113,133,.28);background:rgba(68,18,29,.22)}
+.vis-sec-card.sky{border-color:rgba(96,165,250,.28);background:rgba(18,38,68,.24)}
+.vis-sec-head{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin-bottom:5px;
+  font-size:13.5px;
+  font-weight:800;
+  color:#f8fafc;
+}
+.vis-icon-badge{
+  width:24px;
+  height:24px;
+  border-radius:7px;
+  display:grid;
+  place-items:center;
+  font-size:14px;
+  background:rgba(255,255,255,.08);
+  flex:0 0 auto;
+}
+.vis-sec-body{
+  font-size:13.5px;
+  line-height:1.55;
+  color:#dbe3ee;
+  word-break:break-word;
+}
+.vis-yiji-grid{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:8px;
+  margin:8px 0;
+}
+.vis-yiji-pill{
+  padding:10px 11px;
+  border-radius:12px;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.vis-yiji-pill.good{
+  background:rgba(16,185,129,.12);
+  border:1px solid rgba(52,224,200,.36);
+}
+.vis-yiji-pill.bad{
+  background:rgba(244,63,94,.11);
+  border:1px solid rgba(251,113,133,.34);
+}
+.vis-yiji-pill small{
+  font-size:12px;
+  font-weight:800;
+}
+.vis-yiji-pill.good small{color:#5eead4}
+.vis-yiji-pill.bad small{color:#fda4af}
+.vis-yiji-pill b{
+  font-size:13.5px;
+  line-height:1.4;
+  color:#f8fafc;
+}
+.vis-luck-grid{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:7px;
+  margin:8px 0;
+}
+.vis-luck-tile{
+  padding:9px 8px;
+  border-radius:11px;
+  background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.09);
+  text-align:center;
+}
+.vis-luck-tile span{
+  display:block;
+  font-size:16px;
+  margin-bottom:2px;
+}
+.vis-luck-tile small{
+  display:block;
+  font-size:11px;
+  color:#94a3b8;
+}
+.vis-luck-tile b{
+  display:block;
+  font-size:13px;
+  color:#f8fafc;
+  margin-top:2px;
+}
+.ev-session-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  padding:8px 10px;
+  margin:6px 0 8px;
+  border-radius:11px;
+  background:rgba(52,224,200,.08);
+  border:1px solid rgba(52,224,200,.26);
+  font-size:12.5px;
+}
+.ev-session-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:3px 9px;
+  border-radius:999px;
+  font-size:12px;
+  font-weight:800;
+  background:rgba(52,224,200,.18);
+  color:#5eead4;
+}
+.ev-session-badge.pre{background:rgba(245,182,76,.18);color:#fcd34d}
+.ev-session-badge.after{background:rgba(167,139,250,.20);color:#d8b4fe}
+.ev-session-badge.overnight{background:rgba(96,165,250,.20);color:#93c5fd}
+.ev-session-badge.weekend{background:rgba(148,163,184,.18);color:#cbd5e1}
+.ev-session-tag{
+  display:inline-block;
+  padding:2px 7px;
+  border-radius:6px;
+  font-size:11px;
+  font-weight:800;
+  background:rgba(255,255,255,.08);
+  color:#cbd5e1;
+  margin-right:5px;
+}
+.compact-hint-row{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  font-size:12.5px;
+  color:#a8b3c2;
+  margin:0 0 8px;
+  line-height:1.4;
+}
+.ui-ic{
+  display:inline-block;
+  width:1em;
+  height:1em;
+  vertical-align:-0.16em;
+  flex:0 0 auto;
+  stroke:currentColor;
+  fill:none;
+  stroke-width:1.9;
+  stroke-linecap:round;
+  stroke-linejoin:round;
+}
+.ui-ic-inline{margin-right:5px}
+.deck-pt-icon svg{width:19px;height:19px}
+.vis-icon-badge svg{width:14px;height:14px}
+.vis-luck-tile .luck-ic{display:flex;align-items:center;justify-content:center;color:#fcd34d;margin-bottom:4px}
+.vis-luck-tile .luck-ic svg{width:18px;height:18px}
+.tbl-badge svg{width:18px;height:18px}
+.composer-icon-btn svg{width:19px;height:19px}
+.deck-bullet-ic{color:#5eead4;padding-top:2px}
+.deck-bullet-ic svg{width:15px;height:15px}
+.vis-yiji-pill small{display:inline-flex;align-items:center;gap:5px}
+.vis-yiji-pill small svg{width:13px;height:13px}
+.stat span{display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.stat span svg{width:12px;height:12px;color:#5eead4}
+.kv span{display:inline-flex;align-items:center;gap:6px}
+.kv span svg{width:14px;height:14px;color:#5eead4}
+.btn-ic-row{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+
+
 
 
 

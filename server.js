@@ -1563,7 +1563,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         url: '/?view=tools&tool=trip',
       });
       autoExecutedSummary.push(
-        `注意：呢部手機目前未配對 Web Push 訂閱（0 部裝置），必須先撳對話下面「🔔 開啟手機通知」按鈕配對，到時先收得到通知。`
+        `注意：呢部手機目前未配對 Web Push 訂閱（0 部裝置），必須先撳對話下面「開啟手機通知」按鈕配對，到時先收得到通知。`
       );
     } else if (!extCronActive) {
       autoExecutedSummary.push(
@@ -1619,7 +1619,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           url: '/?view=tools&tool=calendar',
         });
         autoExecutedSummary.push(
-          `注意：呢部手機目前未配對 Web Push 訂閱（0 部裝置），必須先撳對話下面「🔔 開啟手機通知」按鈕配對，到時先收得到行程提醒。`
+          `注意：呢部手機目前未配對 Web Push 訂閱（0 部裝置），必須先撳對話下面「開啟手機通知」按鈕配對，到時先收得到行程提醒。`
         );
       } else if (!extActiveCal) {
         autoExecutedSummary.push(
@@ -1693,7 +1693,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         url: pushUrl,
       });
       autoExecutedSummary.push(
-        `手機推送狀態：OneCorp 具備真實手機通知中心推送功能，但呢部手機未配對 Web Push 訂閱（0 部裝置），系統已準備好一鍵「🔔 開啟手機通知並即刻推送」按鈕直接顯示喺對話下面。`
+        `手機推送狀態：OneCorp 具備真實手機通知中心推送功能，但呢部手機未配對 Web Push 訂閱（0 部裝置），系統已準備好一鍵「開啟手機通知並即刻推送」按鈕直接顯示喺對話下面。`
       );
     } else if (delayMins > 0) {
       const sched = scheduleOneShotPush({ title: pushTitle, body: pushBody, url: pushUrl, delayMinutes: delayMins });
@@ -1728,7 +1728,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           url: pushUrl,
         });
         autoExecutedSummary.push(
-          `手機推送未送達（${pushRes.lastError || '訂閱已過期'}），系統已喺對話下面附上「🔔 開啟手機通知並即刻推送」按鈕讓老闆一撳重新配對並即發。`
+          `手機推送未送達（${pushRes.lastError || '訂閱已過期'}），系統已喺對話下面附上「開啟手機通知並即刻推送」按鈕讓老闆一撳重新配對並即發。`
         );
       }
     }
@@ -1745,10 +1745,10 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       ? `   （第一句可順手提一句「Sophie 已交俾 ${activeProfile.name} 即時處理…」，令老闆知道已經準確分派。）\n`
       : '') +
     '2. 聰明理解日常口語，唔好死板要求老闆跟固定指令格式，亦唔好將已經查到嘅實時數據推返俾老闆自己去查！\n' +
-    '3. 如果下面提供了【官方實時數據／搜尋結果】，必須直接引用當中嘅真實分鐘、時間、站名、價錢、新聞或餐廳，清楚分點列俾老闆睇（精簡卡片式，唔好長篇大論）。\n' +
+    '3. 如果下面提供了【官方實時數據／搜尋結果】，必須直接引用當中嘅真實分鐘、時間、站名、價錢、新聞或餐廳，清楚分點列俾老闆睇（精簡卡片式，每點 1–2 句短句，絕唔好長篇大論）。\n' +
     '4. 嚴格誠實規則：只可以根據下面【系統已自動執行動作】入面寫明已經完成嘅項目去匯報！絕對唔准吹水或者安撫式亂講「啱啱嗰個只係測試通知」「聽朝一定會準時彈出」。如果【系統已自動執行動作】提到需要開手機通知訂閱或者未偵測到 cron-job.org 外部喚醒，必須老實簡短提老闆一步點做。\n' +
     '5. 跨部門主動聯動與共享記憶：你同 OneCorp 其餘 10 位同事共享上述記憶同公司近況。若果相關（例如本月開支逼近或超出預算、今日行事曆有撞期、忌口偏好、或者附圖中有值得其他同事跟進嘅重點），主動自然提一句提醒老闆，展現真正一間公司嘅團隊默契。\n' +
-    '6. 排版極度重要：嚴禁輸出任何 Markdown 星號符號（唔好用 **粗體**、* 項目符號 或 ### 標題）！一律用乾淨純文字、全形冒號同「• 」分點換行。\n' +
+    '6. 排版極度重要：嚴禁輸出任何 Markdown 星號符號（唔好用 **粗體**、* 項目符號 或 ### 標題），亦嚴禁使用任何 Emoji 表情符號！每個主題請單獨換行並用【簡短標題】開頭，每段精簡至 1–2 句或「• 」短點，方便老闆一眼掃完。\n' +
     '7. 唔好虛構未提供嘅實時數據；如實話事但主動俾最實用嘅下一步建議。唔好輸出任何 [[...]] 標記。';
 
   const stage2Sections = [...baseSections];
@@ -3310,7 +3310,7 @@ function buildMorningBriefingPayload(state, hkDate) {
 
   const mmdd = `${Number(hkDate.slice(5, 7))}/${Number(hkDate.slice(8, 10))}`;
   return {
-    title: `☀️ 早晨 Alex・OneCorp 晨早簡報（${mmdd}）`,
+    title: `早晨 Alex・OneCorp 晨早簡報（${mmdd}）`,
     body: parts.join('｜').slice(0, 220),
     url: '/?view=office',
     sections: parts,
@@ -3582,19 +3582,24 @@ async function runCronChecks({ source = 'external' } = {}) {
       }
     }
 
-    // 5) Evelyn daily automatic virtual paper-trading cycle (Mon–Fri, once per trading day after HK 22:00)
+    // 5) Evelyn 24/5 automatic virtual paper-trading cycle (Pre-market, Regular, After-hours, Overnight — NO approval required)
     let paperRan = false;
     let updatedPaper = paperState;
-    const isWeekday = hkDayOfWeek >= 1 && hkDayOfWeek <= 5;
-    const afterUsOpen = hkMinOfDay >= 22 * 60 || hkMinOfDay <= 5 * 60;
+    const usSession = getUsMarketSession(nowUtcMs);
+    const allowExtended = paperState ? paperState.extendedHours !== false : true;
+    const sessionAllowed = allowExtended
+      ? usSession.isTradeable
+      : usSession.session === 'REGULAR';
+    const sessionKey = `${usSession.usDate}:${usSession.session}`;
+    const minCooldownOk = !paperState?.lastRunMs || (nowUtcMs - paperState.lastRunMs) >= 150 * 60 * 1000;
     if (
       paperState &&
       paperState.enabled &&
       paperState.initialCash > 0 &&
-      isWeekday &&
-      afterUsOpen &&
-      paperState.lastRunDate !== hkDate &&
-      fhKey &&
+      sessionAllowed &&
+      minCooldownOk &&
+      paperState.lastSessionKey !== sessionKey &&
+      !sentMap[`paper:${sessionKey}`] &&
       getGeminiClient()
     ) {
       try {
@@ -3602,6 +3607,7 @@ async function runCronChecks({ source = 'external' } = {}) {
           portfolio: paperState,
           watchSymbols,
           hkDate,
+          sessionInfo: usSession,
         });
         if (cycle && cycle.portfolio) {
           paperRan = true;
@@ -3613,16 +3619,17 @@ async function runCronChecks({ source = 'external' } = {}) {
           const retPct = updatedPaper.initialCash > 0
             ? (((cycle.totalEquity - updatedPaper.initialCash) / updatedPaper.initialCash) * 100).toFixed(2)
             : '0.00';
+          const sessTag = usSession.label;
           const tradeSummary = cycle.executedTrades.length
             ? cycle.executedTrades.map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`).join('；')
-            : '今日維持觀望／持股不動';
+            : `${usSession.label}觀望／維持倉位`;
           const r = await dispatchWebPush({
-            title: `Evelyn 每日模擬投資報告（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
-            body: `${tradeSummary}｜模擬淨值 US$${cycle.totalEquity.toFixed(2)}`,
+            title: `Evelyn ${sessTag}自動交易（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
+            body: `${tradeSummary}｜淨值 US$${cycle.totalEquity.toFixed(2)}`,
             url: '/?view=tools&tool=watch',
           });
           if (r.sent > 0) sentCount += r.sent;
-          sentMap[`paper:${hkDate}`] = nowUtcMs;
+          sentMap[`paper:${sessionKey}`] = nowUtcMs;
         }
       } catch (err) {
         console.error('Cron Evelyn paper-trade error:', err?.message || err);
@@ -3655,6 +3662,52 @@ app.post('/api/cron/run', requireCronToken, handleCronWake);
 /* ---- 5b. Evelyn Paper-Trading Simulator & Watched Stock News Alerts ---- */
 const EVELYN_CORE_UNIVERSE = ['NVDA', 'AAPL', 'MSFT', 'AMZN', 'GOOGL', 'META', 'QQQ', 'SPY'];
 
+function getUsMarketSession(nowMs = Date.now()) {
+  const dt = new Date(nowMs);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(dt);
+  const get = (type) => parts.find((p) => p.type === type)?.value || '';
+  const wdMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const wd = wdMap[get('weekday')] ?? 0;
+  const hh = parseInt(get('hour'), 10) % 24;
+  const mm = parseInt(get('minute'), 10) || 0;
+  const mins = hh * 60 + mm;
+  const usDate = `${get('year')}-${get('month')}-${get('day')}`;
+  const etTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} ET`;
+
+  // US 24/5 sessions:
+  // Mon-Fri 04:00-09:29 ET -> PRE (盤前)
+  // Mon-Fri 09:30-15:59 ET -> REGULAR (盤中)
+  // Mon-Fri 16:00-19:59 ET -> AFTER (盤後)
+  // Sun 20:00-23:59 ET, Mon-Thu 20:00-23:59 ET, Mon-Fri 00:00-03:59 ET -> OVERNIGHT (夜盤)
+  if (wd >= 1 && wd <= 5) {
+    if (mins >= 4 * 60 && mins < 9 * 60 + 30) {
+      return { session: 'PRE', label: '盤前', emoji: '', usDate, etTime, isTradeable: true };
+    }
+    if (mins >= 9 * 60 + 30 && mins < 16 * 60) {
+      return { session: 'REGULAR', label: '盤中', emoji: '', usDate, etTime, isTradeable: true };
+    }
+    if (mins >= 16 * 60 && mins < 20 * 60) {
+      return { session: 'AFTER', label: '盤後', emoji: '', usDate, etTime, isTradeable: true };
+    }
+    if (mins < 4 * 60 || (wd >= 1 && wd <= 4 && mins >= 20 * 60)) {
+      return { session: 'OVERNIGHT', label: '夜盤', emoji: '', usDate, etTime, isTradeable: true };
+    }
+  }
+  if (wd === 0 && mins >= 20 * 60) {
+    return { session: 'OVERNIGHT', label: '夜盤', emoji: '', usDate, etTime, isTradeable: true };
+  }
+  return { session: 'WEEKEND', label: '週末休市', emoji: '', usDate, etTime, isTradeable: false };
+}
+
 function sanitizePaperPortfolio(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const initialCash = Math.max(0, Math.min(10_000_000, Number(src.initialCash) || 0));
@@ -3685,6 +3738,8 @@ function sanitizePaperPortfolio(raw) {
           price: Math.round((Number(t.price) || 0) * 100) / 100,
           reason: String(t.reason || '').slice(0, 200),
           pnl: Number.isFinite(Number(t.pnl)) ? Math.round(Number(t.pnl) * 100) / 100 : null,
+          session: String(t.session || '').slice(0, 16),
+          sessionLabel: String(t.sessionLabel || '').slice(0, 24),
         }))
     : [];
   const dailyHistory = Array.isArray(src.dailyHistory)
@@ -3695,6 +3750,7 @@ function sanitizePaperPortfolio(raw) {
     : [];
   return {
     enabled: Boolean(src.enabled),
+    extendedHours: src.extendedHours !== false,
     newsPush: src.newsPush !== false,
     initialCash,
     cash,
@@ -3705,14 +3761,18 @@ function sanitizePaperPortfolio(raw) {
     dailyHistory,
     lastRunDate: String(src.lastRunDate || '').slice(0, 10),
     lastRunAt: String(src.lastRunAt || '').slice(0, 40),
+    lastRunMs: Number(src.lastRunMs) || 0,
+    lastSession: String(src.lastSession || '').slice(0, 24),
+    lastSessionKey: String(src.lastSessionKey || '').slice(0, 32),
     lastSummary: String(src.lastSummary || '').slice(0, 600),
   };
 }
 
 async function fetchFinnhubQuoteRaw(symbol, apiKey) {
+  if (!apiKey) return null;
   const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}`, {
     headers: { 'X-Finnhub-Token': apiKey },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(8000),
   });
   if (!r.ok) return null;
   const q = await r.json().catch(() => null);
@@ -3724,7 +3784,66 @@ async function fetchFinnhubQuoteRaw(symbol, apiKey) {
     high: typeof q.h === 'number' ? q.h : q.c,
     low: typeof q.l === 'number' ? q.l : q.c,
     prevClose: typeof q.pc === 'number' ? q.pc : q.c,
+    source: 'Finnhub',
   };
+}
+
+async function fetchYahooExtendedQuote(symbol) {
+  const r = await fetch(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1m&range=1d&includePrePost=true`,
+    {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(8000),
+    }
+  );
+  if (!r.ok) return null;
+  const data = await r.json().catch(() => null);
+  const res0 = data?.chart?.result?.[0];
+  const meta = res0?.meta;
+  if (!meta) return null;
+  const closes = (res0?.indicators?.quote?.[0]?.close || []).filter((x) => typeof x === 'number' && Number.isFinite(x) && x > 0);
+  const lastExt = closes.length ? closes[closes.length - 1] : null;
+  const regPrice = typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0 ? meta.regularMarketPrice : null;
+  const prevClose = typeof meta.chartPreviousClose === 'number' && meta.chartPreviousClose > 0
+    ? meta.chartPreviousClose
+    : (typeof meta.previousClose === 'number' && meta.previousClose > 0 ? meta.previousClose : (regPrice || lastExt || 0));
+  const bestPrice = lastExt || regPrice;
+  if (!(bestPrice > 0)) return null;
+  const changePct = prevClose > 0 ? Math.round(((bestPrice - prevClose) / prevClose) * 10000) / 100 : 0;
+  return {
+    symbol,
+    price: Math.round(bestPrice * 100) / 100,
+    regularPrice: regPrice ? Math.round(regPrice * 100) / 100 : Math.round(bestPrice * 100) / 100,
+    changePct,
+    prevClose: prevClose ? Math.round(prevClose * 100) / 100 : Math.round(bestPrice * 100) / 100,
+    source: lastExt && regPrice && Math.abs(lastExt - regPrice) > 0.005 ? 'Yahoo 盤前/盤後實價' : 'Yahoo 實時',
+  };
+}
+
+async function fetchExtendedUsQuote(symbol, fhKey, sessionInfo) {
+  const isExtSession = sessionInfo && (sessionInfo.session === 'PRE' || sessionInfo.session === 'AFTER' || sessionInfo.session === 'OVERNIGHT');
+  const [yfRes, fhRes] = await Promise.allSettled([
+    fetchYahooExtendedQuote(symbol),
+    fetchFinnhubQuoteRaw(symbol, fhKey),
+  ]);
+  const yf = yfRes.status === 'fulfilled' ? yfRes.value : null;
+  const fh = fhRes.status === 'fulfilled' ? fhRes.value : null;
+  if (isExtSession && yf && yf.price > 0) {
+    return {
+      symbol,
+      price: yf.price,
+      changePct: yf.changePct,
+      prevClose: yf.prevClose || fh?.prevClose || yf.price,
+      source: sessionInfo.session === 'PRE'
+        ? '盤前實價'
+        : sessionInfo.session === 'AFTER'
+          ? '盤後實價'
+          : '夜盤延長時段參考價',
+    };
+  }
+  if (fh && fh.price > 0) return fh;
+  if (yf && yf.price > 0) return yf;
+  return null;
 }
 
 async function fetchFinnhubCompanyNews(symbol, apiKey, daysBack = 5) {
@@ -3755,12 +3874,12 @@ async function fetchFinnhubCompanyNews(symbol, apiKey, daysBack = 5) {
     }));
 }
 
-async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate }) {
+async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInfo }) {
   const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
-  if (!fhKey) throw new Error('後端未設定 FINNHUB_API_KEY，未能取得真實報價執行模擬買賣。');
   const ai = getGeminiClient();
   if (!ai) throw new Error('後端未設定 GEMINI_API_KEY，未能執行 Evelyn 投資決策。');
 
+  const activeSession = sessionInfo || getUsMarketSession(Date.now());
   const p = sanitizePaperPortfolio(portfolio);
   if (!(p.initialCash > 0)) throw new Error('請先設定虛擬起動資金（例如 US$10,000）。');
 
@@ -3777,13 +3896,13 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate }) {
   const symbols = Array.from(candidateSet).slice(0, 8);
 
   const quotes = {};
-  const quoteResults = await Promise.allSettled(symbols.map((s) => fetchFinnhubQuoteRaw(s, fhKey)));
+  const quoteResults = await Promise.allSettled(symbols.map((s) => fetchExtendedUsQuote(s, fhKey, activeSession)));
   quoteResults.forEach((res) => {
     if (res.status === 'fulfilled' && res.value) quotes[res.value.symbol] = res.value;
   });
   const quotedList = Object.values(quotes);
   if (!quotedList.length) {
-    throw new Error('暫時未能從 Finnhub 取得有效美股實時報價，請稍後再試。');
+    throw new Error('暫時未能取得有效美股實時／延長時段報價，請稍後再試。');
   }
 
   const nowHk = new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' });
@@ -3795,13 +3914,15 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate }) {
   }
 
   const newsHeadlines = [];
-  const newsSyms = symbols.slice(0, 4);
-  const newsResults = await Promise.allSettled(newsSyms.map((s) => fetchFinnhubCompanyNews(s, fhKey, 4)));
-  newsResults.forEach((res) => {
-    if (res.status === 'fulfilled' && Array.isArray(res.value)) {
-      res.value.slice(0, 2).forEach((n) => newsHeadlines.push(`[${n.symbol}] ${n.headline}`));
-    }
-  });
+  if (fhKey) {
+    const newsSyms = symbols.slice(0, 4);
+    const newsResults = await Promise.allSettled(newsSyms.map((s) => fetchFinnhubCompanyNews(s, fhKey, 4)));
+    newsResults.forEach((res) => {
+      if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+        res.value.slice(0, 2).forEach((n) => newsHeadlines.push(`[${n.symbol}] ${n.headline}`));
+      }
+    });
+  }
 
   const decisionSchema = {
     type: 'object',
@@ -3829,26 +3950,27 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate }) {
     ? p.positions.map((x) => `${x.symbol}: ${x.shares}股, 均價$${x.avgCost}, 現價$${x.lastPrice}`).join('\n')
     : '（目前空倉）';
   const quoteText = quotedList
-    .map((q) => `${q.symbol}: US$${q.price}（日變動 ${q.changePct >= 0 ? '+' : ''}${q.changePct}%）`)
+    .map((q) => `${q.symbol}: US$${q.price}（變動 ${q.changePct >= 0 ? '+' : ''}${q.changePct}%｜${q.source}）`)
     .join('\n');
 
   const promptText =
-    `今日日期：${hkDate}｜投資風格：${p.style}\n` +
+    `日期：${hkDate}｜美股時段：${activeSession.label}（${activeSession.etTime}）｜風格：${p.style}\n` +
     `起始資金：US$${p.initialCash.toFixed(2)}｜可用現金：US$${p.cash.toFixed(2)}\n` +
     `現有模擬持股：\n${posText}\n\n` +
-    `可交易美股實時真價（Finnhub）：\n${quoteText}\n\n` +
+    `即時真價（含盤前／盤中／盤後／夜盤延長時段）：\n${quoteText}\n\n` +
     (newsHeadlines.length ? `最新新聞焦點：\n${newsHeadlines.join('\n')}\n\n` : '') +
-    '請以投資長 Evelyn 身份決定今日模擬倉操作（最多 2 筆買賣，若冇好機會可回傳空陣列 orders: [] 表示觀望）：\n' +
+    '老闆已授權你於盤前、盤中、盤後及夜盤 24/5 全自動執行模擬買賣（無需等待批准；若成績理想老闆會真人跟單）。\n' +
+    '請以投資長 Evelyn 身份決定今輪模擬倉操作（最多 2 筆買賣，若冇好機會可回傳 orders: [] 觀望）：\n' +
     '- 風格「穩健」：偏重 SPY/QQQ/大型龍頭，單隻上限約 25% 總資產；\n' +
     '- 風格「平衡」：龍頭＋增長股分散配置，單隻上限約 35%；\n' +
-    '- 風格「進取」：集中強勢股捕捉趨勢，單隻上限約 45%。\n' +
+    '- 風格「進取」：集中強勢股捕捉趨勢與盤前／盤後業績異動，單隻上限約 45%。\n' +
     '- BUY 請填 amountUsd（不可超過可用現金）；SELL 請填 sellPercent（1–100，只可賣現有持股）。\n' +
-    '- 若目前接近空倉且有充裕現金，請建立 1–2 隻核心倉位起步。\n' +
-    '- 用香港繁體中文精簡交代 summary 同每筆 reason（唔好作虛假價格）。';
+    '- 若目前空倉且有充裕現金，請建立 1–2 隻核心倉位起步。\n' +
+    '- 用極精簡香港繁體中文交代 summary（1–2 句）同每筆 reason（15–30 字內，唔好作虛假價格）。';
 
   const interaction = await runGeminiInteraction(ai, {
     model: 'gemini-helium',
-    system_instruction: '你係 OneCorp 投資長 Evelyn，管理老闆 Alex 嘅純模擬投資實驗倉（Paper Trading），只基於真實市價做理性倉位控制並回傳嚴格 JSON。',
+    system_instruction: '你係 OneCorp 投資長 Evelyn，全權自動管理老闆 Alex 嘅 24/5 模擬投資實戰倉（支援盤前、盤中、盤後、夜盤），以追求高勝率同穩健正回報為目標，只用真實報價並回傳嚴格 JSON。',
     input: promptText,
     response_format: { type: 'text', mime_type: 'application/json', schema: decisionSchema },
     generation_config: { thinking_level: 'low' },
@@ -3892,6 +4014,8 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate }) {
         price: q.price,
         reason,
         pnl,
+        session: activeSession.session,
+        sessionLabel: activeSession.label,
       };
       p.trades.unshift(tr);
       executedTrades.push(tr);
@@ -3932,6 +4056,8 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate }) {
         price: q.price,
         reason,
         pnl: null,
+        session: activeSession.session,
+        sessionLabel: activeSession.label,
       };
       p.trades.unshift(tr);
       executedTrades.push(tr);
@@ -3943,24 +4069,29 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate }) {
   const totalEquity = Math.round((p.cash + holdingsValue) * 100) / 100;
   p.lastRunDate = hkDate;
   p.lastRunAt = nowHk;
-  p.lastSummary = String(decision.summary || (executedTrades.length ? '已完成模擬倉買賣調整。' : '今日觀望，維持現有倉位。')).slice(0, 500);
+  p.lastRunMs = Date.now();
+  p.lastSession = activeSession.label;
+  p.lastSessionKey = `${activeSession.usDate}:${activeSession.session}`;
+  p.lastSummary = String(decision.summary || (executedTrades.length ? `已完成${activeSession.label}模擬買賣調整。` : `${activeSession.label}觀望，維持現有倉位。`)).slice(0, 500);
   const histIdx = p.dailyHistory.findIndex((h) => h.date === hkDate);
   if (histIdx >= 0) p.dailyHistory[histIdx].equity = totalEquity;
   else p.dailyHistory.push({ date: hkDate, equity: totalEquity });
   p.dailyHistory = p.dailyHistory.slice(-90);
 
-  return { portfolio: p, executedTrades, totalEquity, holdingsValue };
+  return { portfolio: p, executedTrades, totalEquity, holdingsValue, session: activeSession };
 }
 
 app.post('/api/evelyn/paper-trade', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
   const watchSymbols = Array.isArray(body.watchSymbols) ? body.watchSymbols : [];
+  const sessionInfo = getUsMarketSession(Date.now());
   try {
     const result = await runEvelynPaperCycle({
       portfolio: body.portfolio,
       watchSymbols,
       hkDate,
+      sessionInfo,
     });
     const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
     writeRuntimeJson('reminders.json', { ...state, paperPortfolio: result.portfolio });
@@ -3972,7 +4103,7 @@ app.post('/api/evelyn/paper-trade', requireFirebaseAuth, async (req, res) => {
         .map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`)
         .join('；');
       dispatchWebPush({
-        title: `Evelyn 模擬交易更新（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
+        title: `Evelyn ${sessionInfo.label}模擬交易（${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
         body: `${tradeStr}｜淨值 US$${result.totalEquity.toFixed(2)}`,
         url: '/?view=tools&tool=watch',
       }).catch(() => {});
@@ -4217,7 +4348,7 @@ app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
           '- luckNumber：今日幸運數字（例：3、8）\n' +
           '- suitable：今日宜（精簡 2–3 項）\n' +
           '- avoid：今日忌（精簡 2–3 項）\n' +
-          '- report：第一行必為「結論先行：…」，其後分【事業與財運】【人緣與感情】【健康與心境】【Master Vance 溫馨提點】，精簡清晰。',
+          '- report：嚴格用換行分隔！第一行必為「結論先行：一句話總結。」\\n之後逐行用\\n【事業與財運】1–2句精簡重點\\n【人緣與感情】1–2句精簡重點\\n【健康與心境】1–2句精簡重點\\n【Master Vance 溫馨提點】1句具體貼士（絕唔好寫成大段長文）。',
         response_format: { type: 'text', mime_type: 'application/json', schema: dailySchema },
         generation_config: { thinking_level: 'low' },
         store: false,
@@ -4244,9 +4375,9 @@ app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
     const interaction = await runGeminiInteraction(ai, {
       model: 'gemini-helium',
       system_instruction:
-        '你係 OneCorp 風水命理師 Master Vance，精通子平八字與傳統命理。用自然香港繁體中文為老闆 Alex 進行專業八字詳批，語氣沉穩具啟發性、務實正面（唔恐嚇、只作文化與自我規劃參考）。\n' +
-        '格式：第一行必為「結論先行：一句話概括此命造核心格局與最大優勢。」\n' +
-        '之後分段落：\n【命局與日主性格】\n【五行喜忌與開運方向】\n【事業與財運格局】\n【感情人緣與健康養生】\n【2026 丙午流年重點與行動建議】',
+        '你係 OneCorp 風水命理師 Master Vance，精通子平八字與傳統命理。用簡潔優雅嘅香港繁體中文為老闆 Alex 解盤（務實正面、每段只寫 2 句精簡重點，唔好寫長篇大論）。\n' +
+        '格式：第一行必為「結論先行：一句話概括核心格局與最大優勢。」\n' +
+        '之後每段單獨換行：\n【命局與日主性格】\n【五行喜忌與開運方向】\n【事業與財運格局】\n【感情人緣與健康養生】\n【2026 丙午流年重點與行動建議】',
       input:
         `命主資料：Alex（${gender}），西曆出生 ${chart.birthDate}，生肖屬${chart.zodiac}\n` +
         `四柱八字：年柱【${chart.yearPillar}】、月柱【${chart.monthPillar}】、日柱【${chart.dayPillar}】、時柱【${chart.hourPillar}】\n` +

@@ -2156,9 +2156,11 @@ function present(el,c,opts){
  let curMouthOpen=0,curMouthRound=0;
  let canvasDirty=false,lastTs=0;
 
+ const VOICE_ON_SVG='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+ const VOICE_OFF_SVG='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
  function updateVoiceBtn(){
   if(!speakBtn)return;
-  speakBtn.textContent=voiceAudioOn?(talkRemaining>0?"🔊 說話緊":"🔊 朗讀"):"🔇 語音";
+  speakBtn.innerHTML=voiceAudioOn?(VOICE_ON_SVG+(talkRemaining>0?"說話緊":"朗讀")):(VOICE_OFF_SVG+"語音");
   speakBtn.classList.toggle("on",voiceAudioOn);
  }
 
