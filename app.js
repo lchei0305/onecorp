@@ -3682,6 +3682,12 @@ function bindDeleteTaskBtn(btn,taskId,onDeleted){
     renderAll();
   };
 }
+
+/* Chat scroll preservation: new reply only auto-scrolls if boss already near bottom */
+function chatNearBottom(el,threshold=120){if(!el)return true;return el.scrollHeight-el.scrollTop-el.clientHeight<=threshold}
+function chatRestoreScroll(el,prev){if(!el||!prev)return;if(prev.nearBottom){el.scrollTop=el.scrollHeight}else{el.scrollTop=prev.top}}
+let __chatScrollPrev=null;
+document.addEventListener("gesturestart",e=>e.preventDefault(),{passive:false});
 function openReport(task,tab){
   if(!task)return;
   if(tab)reportTab=tab;
@@ -3764,7 +3770,7 @@ function openReport(task,tab){
     const turnCount=turns.length;
     body=`<div class="chat-workspace">
       <div class="chat-count-head">${uiIcon("chat","ui-ic-inline")}同 ${esc(c.name)} 對話（${turnCount} 句）</div>
-      <div class="chat-thread">${chatBubbles.join("")}</div>
+      <div class="chat-thread">${chatBubbles.join("")}</div><button type="button" class="chat-scroll-bottom-btn" id="chatScrollBottomBtn" aria-label="碌到最新訊息" hidden>↓</button>
       <div class="chat-bottom-dock">
         <div class="chip-row chat-chips">${["幫我推送通知","5分鐘後提我","精簡啲重點","再搵多啲選擇","做得好，繼續"].map(x=>`<button type="button" class="chip fb-chip">${x}</button>`).join("")}</div>
         <div class="composer-voice-hint" id="fbVoiceHint"></div>
@@ -3823,6 +3829,7 @@ function openReport(task,tab){
     </div>
   </div>`;
 
+  {const __rc=$(".rf-content");__chatScrollPrev=(reportTab==="對話"&&__rc)?{top:__rc.scrollTop,nearBottom:chatNearBottom(__rc)}:null}
   openSheet(html,true);
   $("#rfBackBtn").onclick=closeSheetModal;
   $$("[data-rtab]").forEach(b=>b.onclick=()=>openReport(task,b.dataset.rtab));
@@ -3865,7 +3872,7 @@ function openReport(task,tab){
   }
   if(reportTab==="對話"){
     if(window.OneCorp3D?.stopPresent)window.OneCorp3D.stopPresent();
-    requestAnimationFrame(()=>{const th=$(".chat-thread");if(th)th.scrollTop=th.scrollHeight});
+    requestAnimationFrame(()=>{const rc=$(".rf-content");const btn=$("#chatScrollBottomBtn");const upd=()=>{if(btn&&rc)btn.hidden=chatNearBottom(rc,80)};if(rc){if(__chatScrollPrev)chatRestoreScroll(rc,__chatScrollPrev);else rc.scrollTop=rc.scrollHeight;__chatScrollPrev=null;rc.addEventListener("scroll",upd,{passive:true})}if(btn&&rc)btn.onclick=()=>rc.scrollTo({top:rc.scrollHeight,behavior:"smooth"});upd()});
     $$(".fb-chip").forEach(b=>b.onclick=()=>{const inp=$("#fbText");if(inp){inp.value=b.textContent;inp.focus()}});
     $$(".chat-push-enable-btn").forEach(btn=>{
       btn.onclick=async()=>{
