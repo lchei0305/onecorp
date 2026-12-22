@@ -1437,6 +1437,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `9. learnedMemories：只有值得全公司同事長期記住嘅習慣/喜好/重要事項先填（最多 2 條）。\n` +
     `10. needsApproval：只有真正涉及紅線操作（實際真錢股票買賣／大額轉帳／落實外部訂座訂車）先係 true，所有日常查班次、設／改／刪巴士提醒、帳本新增改刪、關注股／模擬倉／持股管理、八字設定、短片劇本、健康打卡、行程新增改刪、公司設定與記憶調整全部係 false！`;
 
+  const geminiReqStartMs = Date.now();
   let plan = null;
   try {
     const rInt = await runGeminiInteraction(ai, {
@@ -1448,9 +1449,9 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         mime_type: 'application/json',
         schema: routerSchema,
       },
-      generation_config: { thinking_level: 'minimal' },
+      generation_config: { thinking_level: 'minimal', max_output_tokens: 512 },
       store: false,
-    }, 20000);
+    }, 12000);
     const rawJson = String(rInt?.output_text || '').trim();
     if (rawJson) plan = parseGeminiJson(rawJson);
   } catch (e) {
@@ -2231,9 +2232,9 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       model: 'gemini-helium',
       system_instruction: responseSystem,
       input: buildMultimodalInput(stage2Sections.join('\n\n')),
-      generation_config: { thinking_level: 'low' },
+      generation_config: { thinking_level: 'minimal', max_output_tokens: 900 },
       store: false,
-    }, 35000);
+    }, 20000);
 
     const rawText = String(interaction?.output_text || '').trim();
     if (!rawText) {
@@ -2257,7 +2258,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         .filter((id) => id && id !== targetColleagueId && AGENT_SPECS[id])
     )).slice(0, 2);
 
-    if (body.enableHandoff !== false && cleanRelays.length) {
+    if (body.enableHandoff !== false && cleanRelays.length && Date.now() - geminiReqStartMs < 13000) {
       const remSnap = readRuntimeJson('reminders.json', {});
       const hRes = await runMultiAgentHandoff({
         ai,

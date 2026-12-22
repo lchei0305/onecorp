@@ -218,6 +218,7 @@ async function runTests() {
     assert.deepStrictEqual(stdParams.config.thinkingConfig, { thinkingBudget: 0 });
 
     let attempts = 0;
+    let interactionsCalled = 0;
     const mockStdAi = {
       models: {
         generateContent: async (req) => {
@@ -231,6 +232,12 @@ async function runTests() {
           return { text: '結論先行：標準 API 測試成功。' };
         },
       },
+      interactions: {
+        create: async () => {
+          interactionsCalled++;
+          return { output_text: 'should not be called first on Render' };
+        },
+      },
     };
     const r = await runGeminiUnified(mockStdAi, {
       model: 'gemini-helium',
@@ -238,6 +245,7 @@ async function runTests() {
       input: '你好',
       generation_config: { thinking_level: 'minimal', max_output_tokens: 320 },
     });
+    assert.strictEqual(interactionsCalled, 0, 'Must not waste an interactions call when standard API is available');
     assert.strictEqual(attempts, 2);
     assert.strictEqual(r.mode, 'standard');
     assert.strictEqual(r.output_text, '結論先行：標準 API 測試成功。');
