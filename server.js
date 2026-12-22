@@ -20,6 +20,7 @@ const {
 } = require('./lib/bus-direction');
 const { parseCantoneseIntent, CANTONESE_GUIDE } = require('./lib/cantonese-intent');
 const { lookupUrlsInText, sanitizeFakeFollowup, buildFallbackAnswer, isCounterQuestionOnly } = require('./lib/web-lookup');
+const { guardCompletionClaims } = require('./lib/evidence-guard');
 const {
   SHORT_TERM_DEFAULTS,
   fetchShortTermIndicatorsMap,
@@ -2433,6 +2434,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     '9. 廣東話口語要聽得明：放工／收工／返屋企、搭X返Y、根據定位、咩站最近、剩幾多分鐘、應該邊個站上車都係直接指令，唔好反問格式。嚴禁問系統id、嚴禁叫老闆手動揀站或去工具頁自己揀——自己查官方站表方向感知搵最近站。簡單問題（例如「你能查地址嗎？」）一句答完，嚴禁跨部門無關提醒。\n' +
     '11. ' + CANTONESE_GUIDE + (cantoneseIntent.needsClarify ? ' 今次聽唔明老闆想做咩，只可用一句廣東話問清楚最關鍵一點，唔好俾一堆選項、唔好塞跨部門提醒。' : '') + '\n' +
     '12. 嚴禁假跟進（全體員工）：唔准承諾「X分鐘內覆你／稍後報上／正全力查緊」扮做緊嘢，唔准講轉交邊位同事除非系統真係建立咗對方任務。有【真上網查連結結果】或【真上網關鍵字搜尋結果】就即刻根據真內容答晒（邊度有得買要講店名/地址）；嚴禁反問已答問題、嚴禁叫老闆再俾截圖/英文名/產品名，佢已經俾咗就用嗰啲資料查。\n' +
+    '13. 防敷衍（全體員工）：聲稱已改/已設定/已完成/已同步/已轉交/已查到，必須有【系統已自動執行動作】或真查核結果做證據，並附實際結果（改咗邊個欄位新值/查到咩店名地址數據）；冇證據就直講未做到+原因，唔准口講做咗。系統會後處理攔截無證據完成聲稱。\n' +
     '10. 老闆講嘅事實（例如「961剩係得利源東街」）唔好照單全收、唔好寫入記憶當事實：同下面官方數據核對，唔啱就禮貌更正（例：961往屯門喺中環仲停中銀大廈、永吉街、文華里、皇后街，利源東街只係其中一站），啱先確認。';
 
   const isSimpleQuery = colloquialIntent.isTransport || colloquialIntent.isAddressQuery || Boolean(cantoneseIntent.colleague) || cantoneseIntent.needsClarify;
@@ -2465,6 +2467,8 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       .trim();
 
     let finalText = sanitizeFakeFollowup(cleanText || rawText, { hasRealHandoff: false }) || (cleanText || rawText);
+    // 防敷衍：無真證據嘅完成聲稱攔截改寫，有證據附實際結果
+    finalText = guardCompletionClaims(finalText, { executed: autoExecutedSummary, actions: actions.map((a) => a && a.type).filter(Boolean), liveReport: liveToolReport || '' }).text;
     // Boss already gave link+screenshot+answer: a counter-question is a
     // failure, replace it with the deterministic answer from search lines.
     if (liveToolReport && isCounterQuestionOnly(finalText)) {
