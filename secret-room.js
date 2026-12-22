@@ -1,6 +1,6 @@
 "use strict";
-/* Hidden staff room. Entry: long-press (3s) the potted plant injected at the top-left of
-   the office scene (the plant element itself is the hotspot). No label, short tap does nothing. Self-contained:
+/* Hidden staff room. Entry: long-press (3s) the potted plant standing on the office floor
+   at the front-left corner of the office scene (the plant element itself is the hotspot). No label, short tap does nothing. Self-contained:
    injects its own overlay only when opened, existing layout untouched. */
 (function () {
   /* Appearance mirrors office3d.js LOOK: same hair/skin/outfit per colleague. */
@@ -29,7 +29,7 @@
   var HOLD_MS = 3000;
 
   function isHotspot(x, y, w, h) {
-    return x >= 0 && y >= 0 && x <= w * 0.24 && y <= h * 0.30;
+    return x >= 0 && y >= h * 0.55 && x <= w * 0.24 && y <= h * 0.78;
   }
   function defaultState() {
     return { employee: EMPLOYEES[0].id, stock: STOCKS[0].id, tool: TOOLS[0], part: PARTS[0], level: LEVELS[0], running: false, seconds: 0 };
@@ -47,72 +47,95 @@
   function stock() { return STOCKS.filter(function (s) { return s.id === state.stock; })[0] || STOCKS[0]; }
   function emp() { return EMPLOYEES.filter(function (e) { return e.id === state.employee; })[0] || EMPLOYEES[0]; }
 
-  function hairSVG(e) {
-    var h = e.hair;
-    if (e.style === "waves") return '<path d="M128 96 q-10-44 32-46 q42 2 32 46 q8 34-6 52 q-4-30-8-44 l-36 0 q-4 14-8 44 q-14-18-6-52z" fill="' + h + '"/>';
-    if (e.style === "bob") return '<path d="M130 108 q-8-58 30-58 q38 0 30 58 l-14 0 q2-30-4-40 l-24 0 q-6 10-4 40z" fill="' + h + '"/>';
-    if (e.style === "pony") return '<path d="M132 78 q0-30 28-30 q28 0 28 30 l-10 0 q0-18-18-18 q-18 0-18 18z" fill="' + h + '"/><path d="M186 58 q20 34 8 74 l-12-4 q8-36-4-62z" fill="' + h + '"/>';
-    if (e.style === "bun") return '<circle cx="160" cy="42" r="12" fill="' + h + '"/><path d="M132 80 q0-32 28-32 q28 0 28 32 l-10 0 q0-20-18-20 q-18 0-18 20z" fill="' + h + '"/>';
-    if (e.style === "hat") return '<rect x="126" y="52" width="68" height="10" rx="5" fill="#4a3421"/><rect x="140" y="28" width="40" height="28" rx="6" fill="#5d422a"/>';
-    if (e.style === "messy") return '<path d="M132 76 l6-20 10 10 8-16 10 12 10-10 6 18 6 8-12-2 q-2-14-16-14 q-14 0-16 14 l-12 2z" fill="' + h + '"/>';
-    if (e.style === "sport") return '<path d="M133 74 q2-26 27-26 q25 0 27 26 l-12-4 q-4-12-15-12 q-11 0-15 12z" fill="' + h + '"/><rect x="132" y="66" width="56" height="7" fill="#14b8a6"/>';
-    return '<path d="M133 76 q2-28 27-28 q25 0 27 28 l-11-3 q-3-13-16-13 q-13 0-16 13z" fill="' + h + '"/>';
+  function hairBack(e) {
+    var h=e.hair;
+    if(e.style==="waves") return '<path d="M148 62 q-6-34 32-36 q38 2 32 36 q10 42-4 66 q-6-34-10-50 l-36 0 q-4 16-10 50 q-14-24-4-66z" fill="'+h+'"/><path d="M152 44 q10-12 28-12 M156 118 q-4-28 2-48 M204 118 q4-28-2-48" stroke="#ffffff55" stroke-width="3" fill="none" stroke-linecap="round"/>';
+    if(e.style==="bob") return '<path d="M146 96 q-8-68 34-68 q42 0 34 68 q-10 6-18 0 q4-34-4-48 l-24 0 q-8 14-4 48 q-8 6-18 0z" fill="'+h+'"/>';
+    if(e.style==="pony") return '<path d="M150 66 q0-38 30-38 q30 0 30 38 l-12 0 q0-24-18-24 q-18 0-18 24z" fill="'+h+'"/><path d="M206 40 q26 44 12 92 l-14-5 q10-44-6-78z" fill="'+h+'"/>';
+    if(e.style==="bun") return '<circle cx="180" cy="24" r="13" fill="'+h+'"/><path d="M150 68 q0-40 30-40 q30 0 30 40 l-12 0 q0-26-18-26 q-18 0-18 26z" fill="'+h+'"/>';
+    if(e.style==="hat") return '<rect x="140" y="42" width="80" height="11" rx="5" fill="#4a3421"/><rect x="156" y="14" width="48" height="32" rx="7" fill="#5d422a"/>';
+    if(e.style==="messy") return '<path d="M150 62 l7-24 12 12 9-19 12 14 12-12 7 21 7 10-14-3 q-3-17-22-17 q-19 0-22 17 l-14 3z" fill="'+h+'"/>';
+    if(e.style==="sport") return '<path d="M151 60 q3-32 29-32 q26 0 29 32 l-14-5 q-5-14-15-14 q-10 0-15 14z" fill="'+h+'"/><rect x="149" y="50" width="62" height="8" rx="4" fill="#14b8a6"/>';
+    if(e.style==="grey") return '<path d="M151 60 q3-32 29-32 q26 0 29 32 l-14-5 q-5-14-15-14 q-10 0-15 14z" fill="'+h+'"/>';
+    return '<path d="M151 60 q3-32 29-32 q26 0 29 32 l-14-5 q-5-14-15-14 q-10 0-15 14z" fill="'+h+'"/>';
   }
-
+  function faceSVG(e, run) {
+    var mouth = run
+      ? '<path d="M166 84 q14 16 28 0 q-3 16-14 16 q-11 0-14-16z" fill="#7c2d2d"/><path d="M168 85 q12 7 24 0 l-2 6 q-10 5-20 0z" fill="#fff"/>'
+      : '<path d="M167 86 q13 10 26 0" stroke="'+(e.lips||"#9a5a4a")+'" stroke-width="3.5" fill="none" stroke-linecap="round"/>';
+    return '<ellipse cx="180" cy="66" rx="27" ry="31" fill="url(#srSkin)"/>'
+      + '<ellipse cx="153" cy="68" rx="5" ry="8" fill="'+e.skin+'"/><ellipse cx="207" cy="68" rx="5" ry="8" fill="'+e.skin+'"/>'
+      + '<path d="M158 56 q8-5 15-1 M187 55 q7-4 15 1" stroke="'+e.hair+'" stroke-width="3" fill="none" stroke-linecap="round"/>'
+      + (run
+        ? '<path d="M158 66 q7-6 14 0 M188 66 q7-6 14 0" stroke="#2b1c14" stroke-width="3" fill="none" stroke-linecap="round"/>'
+        : '<ellipse cx="165" cy="66" rx="4.6" ry="5.6" fill="#fff"/><ellipse cx="195" cy="66" rx="4.6" ry="5.6" fill="#fff"/><circle cx="165" cy="67" r="2.7" fill="#2b1c14"/><circle cx="195" cy="67" r="2.7" fill="#2b1c14"/><circle cx="166" cy="65.6" r="0.9" fill="#fff"/><circle cx="196" cy="65.6" r="0.9" fill="#fff"/>')
+      + '<path d="M180 68 q-3 8 2 11" stroke="#c98d64" stroke-width="2" fill="none" stroke-linecap="round"/>'
+      + mouth
+      + '<ellipse cx="158" cy="80" rx="7" ry="4" fill="#f2a18e" opacity="0.55"/><ellipse cx="202" cy="80" rx="7" ry="4" fill="#f2a18e" opacity="0.55"/>'
+      + (e.freckle ? '<g fill="#8a5a3b"><circle cx="162" cy="76" r="1.3"/><circle cx="170" cy="78" r="1.3"/><circle cx="190" cy="78" r="1.3"/><circle cx="198" cy="76" r="1.3"/></g>' : "")
+      + (e.beard ? '<path d="M158 78 q4 26 22 28 q18-2 22-28 q-8 10-22 10 q-14 0-22-10z" fill="'+e.hair+'" opacity="0.92"/>' : "")
+      + (e.glasses ? '<g fill="none" stroke="#222" stroke-width="2.4"><rect x="154" y="57" width="23" height="17" rx="5"/><rect x="183" y="57" width="23" height="17" rx="5"/><path d="M177 63 h6"/></g>' : "");
+  }
+  function soleSVG(cx, run) {
+    var toes=[[-17,7.5],[-9,6.8],[-1,6],[7,5.2],[14,4.4]].map(function(t){
+      return '<circle cx="'+(cx+t[0])+'" cy="252" r="'+t[1]+'" fill="url(#srSkin)" stroke="#c98d64" stroke-width="1"/>'
+        +'<ellipse cx="'+(cx+t[0])+'" cy="249" rx="'+(t[1]*0.45)+'" ry="'+(t[1]*0.32)+'" fill="#f9e7d7"/>';
+    }).join("");
+    return '<g class="'+(run?"sr-toes":"")+'">'
+      + '<path d="M'+(cx-21)+' 258 q-4 30 7 42 q13 11 28 0 q11-12 7-42 q-21-9-42 0z" fill="url(#srSkin)" stroke="#c98d64" stroke-width="1.4"/>'
+      + toes
+      + '<ellipse cx="'+cx+'" cy="272" rx="12" ry="11" fill="#e8a87c" opacity="0.45"/>'
+      + '<path d="M'+(cx-13)+' 284 q13 7 26 0 M'+(cx-10)+' 293 q10 5 20 0" stroke="#d99a6c" stroke-width="1.5" fill="none" stroke-linecap="round"/>'
+      + '</g>';
+  }
   function sceneSVG() {
-    var e = emp(), c = stock().color;
-    var speed = state.level === "強" ? "0.16s" : state.level === "中" ? "0.3s" : "0.52s";
-    var run = state.running;
-    var sole = function (cx) {
-      var toes = [0,1,2,3,4].map(function (i) {
-        var r = 8 - i * 1.0, tx = cx - 22 + i * 11;
-        return '<circle cx="' + tx + '" cy="200" r="' + r + '" fill="url(#srSkin)" stroke="#c98d64" stroke-width="1"/>'
-          + '<ellipse cx="' + tx + '" cy="' + (196 - r * 0.3) + '" rx="' + (r * 0.45) + '" ry="' + (r * 0.32) + '" fill="#f7e3d3"/>';
-      }).join("");
-      return '<g class="' + (run ? "sr-toes" : "") + '">' + toes
-        + '<path d="M' + (cx-26) + ' 208 q-5 36 9 50 q15 13 34 0 q14-14 9-50 q-26-11-52 0z" fill="url(#srSkin)" stroke="#c98d64" stroke-width="1.5"/>'
-        + '<ellipse cx="' + cx + '" cy="224" rx="15" ry="13" fill="#e8a87c" opacity="0.5"/>'
-        + '<path d="M' + (cx-16) + ' 238 q16 8 32 0 M' + (cx-13) + ' 248 q13 6 26 0" stroke="#d99a6c" stroke-width="1.6" fill="none" stroke-linecap="round"/>'
-        + '<ellipse cx="' + cx + '" cy="254" rx="12" ry="7" fill="#e8a87c" opacity="0.45"/></g>';
-    };
+    var e=emp(), c=stock().color, run=state.running;
+    var speed=state.level==="強"?"0.16s":state.level==="中"?"0.3s":"0.52s";
     var torso = e.female
-      ? '<path d="M128 118 q32-12 64 0 l-4 44 q-28 10-56 0z" fill="url(#srSkin)"/>'
-        + '<path d="M130 122 L158 140 L130 154z M190 122 L162 140 L190 154z" fill="' + e.top + '"/>'
-        + '<path d="M130 122 L158 140 L130 154z M190 122 L162 140 L190 154z" fill="url(#srShade)"/>'
-        + '<path d="M138 114 L156 132 M182 114 L164 132" stroke="' + e.top + '" stroke-width="4.5" stroke-linecap="round"/>'
-        + '<path d="M128 162 q32 10 64 0 l-2 14 q-30 8-60 0z" fill="' + e.top + '"/>'
-      : '<path d="M126 116 q34-12 68 0 l-4 60 q-30 10-60 0z" fill="' + e.top + '"/>'
-        + '<path d="M126 116 q34-12 68 0 l-4 60 q-30 10-60 0z" fill="url(#srShade)"/>'
-        + '<path d="M148 112 L160 136 L172 112 L165 110 L160 120 L155 110z" fill="#e8e4da"/>';
-    return '<svg viewBox="0 0 320 300" style="width:100%;max-width:420px;display:block;margin:0 auto" role="img" aria-label="同事坐枷赤腳，腳板底向鏡頭">'
-      + '<defs><radialGradient id="srSkin" cx="42%" cy="35%"><stop offset="0%" stop-color="#ffe3c4"/><stop offset="70%" stop-color="' + e.skin + '"/><stop offset="100%" stop-color="#d99a6c"/></radialGradient>'
-      + '<linearGradient id="srShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="100%" stop-color="#000000" stop-opacity="0.28"/></linearGradient>'
-      + '<clipPath id="srHead"><circle cx="160" cy="82" r="34"/></clipPath></defs>'
-      + '<style>.sr-wiggle{animation:srwig ' + speed + ' ease-in-out infinite alternate;transform-origin:160px 160px}@keyframes srwig{from{transform:rotate(-2.2deg)}to{transform:rotate(2.2deg)}}'
-      + '.sr-tool{animation:srtool ' + speed + ' ease-in-out infinite alternate}@keyframes srtool{from{transform:translate(-8px,3px)}to{transform:translate(8px,-3px)}}'
-      + '.sr-toes{animation:srtoes ' + speed + ' ease-in-out infinite alternate}@keyframes srtoes{from{transform:translateY(0)}to{transform:translateY(-3.5px)}}</style>'
-      + '<rect x="0" y="0" width="320" height="300" rx="16" fill="#241a2e"/><rect x="0" y="262" width="320" height="38" fill="#33241f"/>'
-      + TOOLS.map(function (t, i) { return '<g><rect x="' + (12 + i * 50) + '" y="10" width="42" height="28" rx="6" fill="' + (t === state.tool ? "#14b8a6" : "#3a2d47") + '"/><text x="' + (33 + i * 50) + '" y="28" font-size="11" fill="#fff" text-anchor="middle">' + esc(t) + "</text></g>"; }).join("")
-      + '<g class="' + (run ? "sr-wiggle" : "") + '">'
-      // realistic illustrated portrait, same image as colleague page
-      + '<image href="/assets/colleagues/' + e.id + '.jpg?v=2" x="122" y="44" width="76" height="76" preserveAspectRatio="xMidYMid slice" clip-path="url(#srHead)"/>'
-      + '<circle cx="160" cy="82" r="34" fill="none" stroke="' + e.hair + '" stroke-width="2.5"/>'
+      ? '<path d="M146 112 q34-14 68 0 q6 34-4 58 q-30 10-60 0 q-10-24-4-58z" fill="url(#srSkin)"/>'
+        + '<path d="M147 118 q17-8 33 8 q-16 14-34 10 q-3-10 1-18z M213 118 q-17-8-33 8 q16 14 34 10 q3-10-1-18z" fill="'+e.top+'"/>'
+        + '<path d="M147 118 q17-8 33 8 q-16 14-34 10 q-3-10 1-18z M213 118 q-17-8-33 8 q16 14 34 10 q3-10-1-18z" fill="url(#srShade)"/>'
+        + '<path d="M154 106 L176 124 M206 106 L184 124" stroke="'+e.top+'" stroke-width="5" stroke-linecap="round"/>'
+        + '<path d="M148 166 q32 12 64 0 l4 22 q-36 12-72 0z" fill="'+e.top+'"/><path d="M148 166 q32 12 64 0 l4 22 q-36 12-72 0z" fill="url(#srShade)"/>'
+      : '<path d="M144 110 q36-14 72 0 q7 38-3 66 q-33 11-66 0 q-10-28-3-66z" fill="'+e.top+'"/>'
+        + '<path d="M144 110 q36-14 72 0 q7 38-3 66 q-33 11-66 0 q-10-28-3-66z" fill="url(#srShade)"/>'
+        + '<path d="M166 104 L180 130 L194 104 L186 102 L180 114 L174 102z" fill="#e8e4da"/>'
+        + '<path d="M146 172 q34 12 68 0 l3 18 q-37 11-74 0z" fill="'+e.bottom+'"/>';
+    var toolX = state.part==="腳趾"?138:state.part==="腳心"?222:180;
+    var toolY = state.part==="腋下"?128:state.part==="頸側"?92:state.part==="腰側"?162:282;
+    return '<svg viewBox="0 0 360 330" style="width:100%;max-width:430px;display:block;margin:0 auto" role="img" aria-label="同事坐枷赤腳，腳板底向鏡頭">'
+      + '<defs><radialGradient id="srSkin" cx="42%" cy="32%"><stop offset="0%" stop-color="#ffe6c9"/><stop offset="68%" stop-color="'+e.skin+'"/><stop offset="100%" stop-color="#cf9066"/></radialGradient>'
+      + '<linearGradient id="srShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fff" stop-opacity="0.20"/><stop offset="100%" stop-color="#000" stop-opacity="0.26"/></linearGradient>'
+      + '<linearGradient id="srWood" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="'+c+'"/><stop offset="100%" stop-color="#00000066"/></linearGradient></defs>'
+      + '<style>.sr-wiggle{animation:srwig '+speed+' ease-in-out infinite alternate;transform-origin:180px 190px}@keyframes srwig{from{transform:rotate(-1.8deg)}to{transform:rotate(1.8deg)}}'
+      + '.sr-tool{animation:srtool '+speed+' ease-in-out infinite alternate}@keyframes srtool{from{transform:translate(-7px,2px) rotate(-8deg)}to{transform:translate(7px,-2px) rotate(8deg)}}'
+      + '.sr-toes{animation:srtoes '+speed+' ease-in-out infinite alternate}@keyframes srtoes{from{transform:translateY(0)}to{transform:translateY(-3px)}}</style>'
+      + '<rect width="360" height="330" rx="16" fill="#241a2e"/><rect y="238" width="360" height="92" fill="#33241f"/>'
+      + '<ellipse cx="180" cy="292" rx="132" ry="26" fill="#4a2f3d"/><ellipse cx="180" cy="288" rx="118" ry="21" fill="#5a3a4a"/>'
+      + '<g class="'+(run?"sr-wiggle":"")+'">'
+      // arms braced behind, connected at shoulders
+      + '<path d="M150 122 q-24 32-28 70" stroke="url(#srSkin)" stroke-width="16" stroke-linecap="round" fill="none"/>'
+      + '<path d="M210 122 q24 32 28 70" stroke="url(#srSkin)" stroke-width="16" stroke-linecap="round" fill="none"/>'
+      + '<ellipse cx="120" cy="198" rx="12" ry="7" fill="'+e.skin+'"/><ellipse cx="240" cy="198" rx="12" ry="7" fill="'+e.skin+'"/>'
+      // legs: hips -> knees -> ankles behind stocks (one continuous body)
+      + '<path d="M158 184 q-16 34-18 66" stroke="url(#srSkin)" stroke-width="23" stroke-linecap="round" fill="none"/>'
+      + '<path d="M202 184 q16 34 18 66" stroke="url(#srSkin)" stroke-width="23" stroke-linecap="round" fill="none"/>'
       + torso
-      + '<path d="M132 126 L102 104 M188 126 L218 104" stroke="url(#srSkin)" stroke-width="13" stroke-linecap="round" fill="none"/>'
-      + '<path d="M140 188 L120 208 M180 188 L200 208" stroke="url(#srSkin)" stroke-width="15" stroke-linecap="round" fill="none"/>'
-      + "</g>"
-      + '<rect x="70" y="202" width="180" height="66" rx="10" fill="' + c + '"/><rect x="70" y="202" width="180" height="66" rx="10" fill="url(#srShade)"/>'
-      + '<circle cx="118" cy="216" r="15" fill="#1a120e"/><circle cx="202" cy="216" r="15" fill="#1a120e"/>'
-      // ankles locked through the stock holes, soles facing outward to camera
-      + '<circle cx="118" cy="216" r="10" fill="url(#srSkin)"/><circle cx="202" cy="216" r="10" fill="url(#srSkin)"/>'
-      + '<circle cx="118" cy="216" r="15" fill="none" stroke="#00000055" stroke-width="4"/><circle cx="202" cy="216" r="15" fill="none" stroke="#00000055" stroke-width="4"/>'
-      + sole(118) + sole(202)
-      + '<g><rect x="150" y="214" width="20" height="16" rx="3" fill="#c9a227"/><path d="M154 214 v-5 a6 6 0 0 1 12 0 v5" fill="none" stroke="#c9a227" stroke-width="3.5"/><circle cx="160" cy="222" r="3" fill="#241a2e"/></g>'
-      + '<rect x="60" y="266" width="200" height="9" rx="4" fill="' + c + '"/>'
-      + (state.stock === "cross" ? '<rect x="94" y="96" width="9" height="72" fill="' + c + '"/><rect x="217" y="96" width="9" height="72" fill="' + c + '"/>' : "")
-      + (run ? '<g class="sr-tool"><text x="' + (state.part === "腳趾" ? 118 : state.part === "腳心" ? 202 : 160) + '" y="' + (state.part === "腋下" ? 122 : state.part === "頸側" ? 92 : state.part === "腰側" ? 160 : 240) + '" font-size="15" font-weight="700" fill="#f5c66b" text-anchor="middle">' + esc(state.tool) + "</text></g>"
-        + '<text x="160" y="58" font-size="14" fill="#fff" text-anchor="middle">哈哈哈！好痕呀老闆！</text>' : "")
-      + "</svg>";
+      + '<rect x="169" y="90" width="22" height="24" rx="8" fill="'+e.skin+'"/>'
+      + hairBack(e) + faceSVG(e, run)
+      + (e.style==="waves" ? '<path d="M152 54 q-7 42 2 72 M208 54 q7 42-2 72" stroke="'+e.hair+'" stroke-width="10" fill="none" stroke-linecap="round"/>' : "")
+      + '</g>'
+      // stocks board in foreground, ankles through holes, soles in front at natural size
+      + '<rect x="82" y="240" width="196" height="58" rx="10" fill="'+c+'"/><rect x="82" y="240" width="196" height="58" rx="10" fill="url(#srShade)"/>'
+      + '<path d="M82 259 h196 M82 279 h196" stroke="#00000033" stroke-width="2"/>'
+      + '<circle cx="140" cy="254" r="14" fill="#1a120e"/><circle cx="220" cy="254" r="14" fill="#1a120e"/>'
+      + '<circle cx="140" cy="254" r="9" fill="'+e.skin+'"/><circle cx="220" cy="254" r="9" fill="'+e.skin+'"/>'
+      + soleSVG(140,run) + soleSVG(220,run)
+      + '<g><rect x="170" y="258" width="20" height="16" rx="3" fill="#c9a227"/><path d="M174 258 v-5 a6 6 0 0 1 12 0 v5" fill="none" stroke="#c9a227" stroke-width="3.5"/><circle cx="180" cy="266" r="3" fill="#241a2e"/></g>'
+      + (state.stock==="cross" ? '<rect x="104" y="120" width="9" height="124" fill="'+c+'"/><rect x="247" y="120" width="9" height="124" fill="'+c+'"/>' : "")
+      + (run ? '<g class="sr-tool" style="transform-origin:'+toolX+'px '+toolY+'px"><text x="'+toolX+'" y="'+toolY+'" font-size="15" font-weight="700" fill="#f5c66b" text-anchor="middle">'+esc(state.tool)+'</text></g>'
+        + '<text x="180" y="18" font-size="14" fill="#fff" text-anchor="middle">哈哈哈！好痕呀老闆！</text>' : "")
+      + '</svg>';
   }
 
   function chips(label, items, key, valueOf) {
@@ -180,7 +203,7 @@
     var plant = document.createElement("div");
     plant.id = "srPlant";
     plant.innerHTML = PLANT_SVG;
-    plant.style.cssText = "position:absolute;left:3%;top:3%;width:56px;height:67px;z-index:5;cursor:pointer;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;filter:drop-shadow(0 4px 4px rgba(0,0,0,.45))";
+    plant.style.cssText = "position:absolute;left:7%;top:60%;width:38px;height:46px;z-index:5;cursor:pointer;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;filter:drop-shadow(0 6px 3px rgba(0,0,0,.55))";
     office.appendChild(plant);
     function cancel() { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } }
     plant.addEventListener("pointerdown", function (e) {
