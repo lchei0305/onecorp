@@ -19,6 +19,7 @@ const {
   shouldLearnMemory,
 } = require('./lib/bus-direction');
 const { parseCantoneseIntent, CANTONESE_GUIDE } = require('./lib/cantonese-intent');
+const { requestedStopKeyword, applyResolvedStop, isStopConsistent } = require('./lib/bus-alert-sync');
 const { lookupUrlsInText, sanitizeFakeFollowup, buildFallbackAnswer, isCounterQuestionOnly } = require('./lib/web-lookup');
 const { parseWeatherIntent, parseMapIntent, fetchWeatherReport, fetchMapReport } = require('./lib/weather-map');
 const {
@@ -1515,6 +1516,8 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           matchTime: { type: 'string' },
           tripType: { type: 'string', enum: ['', 'morning', 'evening', 'custom'] },
           label: { type: 'string' },
+          stopKeyword: { type: 'string' },
+          directionHint: { type: 'string' },
           startTime: { type: 'string' },
           endTime: { type: 'string' },
           windowMode: { type: 'string', enum: ['', 'after', 'before', 'around'] },
@@ -1577,7 +1580,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `   - 只要老闆要求新增某個巴士路線定時自動推送 → 設 busAlertAction.create=true，填 route、stopKeyword、directionHint、tripType（朝早返工/出門="morning"，放工收工="evening"，其他="custom"）、startTime、endTime、notifyGapMin、walkMinutes、label、onlyDate/days。\n` +
     `   - 一旦 busAlertAction.create=true，千祈唔好重覆加 calendarActions，亦唔好設 pushAction.send=true。\n` +
     `4b. busAlertUpdate（Nathan 更正／修改／暫停／刪除現有巴士提醒）：\n` +
-    `   - 只要老闆喺對話更正、修改、開關或刪除已經存在嘅巴士提醒 → 設 busAlertUpdate.action="update"（或 "delete"），填 targetId（從 [id=...] 攞）或 route/matchTime 及要改嘅欄位，routedColleague="nathan"，needsApproval=false！\n` +
+    `   - 只要老闆喺對話更正、修改、開關或刪除已經存在嘅巴士提醒 → 設 busAlertUpdate.action="update"（或 "delete"），填 targetId（從 [id=...] 攞）或 route/matchTime 及要改嘅欄位；改上車站必須填 stopKeyword=新站名（例「利源東街」），淨改 label 唔算改站，系統會查官方站表真更新 stopId/stopName 先准講改咗，routedColleague="nathan"，needsApproval=false！\n` +
     `5. calendarActions 與 calendarUpdate（Claire／全體行程）：新增非巴士行程入 calendarActions；更改或刪除現有行程設 calendarUpdate.action="update"/"delete" 並填 targetId 或 matchTitle，needsApproval=false！\n` +
     `6. healthAction（Coach Ryan／Dr Harrison 健康）：做運動、跑步、gym、步數、體重、睡眠時數（sleepHours）、運動分鐘（workoutMinutes）及項目（workoutType）→ 設 hasAction=true。\n` +
     `6b. baziProfileAction（Master Vance 八字）：如果老闆報出或更正自己嘅出生日期（YYYY-MM-DD）、出生時辰（0-23小時）或性別（男/女）→ 設 baziProfileAction.hasAction=true 並填欄位，且 toolType="bazi_today"、routedColleague="vance"！\n` +
@@ -2052,7 +2055,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     : null;
   if (!busUpdateSpec && !createdBusAlert) {
     const hasExplicitEditWord =
-      /(?:不是放工|唔係放工|改做|改為|改返|更正|修改|改時間|暫停|停用|重新開啟|刪除|刪咗|移除|取消)/.test(latestTurnText);
+      /(?:不是放工|唔係放工|改做|改為|改返|更正|修改|改時間|改站|轉站|上車站|暫停|停用|重新開啟|刪除|刪咗|移除|取消)/.test(latestTurnText);
     const looksLikeBusCorrection =
       hasExplicitEditWord &&
       (timeMatches.length >= 1 || /巴士|班次|961|提醒|放工前後|上班出門/.test(latestTurnText));
@@ -2066,7 +2069,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           : (/放工|收工|下班|返屋企/.test(latestTurnText) && !/(?:不是|唔係|並非)放工/.test(latestTurnText) ? 'evening' : '');
         const matchTime = timeMatches[0] || '';
         const fallbackUpdRoute = extractBusRouteFromText(latestTurnText);
-        if (isDelete || wantedTrip || /暫停|停用|改做|改為|改返|修改|更正/.test(latestTurnText)) {
+        if (isDelete || wantedTrip || /暫停|停用|改做|改為|改返|修改|更正|改站|轉站|上車站/.test(latestTurnText)) {
           busUpdateSpec = {
             action: isDelete ? 'delete' : 'update',
             route: fallbackUpdRoute,
@@ -2185,12 +2188,39 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         if (typeof busUpdateSpec.enabled === 'boolean') {
           updated.enabled = busUpdateSpec.enabled;
         }
+        // Stop change must really move stopId/stopSeq/stopName (ETA card meta),
+        // not just rename label (card title). Resolve against official stop list
+        // in the alert's existing direction; unverified = keep old stop, say so.
+        let stopChangeNote = '';
+        const wantStop = requestedStopKeyword(busUpdateSpec, latestTurnText, target);
+        if (wantStop && wantStop !== String(target.stopName || '').trim()) {
+          const res = await liveLookupBusEta({
+            route: target.route,
+            stopKeyword: wantStop,
+            directionHint: String(busUpdateSpec.directionHint || target.destName || ''),
+            fullPrompt: `往${target.destName || ''} ${wantStop}上車`,
+          }).catch(() => null);
+          if (res?.resolved?.stopId && res.resolved.stopName) {
+            Object.assign(updated, applyResolvedStop(updated, res.resolved));
+            stopChangeNote = `上車站已真更新：${target.stopName} → ${updated.stopName}（官方站表核實，ETA卡同步顯示${updated.stopName}）。`;
+          } else {
+            // Do not let label claim a stop the record does not have.
+            if (updated.label && updated.label.includes(wantStop) && target.stopName) {
+              updated.label = updated.label.split(wantStop).join(target.stopName);
+            }
+            stopChangeNote = `新上車站「${wantStop}」未能喺官方站表核實，唔敢亂改，上車站保留${target.stopName}，ETA卡顯示不變。`;
+          }
+        } else if (!isStopConsistent(updated)) {
+          // Label/stopName mismatch with no resolvable request: label follows record.
+          const lblStop = requestedStopKeyword({}, '', updated);
+          if (lblStop && updated.stopName) updated.label = updated.label.split(lblStop).join(updated.stopName);
+        }
         const nextAlerts = prevAlerts.map((a, i) => (i === matchIdx ? updated : a));
         writeRuntimeJson('reminders.json', { ...remStateUpd, commuteAlerts: nextAlerts, updatedAt: new Date().toISOString() });
         actions.push({ type: 'commute_alert_update', alert: updated });
         const tripLbl = updated.tripType === 'morning' ? '上班出門' : updated.tripType === 'evening' ? '放工返屋企' : '自訂時段';
         autoExecutedSummary.push(
-          `已真正更新現有巴士自動提醒（已同步伺服器及 App「工具 → 巴士」）：${updated.label}（${updated.route} 往${updated.destName || ''}｜${updated.stopName}｜用途：${tripLbl}｜時間：${updated.offWorkTime} 起 ${updated.windowBeforeMin} 分鐘｜狀態：${updated.enabled !== false ? '自動推播中' : '已暫停'}）。`
+          `已真正更新現有巴士自動提醒（已同步伺服器及 App「工具 → 巴士」）：${updated.label}（${updated.route} 往${updated.destName || ''}｜${updated.stopName}｜用途：${tripLbl}｜時間：${updated.offWorkTime} 起 ${updated.windowBeforeMin} 分鐘｜狀態：${updated.enabled !== false ? '自動推播中' : '已暫停'}）。${stopChangeNote}`
         );
       }
     }
@@ -3891,7 +3921,7 @@ app.post('/api/bus/test-push', requireFirebaseAuth, async (req, res) => {
   }
 });
 
-app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
+app.post('/api/push/sync-reminders', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const rawEvents = Array.isArray(body.calendar) ? body.calendar : null;
   const rawDuties = Array.isArray(body.duties) ? body.duties : null;
@@ -3956,6 +3986,25 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
             : [1, 2, 3, 4, 5],
         }))
     : (Array.isArray(existing.commuteAlerts) ? existing.commuteAlerts : []);
+
+  // Repair already-inconsistent records (label names a different stop than
+  // stopName, e.g. label 利源東街 / stopName 文華里): resolve label stop
+  // against the official list and move stopId/stopSeq/stopName together.
+  for (let i = 0; i < commuteAlerts.length; i++) {
+    const a = commuteAlerts[i];
+    if (isStopConsistent(a)) continue;
+    const want = requestedStopKeyword({}, '', a);
+    if (!want) continue;
+    const r = await liveLookupBusEta({
+      route: a.route, stopKeyword: want, directionHint: a.destName || '',
+      fullPrompt: `往${a.destName || ''} ${want}上車`,
+    }).catch(() => null);
+    if (r?.resolved?.stopId && r.resolved.stopName) {
+      commuteAlerts[i] = applyResolvedStop(a, r.resolved);
+    } else if (a.stopName) {
+      commuteAlerts[i] = { ...a, label: String(a.label || '').split(want).join(a.stopName) };
+    }
+  }
 
   const rawWatchSyms = Array.isArray(body.watchSymbols) ? body.watchSymbols : null;
   const watchSymbols = rawWatchSyms
@@ -4070,6 +4119,7 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
     ok: true,
     eventsCount: events.length,
     commuteAlertsCount: commuteAlerts.length,
+    commuteAlerts,
     watchSymbolsCount: watchSymbols.length,
     priceAlertsCount: priceAlerts.length,
     morningBriefing,
