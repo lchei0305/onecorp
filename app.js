@@ -537,9 +537,38 @@ async function fetchWithTimeout(url,opts,timeoutMs=45000){
 }
 
 /* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
+let cachedGeoPos=null;
+async function getOptionalUserCoords(promptText){
+  if(!/定位|附近|最近|邊個站|邊度上車|行去邊/.test(String(promptText||"")))return null;
+  if(cachedGeoPos&&Date.now()-cachedGeoPos.ts<180000)return cachedGeoPos;
+  if(!navigator?.geolocation?.getCurrentPosition)return null;
+  return new Promise(resolve=>{
+    let done=false;
+    const finish=val=>{if(!done){done=true;resolve(val)}};
+    const t=setTimeout(()=>finish(cachedGeoPos||null),3500);
+    try{
+      navigator.geolocation.getCurrentPosition(
+        pos=>{
+          clearTimeout(t);
+          if(pos?.coords&&Number.isFinite(pos.coords.latitude)&&Number.isFinite(pos.coords.longitude)){
+            cachedGeoPos={lat:pos.coords.latitude,lng:pos.coords.longitude,ts:Date.now()};
+            finish(cachedGeoPos);
+          }else finish(cachedGeoPos||null);
+        },
+        ()=>{clearTimeout(t);finish(cachedGeoPos||null)},
+        {enableHighAccuracy:false,timeout:3200,maximumAge:180000}
+      );
+    }catch{clearTimeout(t);finish(cachedGeoPos||null)}
+  });
+}
 async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
+  const userCoords=await getOptionalUserCoords(prompt);
   const bodyObj={colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext(),commuteAlerts:(commuteAlerts||[]).slice(0,20),calendarEvents:(calendarEvents||[]).slice(-60),baziBirthDate:baziProfile?.birthDate||"",baziBirthHour:baziProfile?.birthHour!==""&&baziProfile?.birthHour!==undefined?Number(baziProfile.birthHour):null};
+  if(userCoords&&Number.isFinite(userCoords.lat)&&Number.isFinite(userCoords.lng)){
+    bodyObj.userLat=userCoords.lat;
+    bodyObj.userLng=userCoords.lng;
+  }
   if(opts&&Array.isArray(opts.relayColleagues)&&opts.relayColleagues.length){
     bodyObj.relayColleagues=opts.relayColleagues;
   }
@@ -1212,8 +1241,10 @@ function recoverStuckTasks(){
   const now=Date.now();
   let changed=false;
   for(const t of tasks){
-    if(t&&t.status==="進行中"&&now-(Number(t.at)||0)>65000){
+    const startedAt=Number(t?.busySince)||Number(t?.at)||0;
+    if(t&&t.status==="進行中"&&now-startedAt>75000){
       t.status="已完成";
+      delete t.busySince;
       if(!String(t.report||"").trim()){
         t.report="結論先行：上次請求連線逾時或於背景中斷，未有收到回覆。\n【建議下一步】\n• 可直接喺下面「對話」輸入框再發出，或重新吩咐同事。";
       }
@@ -1240,6 +1271,7 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
     colleague:colleague.id,
     text:displayText,
     at:nowMs,
+    busySince:nowMs,
     status:"進行中",
     report:"",
     feedback:[],
@@ -1303,6 +1335,7 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
     ? false
     : (typeof aiRes?.needsApproval==="boolean" ? aiRes.needsApproval : isRedLineTask(colleague,displayText));
   task.status=needApproval?"等你批准":"已完成";
+  delete task.busySince;
   const openInChat=Boolean(exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
   store.set("tasks",tasks);renderAll();openReport(task,openInChat?"對話":"簡報");
   return task}
@@ -1319,6 +1352,7 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
   task.feedback.push(cleanFb);
   task.chatLog.push({role:"boss",text:cleanFb,at:Date.now(),...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})});
   task.status="進行中";
+  task.busySince=Date.now();
   showSentToast(`✓ 已發出給 ${c.name}`);
   store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
   let needApproval=opts?.forceStatus?false:isRedLineTask(c,task.text+" "+cleanFb);
@@ -1351,6 +1385,7 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
   }
   task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:!failed,isError:failed,...(pushSetup?{pushSetup}:{})});
   task.status=failed?"已完成":(opts?.forceStatus||(needApproval?"等你批准":"已完成"));
+  delete task.busySince;
   store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
 }
 async function approveTaskAndContinue(task,afterRender){

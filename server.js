@@ -797,7 +797,109 @@ function scoreBusDirection(origName, destName, directionHint, fullPrompt) {
   return score;
 }
 
-async function liveLookupBusEta({ route, stopKeyword, directionHint, windowMinutes = 30, fullPrompt = '' }) {
+function extractBusRouteFromText(text) {
+  // Strip timestamps (15:30, 07:15, 1530) and durations (30分鐘) so "15:30" is never parsed as route "15"
+  const cleaned = String(text || '')
+    .replace(/\d{1,2}[:：]\d{2}/g, ' ')
+    .replace(/(?<!\d)(?:[01]\d|2[0-3])[0-5]\d(?!\d)/g, ' ')
+    .replace(/\d{1,3}\s*(?:分鐘|小時|點|號線?外)/g, ' ')
+    .toUpperCase();
+  const m = cleaned.match(/(?:^|[^0-9A-Z])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z])/);
+  return m ? sanitizeBusRoute(m[1]) : '';
+}
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  if (![lat1, lng1, lat2, lng2].every((v) => Number.isFinite(Number(v)))) return Infinity;
+  const toRad = (d) => (Number(d) * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+const hkGeocodeCache = new Map();
+async function geocodeHkLocation(query) {
+  const q = String(query || '').trim().slice(0, 60);
+  if (q.length < 2) return null;
+  const key = q.toLowerCase();
+  const cached = hkGeocodeCache.get(key);
+  if (cached && Date.now() - cached.ts < 24 * 3600 * 1000) return cached.val;
+
+  const mapsKey = getMapsApiKey();
+  if (mapsKey) {
+    try {
+      const r = await fetch('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': mapsKey,
+          'X-Goog-FieldMask': 'places.displayName,places.location',
+        },
+        body: JSON.stringify({
+          textQuery: /香港|Hong Kong/i.test(q) ? q : `${q} 香港`,
+          languageCode: 'zh-HK',
+          regionCode: 'HK',
+          maxResultCount: 1,
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (r.ok) {
+        const j = await r.json().catch(() => null);
+        const loc = j?.places?.[0]?.location;
+        if (loc && Number.isFinite(Number(loc.latitude)) && Number.isFinite(Number(loc.longitude))) {
+          const val = {
+            lat: Number(loc.latitude),
+            lng: Number(loc.longitude),
+            label: String(j.places[0]?.displayName?.text || q),
+          };
+          hkGeocodeCache.set(key, { ts: Date.now(), val });
+          return val;
+        }
+      }
+    } catch {
+      // Fall through to free Nominatim
+    }
+  }
+
+  try {
+    const url =
+      `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=hk&accept-language=zh-HK&q=` +
+      encodeURIComponent(q);
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'OneCorpHKBot/2.0 (personal-assistant)' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (r.ok) {
+      const arr = await r.json().catch(() => null);
+      const first = Array.isArray(arr) ? arr[0] : null;
+      const lat = Number(first?.lat);
+      const lng = Number(first?.lon);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        const val = { lat, lng, label: q };
+        hkGeocodeCache.set(key, { ts: Date.now(), val });
+        return val;
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  hkGeocodeCache.set(key, { ts: Date.now(), val: null });
+  return null;
+}
+
+async function liveLookupBusEta({
+  route,
+  stopKeyword,
+  directionHint,
+  windowMinutes = 30,
+  fullPrompt = '',
+  userLat = null,
+  userLng = null,
+}) {
   const cleanRoute = sanitizeBusRoute(route);
   if (!cleanRoute) return null;
   const winMins = Math.max(10, Math.min(90, Number(windowMinutes) || 30));
@@ -901,15 +1003,29 @@ async function liveLookupBusEta({ route, stopKeyword, directionHint, windowMinut
     let resolvedStops = [];
     if (cand.company === 'KMB') {
       resolvedStops = rawStops.map((s) => {
-        const info = kmbMap.get(String(s.stop)) || { nameTc: String(s.stop), nameEn: '' };
-        return { seq: Number(s.seq) || 0, stopId: String(s.stop), nameTc: info.nameTc, nameEn: info.nameEn };
+        const info = kmbMap.get(String(s.stop)) || { nameTc: String(s.stop), nameEn: '', lat: null, lng: null };
+        return {
+          seq: Number(s.seq) || 0,
+          stopId: String(s.stop),
+          nameTc: info.nameTc,
+          nameEn: info.nameEn,
+          lat: info.lat ?? null,
+          lng: info.lng ?? null,
+        };
       });
     } else {
       const batch = rawStops.slice(0, 45);
       resolvedStops = await Promise.all(
         batch.map(async (s) => {
-          const info = await getCtbStopName(String(s.stop)).catch(() => ({ nameTc: String(s.stop), nameEn: '' }));
-          return { seq: Number(s.seq) || 0, stopId: String(s.stop), nameTc: info.nameTc, nameEn: info.nameEn };
+          const info = await getCtbStopName(String(s.stop)).catch(() => ({ nameTc: String(s.stop), nameEn: '', lat: null, lng: null }));
+          return {
+            seq: Number(s.seq) || 0,
+            stopId: String(s.stop),
+            nameTc: info.nameTc,
+            nameEn: info.nameEn,
+            lat: info.lat ?? null,
+            lng: info.lng ?? null,
+          };
         })
       );
     }
@@ -931,12 +1047,58 @@ async function liveLookupBusEta({ route, stopKeyword, directionHint, windowMinut
           stop: bestStop,
           stopScore: bestScore,
           totalScore: bestScore + cand.dirScore,
+          geoNote: '',
+          walkMinutes: 5,
         });
       }
     }
   }
 
-  // If stopKeyword matched at least one direction, pick highest totalScore and fetch live ETA!
+  // Geographic nearest-stop fallback: if literal stop name didn't match (e.g. "中環環貿中心", "中環大館")
+  // or user asked by GPS ("根據定位查咩站最近"), geocode landmark or use phone GPS and match nearest REAL stop!
+  if (stopMatches.length === 0) {
+    let refGeo = null;
+    let refLabel = '';
+    if (stopKeyword) {
+      const g = await geocodeHkLocation(stopKeyword);
+      if (g) {
+        refGeo = g;
+        refLabel = g.label || stopKeyword;
+      }
+    }
+    if (!refGeo && Number.isFinite(Number(userLat)) && Number.isFinite(Number(userLng))) {
+      refGeo = { lat: Number(userLat), lng: Number(userLng) };
+      refLabel = '你目前 GPS 定位';
+    }
+    if (refGeo) {
+      // Search top direction candidate(s) with best dirScore
+      const topDirScore = toCheck[0]?.dirScore ?? 0;
+      const geoCands = toCheck.filter((c) => c.resolvedStops?.length && c.dirScore >= topDirScore - 20);
+      let nearest = null;
+      for (const cand of geoCands) {
+        for (const st of cand.resolvedStops) {
+          if (!Number.isFinite(st.lat) || !Number.isFinite(st.lng)) continue;
+          const distM = haversineMeters(refGeo.lat, refGeo.lng, st.lat, st.lng);
+          if (!nearest || distM < nearest.distM) {
+            nearest = { cand, stop: st, distM };
+          }
+        }
+      }
+      if (nearest && nearest.distM <= 2500) {
+        const walkMin = Math.max(1, Math.min(25, Math.round((nearest.distM * 1.25) / 75)));
+        stopMatches.push({
+          cand: nearest.cand,
+          stop: nearest.stop,
+          stopScore: 80,
+          totalScore: 80 + nearest.cand.dirScore,
+          geoNote: `由「${refLabel}」直線距離約 ${Math.round(nearest.distM)} 米（步行約 ${walkMin} 分鐘）`,
+          walkMinutes: walkMin,
+        });
+      }
+    }
+  }
+
+  // If stopKeyword or geo matched a real stop, pick highest totalScore and fetch live ETA!
   if (stopMatches.length > 0) {
     stopMatches.sort((a, b) => b.totalScore - a.totalScore);
     const winner = stopMatches[0];
@@ -957,7 +1119,7 @@ async function liveLookupBusEta({ route, stopKeyword, directionHint, windowMinut
         `【官方實時巴士到站數據（查詢時間 ${eta.checkedAt} 香港時間）】`,
         `路線：${winner.cand.companyLabel} ${winner.cand.route}`,
         `方向：${winner.cand.origName} → ${winner.cand.destName}`,
-        `上車站：${winner.stop.nameTc}（第 ${winner.stop.seq} 站）`,
+        `最近官方上車站：${winner.stop.nameTc}（第 ${winner.stop.seq} 站${winner.geoNote ? `；${winner.geoNote}` : ''}）`,
       ];
       if (inWin.length > 0) {
         lines.push(`未來 ${winMins} 分鐘內班次（共 ${inWin.length} 班）：`);
@@ -983,7 +1145,7 @@ async function liveLookupBusEta({ route, stopKeyword, directionHint, windowMinut
         stopId: winner.stop.stopId,
         stopSeq: winner.stop.seq,
         stopName: winner.stop.nameTc,
-        walkMinutes: 5,
+        walkMinutes: winner.walkMinutes || 5,
       };
       const pushPreview = buildBusPushMessage(resolvedAlert, eta);
       return {
@@ -998,9 +1160,9 @@ async function liveLookupBusEta({ route, stopKeyword, directionHint, windowMinut
     }
   }
 
-  // Fallback: no stopKeyword or stop not found -> list real directions & first stops
+  // Fallback: no stopKeyword or stop not found -> list real official stops so AI never hallucinates fake stops
   const top = candidates[0];
-  const sampleStops = (top.resolvedStops || []).slice(0, 10).map((s) => `${s.seq}.${s.nameTc}`).join('、');
+  const realStops = (top.resolvedStops || []).slice(0, 25).map((s) => `${s.seq}.${s.nameTc}`).join('、');
   const dirList = candidates.slice(0, 2).map((c) => `${c.companyLabel} ${c.route}（${c.origName} → ${c.destName}）`).join('；');
   return {
     ok: true,
@@ -1009,9 +1171,9 @@ async function liveLookupBusEta({ route, stopKeyword, directionHint, windowMinut
     summary:
       `【官方巴士路線資料】搵到路線：${dirList}。` +
       (stopKeyword
-        ? `但喺「${top.origName} → ${top.destName}」沿線未精準對到「${stopKeyword}」站名。`
-        : '老闆未講上車站名，未能查單一車站實時分鐘。') +
-      (sampleStops ? `\n主要沿線車站例子：${sampleStops}。` : ''),
+        ? `喺「${top.origName} → ${top.destName}」沿線未精準對到「${stopKeyword}」。`
+        : '請從以下官方真實沿線車站中對照。') +
+      (realStops ? `\n官方真實沿線車站（嚴禁虛構表外站名）：${realStops}。` : ''),
   };
 }
 
@@ -1631,10 +1793,9 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     (m) => `${String(Math.min(23, Number(m[1]))).padStart(2, '0')}:${String(Math.min(59, Number(m[2]))).padStart(2, '0')}`
   );
   if (!busAlertSpec && hasBusWords && timeMatches.length >= 1 && /(?:提醒|提我|通知|推播|推送|報車|彈通知|push)/i.test(latestTurnText)) {
-    const rm = latestTurnText.toUpperCase().match(/(?:^|[^0-9A-Z:])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z:])/);
-    const fallbackRoute = sanitizeBusRoute((rm && rm[1]) || busRoute);
+    const fallbackRoute = sanitizeBusRoute(extractBusRouteFromText(latestTurnText) || busRoute);
     if (fallbackRoute) {
-      const stopM = latestTurnText.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,10}?)(?:巴士站|總站|站|上車|上巴士)/);
+      const stopM = latestTurnText.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,14}?)(?:巴士站|總站|站|上車|上巴士|下班|放工|收工|附近|一帶)/);
       const dirM = latestTurnText.match(/(?:往|去|過海往?|返(?!工|屋企|學))\s*([^\s，。,.？?！!班]{2,8})/);
       const isRecurring = /每朝|每日|每天|逢星期|平日|返工日|放工日/.test(latestTurnText);
       const onlyDate = isRecurring
@@ -1654,7 +1815,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         onlyDate,
         days: /平日|一至五|返工/.test(latestTurnText) ? [1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6],
         notifyGapMin: gapM ? Number(gapM[1]) : 5,
-        walkMinutes: 5,
+        walkMinutes: 0,
         label: `${fallbackRoute}${dirM ? ` 往${dirM[1]}` : ''}班次提醒`,
       };
       busRoute = fallbackRoute;
@@ -1672,13 +1833,19 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   }
 
   if (toolType === 'none' && /巴士|班次|幾時有車|下一班|九巴|城巴|過海|到站|上巴士|搭\s*[A-Za-z]?\d{1,3}[A-Za-z]?/.test(effectivePrompt)) {
-    const rm = effectivePrompt.toUpperCase().match(/(?:^|[^0-9A-Z:])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z:])/);
-    if (rm && sanitizeBusRoute(rm[1])) {
+    const extractedRoute = extractBusRouteFromText(latestTurnText) || extractBusRouteFromText(effectivePrompt);
+    if (extractedRoute) {
       toolType = 'bus_eta';
-      busRoute = sanitizeBusRoute(rm[1]);
+      busRoute = extractedRoute;
       if (viaSophie) targetColleagueId = 'nathan';
-      const stopM = effectivePrompt.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,10}?)(?:巴士站|總站|站|上車|上巴士)/);
+      const stopM =
+        latestTurnText.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,14}?)(?:巴士站|總站|站|上車|上巴士|下班|放工|收工|附近|一帶)/) ||
+        effectivePrompt.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,14}?)(?:巴士站|總站|站|上車|上巴士|下班|放工|收工|附近|一帶)/);
       if (stopM && !busStopKeyword) busStopKeyword = stopM[1];
+      const dirM =
+        latestTurnText.match(/(?:往|去|過海往?|返(?!工|屋企|學))\s*([^\s，。,.？?！!班]{2,8})/) ||
+        effectivePrompt.match(/(?:往|去|過海往?|返(?!工|屋企|學))\s*([^\s，。,.？?！!班]{2,8})/);
+      if (dirM && !busDirectionHint) busDirectionHint = dirM[1];
       const winM = effectivePrompt.match(/(\d{1,2})\s*分鐘/);
       if (winM) busWindowMinutes = Number(winM[1]) || 30;
     }
@@ -1695,6 +1862,8 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         directionHint: busDirectionHint,
         windowMinutes: busWindowMinutes,
         fullPrompt: effectivePrompt,
+        userLat: body.userLat,
+        userLng: body.userLng,
       });
       if (busRes) {
         liveBusRes = busRes;
@@ -1764,7 +1933,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       ? busAlertSpec.days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
       : [0, 1, 2, 3, 4, 5, 6];
     const notifyGapMin = Math.max(3, Math.min(30, Number(busAlertSpec.notifyGapMin) || 5));
-    const walkMinutes = Math.max(0, Math.min(45, Number(busAlertSpec.walkMinutes) || 5));
+    const walkMinutes = Math.max(0, Math.min(45, Number(busAlertSpec.walkMinutes) || Number(r.walkMinutes) || 5));
     const label = String(busAlertSpec.label || `${r.route} 往${r.destName || ''}班次提醒`).trim().slice(0, 50);
 
     const inferredTripType = ['morning', 'evening', 'custom'].includes(String(busAlertSpec.tripType || ''))
@@ -1869,11 +2038,11 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           ? 'morning'
           : (/放工|收工|下班|返屋企/.test(latestTurnText) && !/(?:不是|唔係|並非)放工/.test(latestTurnText) ? 'evening' : '');
         const matchTime = timeMatches[0] || '';
-        const rm = latestTurnText.toUpperCase().match(/(?:^|[^0-9A-Z:])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z:])/);
+        const fallbackUpdRoute = extractBusRouteFromText(latestTurnText);
         if (isDelete || wantedTrip || /暫停|停用|改做|改為|改返|修改|更正/.test(latestTurnText)) {
           busUpdateSpec = {
             action: isDelete ? 'delete' : 'update',
-            route: rm ? sanitizeBusRoute(rm[1]) : '',
+            route: fallbackUpdRoute,
             matchTime,
             tripType: wantedTrip,
             enabled: /暫停|停用|關閉/.test(latestTurnText) ? false : (/開啟|啟用/.test(latestTurnText) ? true : undefined),
@@ -2233,19 +2402,14 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   /* ---- Stage 2: Natural Hong Kong Cantonese Colleague Response ---- */
   const responseSystem =
     (viaSophie && targetColleagueId !== 'sophie'
-      ? `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），剛剛由秘書 Sophie 第一時間轉交老闆 Alex 嘅日常口語吩咐俾你處理。\n`
-      : `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），直接用自然、醒目、貼地嘅香港廣東話（繁體中文）回覆老闆 Alex。\n`) +
-    '核心要求：\n' +
-    '1. 第一行一定要以「結論先行：…」開頭，直接講答案同重點，唔好廢話。\n' +
-    (viaSophie && targetColleagueId !== 'sophie'
-      ? `   （第一句可順手提一句「Sophie 已交俾 ${activeProfile.name} 即時處理…」，令老闆知道已經準確分派。）\n`
-      : '') +
-    '2. 聰明理解日常口語，唔好死板要求老闆跟固定指令格式，亦唔好將已經查到嘅實時數據推返俾老闆自己去查！\n' +
-    '3. 如果下面提供了【官方實時數據／搜尋結果】，必須直接引用當中嘅真實分鐘、時間、站名、價錢、新聞或餐廳，清楚分點列俾老闆睇（精簡卡片式，每點 1–2 句短句，絕唔好長篇大論）。\n' +
-    '4. 嚴格誠實規則：只可以根據下面【系統已自動執行動作】入面寫明已經完成嘅項目去匯報！如果老闆要求修改／刪除設定、巴士提醒或行程，但下面冇出現【系統已自動執行動作】，絕對唔准吹水話「已幫你更正／改咗」——必須老實講未配對到邊一條紀錄並問清楚要改邊條。亦唔准安撫式亂講「啱啱嗰個只係測試通知」「聽朝一定會準時彈出」。\n' +
-    '5. 跨部門主動聯動與共享記憶：你同 OneCorp 其餘 10 位同事共享上述記憶同公司近況。若果相關（例如本月開支逼近或超出預算、今日行事曆有撞期、忌口偏好、或者附圖中有值得其他同事跟進嘅重點），主動自然提一句提醒老闆，展現真正一間公司嘅團隊默契。\n' +
-    '6. 排版極度重要：嚴禁輸出任何 Markdown 星號符號（唔好用 **粗體**、* 項目符號 或 ### 標題），亦嚴禁使用任何 Emoji 表情符號！每個主題請單獨換行並用【簡短標題】開頭，每段精簡至 1–2 句或「• 」短點，方便老闆一眼掃完。\n' +
-    '7. 唔好虛構未提供嘅實時數據；如實話事但主動俾最實用嘅下一步建議。唔好輸出任何 [[...]] 標記。';
+      ? `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），由秘書 Sophie 轉交老闆 Alex 嘅吩咐俾你即時處理。\n`
+      : `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），用自然、醒目、極簡潔嘅香港廣東話（繁體中文）直接回覆老闆 Alex。\n`) +
+    '核心要求（極重要）：\n' +
+    '1. 第一行必須「結論先行：…」一句直接俾答案或已辦妥結果，全篇盡量控制喺 2–5 句短點內，絕唔好長篇大論！\n' +
+    '2. 如果下面提供了【官方實時數據／搜尋結果】或【系統已自動執行動作】，直接引用當中真實站名、分鐘數、時間、價錢或操作結果，唔好推返俾老闆自己查。\n' +
+    '3. 嚴格誠實且唔好靠估：只可引用下面提供嘅真實站名、數據同已執行項目；絕唔准自己作假車站名（例如 961 冇停嘅站），亦絕唔准問老闆要系統內部 id（例如 bus-chat-...）。\n' +
+    '4. 嚴禁無關廢話：除非老闆明確問起其他部門、或者有真正緊急異常（例如本月預算已用 >=80%、今日行程撞期），否則絕對唔好主動寫【跨部門跟進提醒】、唔好硬塞 Evelyn 模擬倉、Marcus 開支或 Master Vance 運程！\n' +
+    '5. 排版：嚴禁使用 Markdown 星號（** / * / ###）同 Emoji；只用簡短「• 」短點，必要時先加 1 個【小標題】，唔好為湊字數開三四個大框。唔好輸出任何 [[...]] 標記。';
 
   const stage2Sections = [...baseSections];
   if (liveToolReport) stage2Sections.push(liveToolReport);
@@ -3334,9 +3498,13 @@ async function getKmbStopMap() {
     const map = new Map();
     for (const s of data.data) {
       if (s?.stop) {
+        const lat = Number(s.lat);
+        const lng = Number(s.long);
         map.set(String(s.stop), {
           nameTc: String(s.name_tc || s.name_en || s.stop),
           nameEn: String(s.name_en || ''),
+          lat: Number.isFinite(lat) ? lat : null,
+          lng: Number.isFinite(lng) ? lng : null,
         });
       }
     }
@@ -3350,9 +3518,13 @@ async function getCtbStopName(stopId) {
   const cached = ctbStopNameCache.get(stopId);
   if (cached && Date.now() - cached.at < 24 * 3600 * 1000) return cached.info;
   const data = await fetchJsonSafe(`${CTB_BASE}/stop/${encodeURIComponent(stopId)}`, 7000);
+  const lat = Number(data?.data?.lat);
+  const lng = Number(data?.data?.long);
   const info = {
     nameTc: String(data?.data?.name_tc || data?.data?.name_en || stopId),
     nameEn: String(data?.data?.name_en || ''),
+    lat: Number.isFinite(lat) ? lat : null,
+    lng: Number.isFinite(lng) ? lng : null,
   };
   ctbStopNameCache.set(stopId, { info, at: Date.now() });
   return info;
