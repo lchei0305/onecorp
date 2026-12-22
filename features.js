@@ -1777,6 +1777,13 @@
         forceResetPaper: Boolean(opts && opts.forceResetPaper),
       },
     });
+    if (resp && Array.isArray(resp.commuteAlerts) && typeof window.__onecorpSetCommuteAlerts === "function") {
+      const before = JSON.stringify(getCommuteAlerts());
+      if (JSON.stringify(resp.commuteAlerts) !== before) {
+        window.__onecorpSetCommuteAlerts(resp.commuteAlerts);
+        if (typeof window.__onecorpRenderAll === "function") window.__onecorpRenderAll();
+      }
+    }
     if (resp && resp.serverPaperNewer && resp.paperPortfolio && typeof window.__onecorpMergePendingPaper === "function") {
       if (window.__onecorpMergePendingPaper(resp.paperPortfolio) && typeof window.__onecorpRenderAll === "function") {
         window.__onecorpRenderAll();
