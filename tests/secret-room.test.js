@@ -1,9 +1,10 @@
 "use strict";
 const assert = require("assert");
 const r = require("../secret-room.js");
-// entry: 3s hold, plant corner (top-left) only, short tap elsewhere never opens
+// entry: 3s hold, plant on office floor front-left corner only
 assert.strictEqual(r.HOLD_MS, 3000);
-assert.strictEqual(r.isHotspot(10, 10, 400, 300), true, "plant corner opens after hold");
+assert.strictEqual(r.isHotspot(40, 200, 400, 300), true, "floor plant opens after hold");
+assert.strictEqual(r.isHotspot(10, 10, 400, 300), false, "sky corner does not open");
 assert.strictEqual(r.isHotspot(200, 150, 400, 300), false, "centre tap does not open");
 assert.strictEqual(r.isHotspot(390, 290, 400, 300), false, "bottom-right does not open");
 // content
@@ -25,3 +26,6 @@ const src = require("fs").readFileSync(require("path").join(__dirname, "..", "se
 assert.ok(src.includes('plant.id = "srPlant"') && src.includes("PLANT_SVG"), "visible potted plant injected");
 assert.ok(src.includes('plant.addEventListener("pointerdown"'), "hotspot is the plant itself");
 console.log("secret-room tests PASS");
+
+assert.ok(!src.includes("/assets/colleagues/"), "no circular photo collage");
+assert.ok(src.includes("top:60%"), "plant stands on office floor, not floating in sky");
