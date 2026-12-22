@@ -19,6 +19,7 @@ const {
   shouldLearnMemory,
 } = require('./lib/bus-direction');
 const { parseCantoneseIntent, CANTONESE_GUIDE } = require('./lib/cantonese-intent');
+const { lookupUrlsInText, sanitizeFakeFollowup } = require('./lib/web-lookup');
 const {
   SHORT_TERM_DEFAULTS,
   fetchShortTermIndicatorsMap,
@@ -1868,6 +1869,9 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   let liveToolReport = '';
   let liveBusRes = null;
   try {
+    const webRes = await lookupUrlsInText(effectivePrompt).catch(() => null);
+    if (webRes) liveToolReport = webRes.report;
+    else
     if (toolType === 'bus_eta' && busRoute) {
       const busRes = await liveLookupBusEta({
         route: busRoute,
@@ -2428,6 +2432,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     '8. 記住老闆喜好同已確認事實（見公司近況／記憶），唔好重覆問已經講過嘅嘢；跨部門接力只喺真係需要另一位同事覆核或補資料時先用，唔好為熱鬧而接力。\n' +
     '9. 廣東話口語要聽得明：放工／收工／返屋企、搭X返Y、根據定位、咩站最近、剩幾多分鐘、應該邊個站上車都係直接指令，唔好反問格式。嚴禁問系統id、嚴禁叫老闆手動揀站或去工具頁自己揀——自己查官方站表方向感知搵最近站。簡單問題（例如「你能查地址嗎？」）一句答完，嚴禁跨部門無關提醒。\n' +
     '11. ' + CANTONESE_GUIDE + (cantoneseIntent.needsClarify ? ' 今次聽唔明老闆想做咩，只可用一句廣東話問清楚最關鍵一點，唔好俾一堆選項、唔好塞跨部門提醒。' : '') + '\n' +
+    '12. 嚴禁假跟進（全體員工）：唔准承諾「X分鐘內覆你／稍後報上／正全力查緊」扮做緊嘢，唔准講轉交邊位同事除非系統真係建立咗對方任務。有【真上網查連結結果】就即刻根據真內容答晒；查唔到就老實講原因，請老闆貼截圖或產品名。\n' +
     '10. 老闆講嘅事實（例如「961剩係得利源東街」）唔好照單全收、唔好寫入記憶當事實：同下面官方數據核對，唔啱就禮貌更正（例：961往屯門喺中環仲停中銀大廈、永吉街、文華里、皇后街，利源東街只係其中一站），啱先確認。';
 
   const isSimpleQuery = colloquialIntent.isTransport || colloquialIntent.isAddressQuery || Boolean(cantoneseIntent.colleague) || cantoneseIntent.needsClarify;
@@ -2459,7 +2464,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       .join('\n')
       .trim();
 
-    let finalText = cleanText || rawText;
+    let finalText = sanitizeFakeFollowup(cleanText || rawText, { hasRealHandoff: false }) || (cleanText || rawText);
     let handoffLog = [];
     let handoffActivity = null;
     const requestedRelays = Array.isArray(body.relayColleagues)
