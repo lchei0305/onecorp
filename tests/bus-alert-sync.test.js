@@ -41,3 +41,16 @@ const features = fs.readFileSync(__dirname + '/../features.js', 'utf8');
 assert.ok(features.includes('__onecorpSetCommuteAlerts(resp.commuteAlerts)'), 'frontend applies repaired alerts');
 
 console.log('bus-alert-sync.test.js PASS');
+
+// Both-direction bare phrasings Lam uses (regression: all returned '' before)
+const { requestedStopKeyword: rsk, applyResolvedStop: ars } = require('../lib/bus-alert-sync');
+const a1 = { stopName: '利源東街', label: '961往屯門｜利源東街' };
+for (const t of ['改做文華里','上車站改文華里','改文華里','唔好利源東街，改文華里'])
+  assert.strictEqual(rsk({}, t, a1), '文華里', t);
+const a2 = { stopName: '文華里', label: '961往屯門｜文華里' };
+assert.strictEqual(rsk({}, '改做利源東街', a2), '利源東街');
+const moved = ars(a1, { stopId:'X', stopSeq:9, stopName:'文華里', destName:'屯門(山景邨)' });
+assert.strictEqual(moved.stopName, '文華里'); assert.ok(moved.label.includes('文華里'));
+const back = ars(moved, { stopId:'Y', stopSeq:7, stopName:'利源東街', destName:'屯門(山景邨)' });
+assert.strictEqual(back.stopName, '利源東街'); assert.ok(back.label.includes('利源東街'));
+console.log('both-direction stop change PASS');

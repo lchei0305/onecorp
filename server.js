@@ -21,7 +21,7 @@ const {
 const { parseCantoneseIntent, CANTONESE_GUIDE } = require('./lib/cantonese-intent');
 const { requestedStopKeyword, applyResolvedStop, isStopConsistent } = require('./lib/bus-alert-sync');
 const { lookupUrlsInText, sanitizeFakeFollowup, buildFallbackAnswer, isCounterQuestionOnly } = require('./lib/web-lookup');
-const { guardCompletionClaims } = require('./lib/evidence-guard');
+const { guardCompletionClaims, shortenReply } = require('./lib/evidence-guard');
 const { parseWeatherIntent, parseMapIntent, fetchWeatherReport, fetchMapReport } = require('./lib/weather-map');
 const {
   SHORT_TERM_DEFAULTS,
@@ -2059,7 +2059,8 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       /(?:不是放工|唔係放工|改做|改為|改返|更正|修改|改時間|改站|轉站|上車站|暫停|停用|重新開啟|刪除|刪咗|移除|取消)/.test(latestTurnText);
     const looksLikeBusCorrection =
       hasExplicitEditWord &&
-      (timeMatches.length >= 1 || /巴士|班次|961|提醒|放工前後|上班出門/.test(latestTurnText));
+      (timeMatches.length >= 1 || /巴士|班次|961|提醒|放工前後|上班出門/.test(latestTurnText) ||
+        /(?:改做|改為|改返|轉做|換做|改去|上車站|改站|轉站)/.test(latestTurnText));
     if (looksLikeBusCorrection) {
       const remChk = readRuntimeJson('reminders.json', { commuteAlerts: [] });
       const curAlerts = (Array.isArray(remChk.commuteAlerts) && remChk.commuteAlerts.length) ? remChk.commuteAlerts : clientCommuteAlerts;
@@ -2070,7 +2071,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           : (/放工|收工|下班|返屋企/.test(latestTurnText) && !/(?:不是|唔係|並非)放工/.test(latestTurnText) ? 'evening' : '');
         const matchTime = timeMatches[0] || '';
         const fallbackUpdRoute = extractBusRouteFromText(latestTurnText);
-        if (isDelete || wantedTrip || /暫停|停用|改做|改為|改返|修改|更正|改站|轉站|上車站/.test(latestTurnText)) {
+        if (isDelete || wantedTrip || /暫停|停用|改做|改為|改返|改去|修改|更正|改站|轉站|上車站/.test(latestTurnText)) {
           busUpdateSpec = {
             action: isDelete ? 'delete' : 'update',
             route: fallbackUpdRoute,
@@ -2220,9 +2221,13 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
         writeRuntimeJson('reminders.json', { ...remStateUpd, commuteAlerts: nextAlerts, updatedAt: new Date().toISOString() });
         actions.push({ type: 'commute_alert_update', alert: updated });
         const tripLbl = updated.tripType === 'morning' ? '上班出門' : updated.tripType === 'evening' ? '放工返屋企' : '自訂時段';
-        autoExecutedSummary.push(
-          `已真正更新現有巴士自動提醒（已同步伺服器及 App「工具 → 巴士」）：${updated.label}（${updated.route} 往${updated.destName || ''}｜${updated.stopName}｜用途：${tripLbl}｜時間：${updated.offWorkTime} 起 ${updated.windowBeforeMin} 分鐘｜狀態：${updated.enabled !== false ? '自動推播中' : '已暫停'}）。${stopChangeNote}`
-        );
+        if (wantStop && updated.stopName !== wantStop) {
+          autoExecutedSummary.push(`未做到改站：上車站記錄仍係${updated.stopName}，唔係${wantStop}。${stopChangeNote}`);
+        } else {
+          autoExecutedSummary.push(
+            `已真正更新現有巴士自動提醒（已同步伺服器及 App「工具 → 巴士」）：${updated.label}（${updated.route} 往${updated.destName || ''}｜${updated.stopName}｜用途：${tripLbl}｜時間：${updated.offWorkTime} 起 ${updated.windowBeforeMin} 分鐘｜狀態：${updated.enabled !== false ? '自動推播中' : '已暫停'}）。${stopChangeNote}`
+          );
+        }
       }
     }
   }
@@ -2463,7 +2468,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       ? `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），由秘書 Sophie 轉交老闆 Alex 嘅吩咐俾你即時處理。\n`
       : `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），用自然、醒目、極簡潔嘅香港廣東話（繁體中文）直接回覆老闆 Alex。\n`) +
     '核心要求（極重要）：\n' +
-    '1. 第一行必須「結論先行：…」一句直接俾答案或已辦妥結果，全篇盡量控制喺 2–5 句短點內，絕唔好長篇大論！\n' +
+    '1. 直接答，兩三句講完：唔好「結論先行」模板、唔好「工具準備好／隨時候命」廢話。交通直接講剩幾多分鐘、幾點出門、邊度上車；改咗嘢直接講改咗咩新值。\n' +
     '2. 如果下面提供了【官方實時數據／搜尋結果】或【系統已自動執行動作】，直接引用當中真實站名、分鐘數、時間、價錢或操作結果，唔好推返俾老闆自己查。\n' +
     '3. 嚴格誠實且唔好靠估：只可引用下面提供嘅真實站名、數據同已執行項目；絕唔准自己作假車站名（例如 961 冇停嘅站），亦絕唔准問老闆要系統內部 id（例如 bus-chat-...）。\n' +
     '4. 嚴禁無關廢話：除非老闆明確問起其他部門、或者有真正緊急異常（例如本月預算已用 >=80%、今日行程撞期），否則絕對唔好主動寫【跨部門跟進提醒】、唔好硬塞 Evelyn 模擬倉、Marcus 開支或 Master Vance 運程！\n' +
@@ -2508,7 +2513,8 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
     let finalText = sanitizeFakeFollowup(cleanText || rawText, { hasRealHandoff: false }) || (cleanText || rawText);
     // 防敷衍：無真證據嘅完成聲稱攔截改寫，有證據附實際結果
-    finalText = guardCompletionClaims(finalText, { executed: autoExecutedSummary, actions: actions.map((a) => a && a.type).filter(Boolean), liveReport: liveToolReport || '' }).text;
+    const updAlert = actions.find((a) => a && a.type === 'commute_alert_update')?.alert;
+    finalText = shortenReply(guardCompletionClaims(finalText, { executed: autoExecutedSummary, actions: actions.map((a) => a && a.type).filter(Boolean), liveReport: liveToolReport || '', facts: { stopName: updAlert?.stopName || '' } }).text);
     // Boss already gave link+screenshot+answer: a counter-question is a
     // failure, replace it with the deterministic answer from search lines.
     if (liveToolReport && isCounterQuestionOnly(finalText)) {
