@@ -21,6 +21,7 @@ const {
 const { parseCantoneseIntent, CANTONESE_GUIDE } = require('./lib/cantonese-intent');
 const { requestedStopKeyword, applyResolvedStop, isStopConsistent } = require('./lib/bus-alert-sync');
 const { lookupUrlsInText, sanitizeFakeFollowup, buildFallbackAnswer, isCounterQuestionOnly } = require('./lib/web-lookup');
+const { parseWeatherIntent, parseMapIntent, fetchWeatherReport, fetchMapReport } = require('./lib/weather-map');
 const {
   SHORT_TERM_DEFAULTS,
   fetchShortTermIndicatorsMap,
@@ -1871,9 +1872,18 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   /* ---- Execute Real Server-Side Live Tools ---- */
   let liveToolReport = '';
   let liveBusRes = null;
+  const weatherIntent = parseWeatherIntent(latestTurnText);
+  const mapIntent = parseMapIntent(latestTurnText);
+  if (viaSophie && weatherIntent.isWeather) targetColleagueId = 'claire';
+  if (viaSophie && mapIntent.isMap && !weatherIntent.isWeather) targetColleagueId = 'nathan';
   try {
     const webRes = await lookupUrlsInText(effectivePrompt, fetch, { contextText: `${contextText}\n${effectivePrompt}` }).catch(() => null);
     if (webRes) liveToolReport = webRes.report;
+    else if (weatherIntent.isWeather && toolType !== 'bus_eta') {
+      liveToolReport = await fetchWeatherReport(weatherIntent, fetch, { userLat: body.userLat, userLng: body.userLng }).catch(() => '【天氣】Open-Meteo暫時查唔到，唔好虛構，請老闆稍後再問。');
+    } else if (mapIntent.isMap && toolType !== 'bus_eta') {
+      liveToolReport = await fetchMapReport(mapIntent, fetch, { userLat: body.userLat, userLng: body.userLng }).catch(() => '【地圖】OpenStreetMap暫時查唔到，唔好虛構地址。') || '';
+    }
     else
     if (toolType === 'bus_eta' && busRoute) {
       const busRes = await liveLookupBusEta({
