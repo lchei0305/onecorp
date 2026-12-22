@@ -1,7 +1,8 @@
 "use strict";
-/* Hidden staff room. Entry: long-press (3s) the potted plant standing on the office floor
-   at the front-left corner of the office scene (the plant element itself is the hotspot). No label, short tap does nothing. Self-contained:
-   injects its own overlay only when opened, existing layout untouched. */
+/* Hidden staff room. Entry: long-press (3s) the real 3D potted plant standing on the
+   office floor front-left beside the sofa (built inside office3d.js scene, raycast hold
+   fires "onecorp-plant-hold"). No DOM plant overlay, no page-percentage positioning.
+   No label, short tap does nothing. Injects its own overlay only when opened. */
 (function () {
   /* Appearance mirrors office3d.js LOOK: same hair/skin/outfit per colleague. */
   var EMPLOYEES = [
@@ -41,7 +42,7 @@
   }
 
   var state = defaultState();
-  var timer = null, holdTimer = null, overlay = null;
+  var timer = null, overlay = null;
 
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
   function stock() { return STOCKS.filter(function (s) { return s.id === state.stock; })[0] || STOCKS[0]; }
@@ -190,30 +191,6 @@
     if (overlay) { overlay.remove(); overlay = null; }
   }
 
-  var PLANT_SVG = '<svg viewBox="0 0 80 96" width="100%" height="100%" aria-hidden="true">'
-    + '<polygon points="40,52 14,18 30,14" fill="#2f7a4d"/><polygon points="40,52 30,6 44,16" fill="#3f9e63"/>'
-    + '<polygon points="40,52 52,4 58,24" fill="#2f7a4d"/><polygon points="40,52 68,20 56,34" fill="#57b877"/>'
-    + '<polygon points="40,52 8,34 24,40" fill="#57b877"/><polygon points="40,52 44,16 52,38" fill="#7cc793"/>'
-    + '<polygon points="18,54 62,54 56,90 24,90" fill="#8a5a3b"/><polygon points="18,54 40,54 38,90 24,90" fill="#a06a42"/>'
-    + '<rect x="15" y="48" width="50" height="9" rx="2" fill="#6e452a"/></svg>';
-  function bind() {
-    var office = document.getElementById("office3d");
-    if (!office || document.getElementById("srPlant")) return;
-    if (getComputedStyle(office).position === "static") office.style.position = "relative";
-    var plant = document.createElement("div");
-    plant.id = "srPlant";
-    plant.innerHTML = PLANT_SVG;
-    plant.style.cssText = "position:absolute;left:7%;top:60%;width:38px;height:46px;z-index:5;cursor:pointer;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;filter:drop-shadow(0 6px 3px rgba(0,0,0,.55))";
-    office.appendChild(plant);
-    function cancel() { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } }
-    plant.addEventListener("pointerdown", function (e) {
-      e.preventDefault(); e.stopPropagation(); cancel();
-      holdTimer = setTimeout(open, HOLD_MS);
-    });
-    ["pointerup", "pointercancel", "pointerleave"].forEach(function (ev) { plant.addEventListener(ev, cancel); });
-    plant.addEventListener("contextmenu", function (e) { e.preventDefault(); });
-  }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bind);
-  else bind();
-  setInterval(bind, 1500); /* re-add plant if office re-render wipes it */
+  /* Entry comes from the in-scene 3D plant (office3d.js raycast long-press). */
+  window.addEventListener("onecorp-plant-hold", open);
 })();

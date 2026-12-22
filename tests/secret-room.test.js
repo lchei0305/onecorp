@@ -23,9 +23,12 @@ const st = r.defaultState();
 assert.strictEqual(st.employee, "claire");
 assert.strictEqual(st.running, false);
 const src = require("fs").readFileSync(require("path").join(__dirname, "..", "secret-room.js"), "utf8");
-assert.ok(src.includes('plant.id = "srPlant"') && src.includes("PLANT_SVG"), "visible potted plant injected");
-assert.ok(src.includes('plant.addEventListener("pointerdown"'), "hotspot is the plant itself");
+assert.ok(!src.includes("srPlant") && !src.includes("PLANT_SVG"), "no DOM plant overlay");
+assert.ok(src.includes('window.addEventListener("onecorp-plant-hold", open)'), "entry from in-scene 3D plant hold");
+const office = require("fs").readFileSync(require("path").join(__dirname, "..", "office3d.js"), "utf8");
+assert.ok(office.includes('plant.name="secretPlant"') && office.includes("plant.position.set(-4.25,0,8.15)"), "3D plant on office floor beside sofa");
+assert.ok(office.includes('new CustomEvent("onecorp-plant-hold")'), "raycast hold fires entry event");
 console.log("secret-room tests PASS");
 
 assert.ok(!src.includes("/assets/colleagues/"), "no circular photo collage");
-assert.ok(src.includes("top:60%"), "plant stands on office floor, not floating in sky");
+assert.ok(!src.includes("top:60%"), "no page-percentage plant positioning");
