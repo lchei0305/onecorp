@@ -1751,6 +1751,17 @@
     const morningBriefing = getMorningBriefingPrefs();
     const budgetStats = typeof window.__onecorpGetBudgetStats === "function" ? window.__onecorpGetBudgetStats() : null;
     const priceAlerts = typeof window.__onecorpGetPriceAlerts === "function" ? window.__onecorpGetPriceAlerts() : [];
+    const rawAgentSnap = typeof window.__onecorpGetAgentSnapshot === "function" ? window.__onecorpGetAgentSnapshot() : null;
+    const agentSnapshot = rawAgentSnap
+      ? {
+          draftsCount: rawAgentSnap.draftsCount || 0,
+          healthSummary: rawAgentSnap.healthSummary || "",
+          healthMeta: rawAgentSnap.healthMeta || {},
+          baziSummary: rawAgentSnap.baziSummary || "",
+          pendingTasks: Array.isArray(rawAgentSnap.pendingTasks) ? rawAgentSnap.pendingTasks : [],
+          agentMemories: Array.isArray(rawAgentSnap.agentMemories) ? rawAgentSnap.agentMemories : [],
+        }
+      : null;
     const resp = await apiJson("/api/push/sync-reminders", {
       method: "POST",
       body: {
@@ -1762,6 +1773,7 @@
         morningBriefing,
         budgetStats,
         priceAlerts,
+        ...(agentSnapshot ? { agentSnapshot } : {}),
         forceResetPaper: Boolean(opts && opts.forceResetPaper),
       },
     });
@@ -2772,6 +2784,10 @@
       const newHealth = data.health && typeof data.health === "object" ? data.health : {};
       const healthDates = Object.keys(newHealth);
       const serverPaper = data.paperPortfolio && typeof data.paperPortfolio === "object" ? data.paperPortfolio : null;
+      const newAutoTasks = Array.isArray(data.autonomousTasks) ? data.autonomousTasks : [];
+      const newActivity = Array.isArray(data.activityFeed) ? data.activityFeed : [];
+      const recentActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
+      const mergedActivities = newActivity.length || recentActivity.length ? [...newActivity, ...recentActivity] : [];
       let mergedCount = 0;
 
       if (newDrafts.length && typeof window.__onecorpMergePendingDrafts === "function") {
@@ -2784,19 +2800,24 @@
       if (serverPaper && typeof window.__onecorpMergePendingPaper === "function") {
         if (window.__onecorpMergePendingPaper(serverPaper)) mergedCount += 1;
       }
+      if ((newAutoTasks.length || mergedActivities.length) && typeof window.__onecorpMergeAutonomous === "function") {
+        mergedCount += window.__onecorpMergeAutonomous(newAutoTasks, mergedActivities);
+      }
 
-      if (newDrafts.length || healthDates.length || serverPaper) {
+      if (newDrafts.length || healthDates.length || serverPaper || newAutoTasks.length || newActivity.length) {
         await apiJson("/api/shortcut/ack", {
           method: "POST",
           body: {
             draftIds: newDrafts.map((d) => d.id),
             healthDates,
             ackPaper: Boolean(serverPaper),
+            taskIds: newAutoTasks.map((t) => t.id),
+            activityIds: newActivity.map((a) => a.id),
           },
         });
       }
 
-      if (forceRefresh && typeof window.__onecorpRenderAll === "function") {
+      if ((forceRefresh || mergedCount > 0) && typeof window.__onecorpRenderAll === "function") {
         window.__onecorpRenderAll();
       }
       return mergedCount;

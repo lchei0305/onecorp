@@ -1,0 +1,15 @@
+.git/
+.gitignore
+.env*
+.onecorp-runtime/
+.gmp_cache/
+tests/
+functions/
+node_modules/.cache/
+.cache/
+.turbo/
+coverage/
+*.map
+*.d.ts
+*.tsbuildinfo
+*.log
