@@ -560,7 +560,7 @@ async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
       }catch{}
     }
     const ctrl=typeof AbortController==="function"?new AbortController():null;
-    const timer=ctrl?setTimeout(()=>ctrl.abort(),26000):null;
+    const timer=ctrl?setTimeout(()=>ctrl.abort(),35000):null;
     try{
       const r=await fetch(ep,{method:"POST",headers,body:payload,signal:ctrl?ctrl.signal:undefined});
       if(timer)clearTimeout(timer);

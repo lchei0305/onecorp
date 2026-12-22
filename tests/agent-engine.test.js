@@ -209,27 +209,29 @@ async function runTests() {
     assert(triggers.some((t) => t.colleague === 'evelyn' && t.handoffTo.includes('marcus')));
   });
 
-  // 7. Universal Gemini Adapter forwards maxOutputTokens, thinkingLevel, strips preferLite on interactions, and fails over on 429
-  await check('Universal Gemini adapter maps Gemini 3 thinkingLevel, strips preferLite & fails over on 429', async () => {
+  // 7. Universal Gemini Adapter uses responseJsonSchema, strips empty enum strings, strips preferLite, and fails over on 429
+  await check('Universal Gemini adapter maps responseJsonSchema, fast 3.5-flash-lite & 429 failover', async () => {
     resetDetectedMode();
     const stdParams = buildStandardGenerateParams({
       model: 'gemini-helium',
       system_instruction: '測試',
       input: '你好',
+      response_format: {
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            tripType: { type: 'string', enum: ['', 'morning', 'evening'] },
+          },
+        },
+      },
       generation_config: { thinking_level: 'minimal', max_output_tokens: 320 },
     });
-    assert.strictEqual(stdParams.model, 'gemini-3.8-flash');
+    assert.strictEqual(stdParams.model, 'gemini-3.5-flash-lite');
     assert.strictEqual(stdParams.config.maxOutputTokens, 320);
-    assert.deepStrictEqual(stdParams.config.thinkingConfig, { thinkingLevel: 'LOW' });
-
-    const liteParams = buildStandardGenerateParams({
-      model: 'gemini-helium',
-      preferLite: true,
-      input: '你好',
-      generation_config: { thinking_level: 'minimal', max_output_tokens: 320 },
-    });
-    assert.strictEqual(liteParams.model, 'gemini-3.5-flash-lite');
-    assert.deepStrictEqual(liteParams.config.thinkingConfig, { thinkingLevel: 'MINIMAL' });
+    assert.deepStrictEqual(stdParams.config.thinkingConfig, { thinkingLevel: 'MINIMAL' });
+    assert.strictEqual(stdParams.config.responseSchema, undefined, 'Must use responseJsonSchema instead of legacy responseSchema');
+    assert.deepStrictEqual(stdParams.config.responseJsonSchema.properties.tripType.enum, ['morning', 'evening']);
 
     const intParams = buildInteractionsParams({
       model: 'gemini-helium',
@@ -247,19 +249,20 @@ async function runTests() {
       models: {
         generateContent: async (req) => {
           attempts++;
-          if (attempts === 1 && req.config.thinkingConfig) {
-            const e = new Error('thinkingConfig not supported');
+          if (attempts === 1 && (req.config.thinkingConfig || req.config.responseJsonSchema)) {
+            const e = new Error('schema or thinkingConfig rejected');
             e.status = 400;
             throw e;
           }
           assert.strictEqual(req.config.thinkingConfig, undefined);
+          assert.strictEqual(req.config.responseJsonSchema, undefined);
           return { text: '結論先行：標準 API 測試成功。' };
         },
       },
       interactions: {
         create: async () => {
           interactionsCalled++;
-          return { output_text: 'should not be called first on Render' };
+          return { output_text: 'should not be called on Render' };
         },
       },
     };
@@ -267,6 +270,7 @@ async function runTests() {
       model: 'gemini-helium',
       system_instruction: '測試系統指令',
       input: '你好',
+      response_format: { mime_type: 'application/json', schema: { type: 'object', properties: {} } },
       generation_config: { thinking_level: 'minimal', max_output_tokens: 320 },
     });
     assert.strictEqual(interactionsCalled, 0, 'Must not waste an interactions call when standard API is available');
@@ -274,15 +278,15 @@ async function runTests() {
     assert.strictEqual(r.mode, 'standard');
     assert.strictEqual(r.output_text, '結論先行：標準 API 測試成功。');
 
-    // 7b. Verify automatic 429 failover from gemini-3.8-flash -> gemini-3.6-flash with cached cooldown
+    // 7b. Verify automatic 429 failover from gemini-3.5-flash-lite -> gemini-2.5-flash-lite with cached cooldown
     resetDetectedMode();
     const seenModels = [];
     const mockQuotaAi = {
       models: {
         generateContent: async (req) => {
           seenModels.push(req.model);
-          if (req.model === 'gemini-3.8-flash') {
-            const e = new Error('429 Rate limit exceeded for model gemini-3.8-flash. Please retry in 2h10m5s.');
+          if (req.model === 'gemini-3.5-flash-lite') {
+            const e = new Error('429 Rate limit exceeded for model gemini-3.5-flash-lite. Please retry in 2h10m5s.');
             e.status = 429;
             throw e;
           }
@@ -291,12 +295,12 @@ async function runTests() {
       },
     };
     const r1 = await runGeminiUnified(mockQuotaAi, { model: 'gemini-helium', input: '測算今日運程' });
-    assert.strictEqual(r1.modelUsed, 'gemini-3.6-flash');
-    assert.deepStrictEqual(seenModels, ['gemini-3.8-flash', 'gemini-3.6-flash']);
+    assert.strictEqual(r1.modelUsed, 'gemini-2.5-flash-lite');
+    assert.deepStrictEqual(seenModels, ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']);
     seenModels.length = 0;
     const r2 = await runGeminiUnified(mockQuotaAi, { model: 'gemini-helium', input: '再測一次' });
-    assert.strictEqual(r2.modelUsed, 'gemini-3.6-flash');
-    assert.deepStrictEqual(seenModels, ['gemini-3.6-flash']);
+    assert.strictEqual(r2.modelUsed, 'gemini-2.5-flash-lite');
+    assert.deepStrictEqual(seenModels, ['gemini-2.5-flash-lite']);
   });
 
   // 8. True Multi-Agent Handoff & Boardroom Meeting execute multiple colleagues sequentially with participant deduplication
