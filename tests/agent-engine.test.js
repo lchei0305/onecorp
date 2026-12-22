@@ -249,6 +249,31 @@ async function runTests() {
     assert.strictEqual(attempts, 2);
     assert.strictEqual(r.mode, 'standard');
     assert.strictEqual(r.output_text, '結論先行：標準 API 測試成功。');
+
+    // 7b. Verify automatic 429 failover from gemini-2.5-flash -> gemini-2.5-flash-lite with cached cooldown
+    resetDetectedMode();
+    const seenModels = [];
+    const mockQuotaAi = {
+      models: {
+        generateContent: async (req) => {
+          seenModels.push(req.model);
+          if (req.model === 'gemini-2.5-flash') {
+            const e = new Error('429 Rate limit exceeded for model gemini-2.5-flash (limit: 20 requests per day). Please retry in 2h10m5s.');
+            e.status = 429;
+            throw e;
+          }
+          return { text: `結論先行：由 ${req.model} 自動接棒成功。` };
+        },
+      },
+    };
+    const r1 = await runGeminiUnified(mockQuotaAi, { model: 'gemini-helium', input: '測算今日運程' });
+    assert.strictEqual(r1.modelUsed, 'gemini-2.5-flash-lite');
+    assert.deepStrictEqual(seenModels, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+    // Second call skips cooled-down gemini-2.5-flash immediately!
+    seenModels.length = 0;
+    const r2 = await runGeminiUnified(mockQuotaAi, { model: 'gemini-helium', input: '再測一次' });
+    assert.strictEqual(r2.modelUsed, 'gemini-2.5-flash-lite');
+    assert.deepStrictEqual(seenModels, ['gemini-2.5-flash-lite']);
   });
 
   // 8. True Multi-Agent Handoff & Boardroom Meeting execute multiple colleagues sequentially with participant deduplication

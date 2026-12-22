@@ -6,7 +6,7 @@ const webpush = require('web-push');
 const { initializeApp, getApps, getApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { GoogleGenAI } = require('@google/genai');
-const { runGeminiUnified } = require('./lib/gemini-adapter');
+const { runGeminiUnified, isRateLimitError } = require('./lib/gemini-adapter');
 const {
   SHORT_TERM_DEFAULTS,
   fetchShortTermIndicatorsMap,
@@ -138,10 +138,11 @@ const adminAuth = getAuth(adminApp);
 function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || !String(apiKey).trim()) return null;
-  return new GoogleGenAI({
-    apiKey: String(apiKey).trim(),
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  const opts = { apiKey: String(apiKey).trim() };
+  if (process.env.GEMINI_USE_INTERACTIONS === '1') {
+    opts.httpOptions = { headers: { 'User-Agent': 'aistudio-build' } };
+  }
+  return new GoogleGenAI(opts);
 }
 
 async function runGeminiInteraction(ai, params, timeoutMs = 35000) {
@@ -1442,6 +1443,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   try {
     const rInt = await runGeminiInteraction(ai, {
       model: 'gemini-helium',
+      preferLite: true,
       system_instruction: routerSystem,
       input: buildMultimodalInput(`${baseSections.join('\n\n')}\n\n老闆原話：${effectivePrompt}`),
       response_format: {
@@ -4147,6 +4149,8 @@ app.post('/api/morning-briefing/push', requireFirebaseAuth, async (req, res) => 
 
 let cronChecksRunning = false;
 let lastFinnhubCronCheckMs = 0;
+let evelynErrorBackoffUntilMs = 0;
+let cronAiErrorBackoffUntilMs = 0;
 
 async function runCronChecks({ source = 'external' } = {}) {
   if (cronChecksRunning) {
@@ -4502,7 +4506,8 @@ async function runCronChecks({ source = 'external' } = {}) {
     }
     const autoDecision = shouldEvelynAutoTrade(updatedPaper, usSession, nowUtcMs);
     const hasPaperTimeBudget = source !== 'external' || (Date.now() - cronStartMs) < 16000;
-    if (autoDecision.shouldRun && !evelynPaperRunning && aiClient && hasPaperTimeBudget) {
+    const evelynNotBackedOff = nowUtcMs >= evelynErrorBackoffUntilMs && nowUtcMs >= cronAiErrorBackoffUntilMs;
+    if (autoDecision.shouldRun && !evelynPaperRunning && aiClient && hasPaperTimeBudget && evelynNotBackedOff) {
       evelynPaperRunning = true;
       try {
         const cycle = await runEvelynPaperCycle({
@@ -4513,6 +4518,7 @@ async function runCronChecks({ source = 'external' } = {}) {
           autoReason: autoDecision.reason,
         });
         if (cycle && cycle.portfolio) {
+          evelynErrorBackoffUntilMs = 0;
           paperRan = true;
           updatedPaper = cycle.portfolio;
           const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
@@ -4553,7 +4559,11 @@ async function runCronChecks({ source = 'external' } = {}) {
           sentMap[`paper:${usSession.usDate}:${usSession.session}`] = nowUtcMs;
         }
       } catch (err) {
-        console.error('Cron Evelyn paper-trade error:', err?.message || err);
+        const is429 = isRateLimitError(err);
+        const backoffMin = is429 ? 30 : 10;
+        evelynErrorBackoffUntilMs = Date.now() + backoffMin * 60 * 1000;
+        if (is429) cronAiErrorBackoffUntilMs = Date.now() + 30 * 60 * 1000;
+        console.error(`Cron Evelyn paper-trade error (backing off ${backoffMin}m):`, err?.message || err);
       } finally {
         evelynPaperRunning = false;
       }
@@ -4786,17 +4796,17 @@ function shouldEvelynAutoTrade(paperState, usSession, nowUtcMs = Date.now()) {
   const elapsedMs = lastMs > 0 ? Math.max(0, nowUtcMs - lastMs) : Infinity;
   const sessionKey = `${usSession.usDate}:${usSession.session}`;
 
-  // 1) Empty positions with cash -> open initial positions (5-min guard for short-term, 10-min for others)
-  const emptyGuardMs = (isShort ? 5 : 10) * 60 * 1000;
+  // 1) Empty positions with cash -> open initial positions (15-min guard to protect free-tier quota)
+  const emptyGuardMs = (isShort ? 15 : 20) * 60 * 1000;
   if ((!paperState.positions || paperState.positions.length === 0) && paperState.cash >= 100 && elapsedMs >= emptyGuardMs) {
     return { shouldRun: true, reason: isShort ? '短線首次自動建倉' : '首次自動建倉' };
   }
   // 2) Entered a new trading session (Pre -> Regular -> After -> Overnight)
-  if (paperState.lastSessionKey !== sessionKey && elapsedMs >= (isShort ? 8 : 25) * 60 * 1000) {
+  if (paperState.lastSessionKey !== sessionKey && elapsedMs >= (isShort ? 20 : 30) * 60 * 1000) {
     return { shouldRun: true, reason: `進入${usSession.label}${isShort ? '短線' : ''}自動巡盤` };
   }
-  // 3) Significant intraday / position move trigger (tighter thresholds in 短線 mode)
-  const moveGuardMs = (isShort ? 5 : 20) * 60 * 1000;
+  // 3) Significant intraday / position move trigger (deterministic hard stops already run every 5 min with 0 AI quota)
+  const moveGuardMs = (isShort ? 15 : 30) * 60 * 1000;
   if (elapsedMs >= moveGuardMs && Array.isArray(paperState.positions)) {
     const tpTrig = isShort ? 2.8 : 8.0;
     const slTrig = isShort ? -1.6 : -5.0;
@@ -4811,14 +4821,14 @@ function shouldEvelynAutoTrade(paperState, usSession, nowUtcMs = Date.now()) {
       }
     }
   }
-  // 4) Regular autonomous patrol while market is active (every ~10 min in 短線 mode during REGULAR/PRE/AFTER, 60 min otherwise)
+  // 4) Regular autonomous patrol while market is active (30 min REGULAR / 45 min extended in 短線 mode, 90 min otherwise)
   const patrolMin = isShort
-    ? (usSession.session === 'REGULAR' ? SHORT_TERM_DEFAULTS.scanCooldownMin : 15)
-    : 60;
+    ? (usSession.session === 'REGULAR' ? 30 : 45)
+    : 90;
   if (elapsedMs >= patrolMin * 60 * 1000) {
     return { shouldRun: true, reason: `${usSession.label}${isShort ? '短線技術指標' : '定時'}自動巡盤` };
   }
-  return { shouldRun: false, reason: isShort ? '短線硬性止蝕守護中，等待下輪技術掃描' : '監察中，未到下輪調倉條件' };
+  return { shouldRun: false, reason: isShort ? '短線硬性止蝕每 5 分鐘守護中，等待下輪技術掃描' : '監察中，未到下輪調倉條件' };
 }
 
 async function markPortfolioLiveQuotes(portfolio, extraSymbols = [], sessionInfo = null) {
@@ -5126,14 +5136,15 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
 
   const interaction = await runGeminiInteraction(ai, {
     model: 'gemini-helium',
+    preferLite: true,
     system_instruction: isShort
       ? '你係 OneCorp 投資長 Evelyn，專精美股短線動能與波段交易（結合 VWAP、EMA9/21、RSI、MACD、量比與嚴格止蝕風控），全權管理老闆 Alex 嘅 24/5 模擬實戰倉，只用真實報價與指標並回傳嚴格 JSON。'
       : '你係 OneCorp 投資長 Evelyn，全權自動管理老闆 Alex 嘅 24/5 模擬投資實戰倉（支援盤前、盤中、盤後、夜盤），以追求高勝率同穩健正回報為目標，只用真實報價並回傳嚴格 JSON。',
     input: promptText,
     response_format: { type: 'text', mime_type: 'application/json', schema: decisionSchema },
-    generation_config: { thinking_level: 'low' },
+    generation_config: { thinking_level: 'minimal', max_output_tokens: 600 },
     store: false,
-  }, 35000);
+  }, 25000);
 
   const decision = parseGeminiJson(interaction?.output_text || '{}');
   const orders = Array.isArray(decision.orders) ? decision.orders.slice(0, 3) : [];
@@ -5693,9 +5704,9 @@ app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
           '- avoid：今日忌（精簡 2–3 項）\n' +
           '- report：嚴格用換行分隔！第一行必為「結論先行：一句話總結。」\\n之後逐行用\\n【事業與財運】1–2句精簡重點\\n【人緣與感情】1–2句精簡重點\\n【健康與心境】1–2句精簡重點\\n【Master Vance 溫馨提點】1句具體貼士（絕唔好寫成大段長文）。',
         response_format: { type: 'text', mime_type: 'application/json', schema: dailySchema },
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 750 },
         store: false,
-      }, 35000);
+      }, 25000);
       const parsed = parseGeminiJson(interaction?.output_text || '{}');
       return res.json({
         ok: true,
@@ -5726,14 +5737,17 @@ app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
         `四柱八字：年柱【${chart.yearPillar}】、月柱【${chart.monthPillar}】、日柱【${chart.dayPillar}】、時柱【${chart.hourPillar}】\n` +
         `日主：${chart.dayMaster}｜五行分佈：${elStr}\n` +
         (question ? `老闆特別想了解：${question}` : '請幫老闆詳批一生八字格局與今年流年運勢。'),
-      generation_config: { thinking_level: 'low' },
+      generation_config: { thinking_level: 'minimal', max_output_tokens: 900 },
       store: false,
-    }, 35000);
+    }, 25000);
     const report = (interaction?.output_text || '').trim();
     if (!report) return res.status(502).json({ error: 'Master Vance 暫時未能完成解盤，請稍後再試。' });
     return res.json({ ok: true, mode: 'chart', chart, report });
   } catch (err) {
     console.error('Vance BaZi error:', err?.message || err);
+    if (isRateLimitError(err)) {
+      return res.status(429).json({ error: 'Gemini 免費配額暫時已達上限，系統會自動切換備用模型，請稍候片刻再試。' });
+    }
     return res.status(Number(err?.status) === 504 ? 504 : 502).json({ error: err?.message || 'Master Vance 排盤計算失敗，請稍後再試。' });
   }
 });
