@@ -8,6 +8,15 @@ const { getAuth } = require('firebase-admin/auth');
 const { GoogleGenAI } = require('@google/genai');
 const { runGeminiUnified, isRateLimitError } = require('./lib/gemini-adapter');
 const {
+  scoreBusDirection,
+  pickDirectionCandidates,
+  nearestStopInDirection,
+  extractBusRouteFromText: extractBusRouteRaw,
+  parseClockMinutes,
+  formatClock,
+  splitArrivalsByDeparture,
+} = require('./lib/bus-direction');
+const {
   SHORT_TERM_DEFAULTS,
   fetchShortTermIndicatorsMap,
   attachRiskBounds,
@@ -769,55 +778,11 @@ function scoreStopNameMatch(stopNameTc, stopNameEn, keyword) {
   return 0;
 }
 
-function scoreBusDirection(origName, destName, directionHint, fullPrompt) {
-  const hint = `${directionHint || ''} ${fullPrompt || ''}`.toLowerCase();
-  const orig = String(origName || '').toLowerCase();
-  const dest = String(destName || '').toLowerCase();
-  let score = 0;
-
-  const hkIslandRe = /灣仔|會展|銅鑼灣|中環|金鐘|北角|太古|柴灣|西環|上環|跑馬地|天后|炮台山|鰂魚涌|香港|港澳碼頭|堅尼地城|小西灣|赤柱|香港仔|鴨脷洲|西灣河|筲箕灣|摩頓臺|交易廣場|中環碼頭|勵德邨/;
-  const ntWestRe = /屯門|山景|友愛|安定|良景|田景|大興|蝴蝶|三聖|寶田|元朗|天水圍|洪水橋|朗屏|兆康|富泰|欣田|菁田/;
-  const kowloonRe = /旺角|尖沙咀|油麻地|佐敦|紅磡|觀塘|九龍|深水埗|長沙灣|荔枝角|美孚|黃大仙|鑽石山|九龍灣|牛頭角|藍田|啟德|土瓜灣|何文田|將軍澳|調景嶺|康城|坑口|寶琳/;
-  const ntEastRe = /沙田|大圍|馬鞍山|大埔|粉嶺|上水|火炭|荃灣|葵涌|葵芳|青衣|東涌|機場|博覽館|港珠澳/;
-
-  const wantsHkIsland = /過海|港島|香港島|出港島|過香港/.test(hint) || hkIslandRe.test(hint);
-  if (wantsHkIsland) {
-    if (hkIslandRe.test(dest)) score += 60;
-    if (hkIslandRe.test(orig) && !hkIslandRe.test(dest)) score -= 40;
-  }
-
-  const hintClean = String(directionHint || '').trim().toLowerCase();
-  if (hintClean && dest.includes(hintClean)) score += 75;
-  if (hintClean && orig.includes(hintClean) && !dest.includes(hintClean)) score -= 30;
-
-  if (/返屯門|去屯門|入屯門|返山景|返元朗|入元朗|返天水圍/.test(hint) && ntWestRe.test(dest)) score += 60;
-  if (/去九龍|出九龍|去旺角|去尖沙咀|去觀塘|去將軍澳/.test(hint) && kowloonRe.test(dest)) score += 50;
-  if (/去機場|入機場|去沙田|去大埔|去荃灣|去東涌/.test(hint) && ntEastRe.test(dest)) score += 50;
-
-  return score;
-}
-
+// Direction scoring lives in lib/bus-direction.js (unit-tested).
+// Origin landmarks (喺中環交易廣場) must never score as destinations —
+// that bug sent Lam to Jardine House for a Tuen Mun-bound 961.
 function extractBusRouteFromText(text) {
-  // Strip timestamps (15:30, 07:15, 1530) and durations (30分鐘) so "15:30" is never parsed as route "15"
-  const cleaned = String(text || '')
-    .replace(/\d{1,2}[:：]\d{2}/g, ' ')
-    .replace(/(?<!\d)(?:[01]\d|2[0-3])[0-5]\d(?!\d)/g, ' ')
-    .replace(/\d{1,3}\s*(?:分鐘|小時|點|號線?外)/g, ' ')
-    .toUpperCase();
-  const m = cleaned.match(/(?:^|[^0-9A-Z])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z])/);
-  return m ? sanitizeBusRoute(m[1]) : '';
-}
-
-function haversineMeters(lat1, lng1, lat2, lng2) {
-  if (![lat1, lng1, lat2, lng2].every((v) => Number.isFinite(Number(v)))) return Infinity;
-  const toRad = (d) => (Number(d) * Math.PI) / 180;
-  const R = 6371000;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return extractBusRouteRaw(text, sanitizeBusRoute);
 }
 
 const hkGeocodeCache = new Map();
@@ -983,8 +948,11 @@ async function liveLookupBusEta({
   const hasKmb = candidates.some((c) => c.company === 'KMB');
   const kmbMap = hasKmb ? await getKmbStopMap().catch(() => new Map()) : new Map();
 
-  // Inspect top candidates (up to 4) to find the exact stop match + best direction
-  const toCheck = candidates.slice(0, 4);
+  // Direction-aware: when the destination is clear, only that direction's
+  // stop list may be searched. A nearest stop from the opposite direction
+  // (e.g. Jardine House for a Tuen Mun-bound 961) must never be offered.
+  const directionPick = pickDirectionCandidates(candidates);
+  const toCheck = (directionPick.ambiguous ? candidates : directionPick.picked).slice(0, 4);
   const stopMatches = [];
 
   for (const cand of toCheck) {
@@ -1059,40 +1027,36 @@ async function liveLookupBusEta({
   if (stopMatches.length === 0) {
     let refGeo = null;
     let refLabel = '';
-    if (stopKeyword) {
+    // GPS first (browser geolocation from the standalone web app; never
+    // read from Google Maps). Coordinates are used in-memory only for this
+    // nearest-stop lookup: not stored, logged, or sent to third parties.
+    const gpsLat = Number(userLat);
+    const gpsLng = Number(userLng);
+    if (Number.isFinite(gpsLat) && Number.isFinite(gpsLng) && gpsLat >= 22.1 && gpsLat <= 22.6 && gpsLng >= 113.8 && gpsLng <= 114.5) {
+      refGeo = { lat: gpsLat, lng: gpsLng };
+      refLabel = '你目前 GPS 定位';
+    }
+    // No GPS / permission denied: fall back to the landmark the boss named.
+    if (!refGeo && stopKeyword) {
       const g = await geocodeHkLocation(stopKeyword);
       if (g) {
         refGeo = g;
         refLabel = g.label || stopKeyword;
       }
     }
-    if (!refGeo && Number.isFinite(Number(userLat)) && Number.isFinite(Number(userLng))) {
-      refGeo = { lat: Number(userLat), lng: Number(userLng) };
-      refLabel = '你目前 GPS 定位';
-    }
     if (refGeo) {
-      // Search top direction candidate(s) with best dirScore
-      const topDirScore = toCheck[0]?.dirScore ?? 0;
-      const geoCands = toCheck.filter((c) => c.resolvedStops?.length && c.dirScore >= topDirScore - 20);
-      let nearest = null;
-      for (const cand of geoCands) {
-        for (const st of cand.resolvedStops) {
-          if (!Number.isFinite(st.lat) || !Number.isFinite(st.lng)) continue;
-          const distM = haversineMeters(refGeo.lat, refGeo.lng, st.lat, st.lng);
-          if (!nearest || distM < nearest.distM) {
-            nearest = { cand, stop: st, distM };
-          }
-        }
-      }
-      if (nearest && nearest.distM <= 2500) {
-        const walkMin = Math.max(1, Math.min(25, Math.round((nearest.distM * 1.25) / 75)));
+      const nearest = nearestStopInDirection(toCheck, refGeo.lat, refGeo.lng, 2500);
+      if (nearest) {
         stopMatches.push({
           cand: nearest.cand,
           stop: nearest.stop,
           stopScore: 80,
           totalScore: 80 + nearest.cand.dirScore,
-          geoNote: `由「${refLabel}」直線距離約 ${Math.round(nearest.distM)} 米（步行約 ${walkMin} 分鐘）`,
-          walkMinutes: walkMin,
+          geoNote:
+            `由「${refLabel}」向${nearest.bearing}行約 ${nearest.walkMinutes} 分鐘` +
+            `（直線距離約 ${Math.round(nearest.distM)} 米）` +
+            (nearest.ambiguous ? '；注意：目的地方向未能核實，請向老闆確認往邊度先好上車' : ''),
+          walkMinutes: nearest.walkMinutes,
         });
       }
     }
@@ -1112,7 +1076,19 @@ async function liveLookupBusEta({
     }).catch(() => null);
 
     if (eta) {
-      const inWin = eta.arrivals.filter((a) => a.mins <= winMins);
+      // If Lam stated a future departure time (e.g. 15:30), buses before
+      // then (+ walk) are not catchable options and must not be sold as such.
+      const departureMinutes = parseClockMinutes(fullPrompt);
+      const nowHkMinutes = parseClockMinutes(eta.checkedAt);
+      const futureDeparture =
+        departureMinutes !== null &&
+        nowHkMinutes !== null &&
+        departureMinutes > nowHkMinutes &&
+        departureMinutes - nowHkMinutes <= 180
+          ? departureMinutes
+          : null;
+      const split = splitArrivalsByDeparture(eta.arrivals, futureDeparture, winner.walkMinutes || 0);
+      const inWin = split.catchable.filter((a) => a.mins <= winMins + (futureDeparture ? futureDeparture - nowHkMinutes : 0));
       const fmtOne = (a) =>
         `${a.mins <= 0 ? '即將到站' : `${a.mins} 分鐘後`}（預計 ${a.hkTime}${a.remark ? `，${a.remark}` : ''}）`;
       const lines = [
@@ -1121,9 +1097,19 @@ async function liveLookupBusEta({
         `方向：${winner.cand.origName} → ${winner.cand.destName}`,
         `最近官方上車站：${winner.stop.nameTc}（第 ${winner.stop.seq} 站${winner.geoNote ? `；${winner.geoNote}` : ''}）`,
       ];
+      if (futureDeparture !== null) {
+        lines.push(
+          `老闆講明 ${formatClock(futureDeparture)} 先出發：請提早出門，預 ${formatClock(futureDeparture - (winner.walkMinutes || 0))} 前離開、步行約 ${winner.walkMinutes || 0} 分鐘到站等車。` +
+            (split.tooEarly.length
+              ? ` ${split.tooEarly.map((a) => a.hkTime).join('、')} 嘅班次喺出發前已開出，唔好推介俾老闆搭。`
+              : '')
+        );
+      }
       if (inWin.length > 0) {
-        lines.push(`未來 ${winMins} 分鐘內班次（共 ${inWin.length} 班）：`);
+        lines.push(futureDeparture !== null ? `出發時間之後嘅班次（共 ${inWin.length} 班）：` : `未來 ${winMins} 分鐘內班次（共 ${inWin.length} 班）：`);
         inWin.forEach((a, idx) => lines.push(`  第 ${idx + 1} 班：${fmtOne(a)}`));
+      } else if (futureDeparture !== null) {
+        lines.push(`官方實時 API 而家未顯示 ${formatClock(futureDeparture)} 之後嘅班次，未能核實嗰陣嘅確實開車時間；唔好作時間，到時再即時查。`);
       } else {
         lines.push(`未來 ${winMins} 分鐘內暫未有到站班次。`);
         if (eta.arrivals.length > 0) {
@@ -1160,8 +1146,9 @@ async function liveLookupBusEta({
     }
   }
 
-  // Fallback: no stopKeyword or stop not found -> list real official stops so AI never hallucinates fake stops
-  const top = candidates[0];
+  // Fallback: no stopKeyword or stop not found -> list real official stops so AI never hallucinates fake stops.
+  // If direction intent was unclear, say so plainly instead of guessing a direction.
+  const top = toCheck[0] || candidates[0];
   const realStops = (top.resolvedStops || []).slice(0, 25).map((s) => `${s.seq}.${s.nameTc}`).join('、');
   const dirList = candidates.slice(0, 2).map((c) => `${c.companyLabel} ${c.route}（${c.origName} → ${c.destName}）`).join('；');
   return {
@@ -1170,9 +1157,11 @@ async function liveLookupBusEta({
     stopKeyword: stopKeyword || '',
     summary:
       `【官方巴士路線資料】搵到路線：${dirList}。` +
-      (stopKeyword
-        ? `喺「${top.origName} → ${top.destName}」沿線未精準對到「${stopKeyword}」。`
-        : '請從以下官方真實沿線車站中對照。') +
+      (directionPick.ambiguous
+        ? '目的地方向未能核實，唔好估方向或亂指車站，請先向老闆確認往邊度。'
+        : stopKeyword
+          ? `喺「${top.origName} → ${top.destName}」沿線未精準對到「${stopKeyword}」，未能核實最近上車站，唔好亂指。`
+          : '未能取得你嘅定位（可能未允許定位權限，或唔係喺獨立 web app 開），請講你附近地標／建築物名，我再幫你搵最近啱方向嘅站；唔好估你喺邊。') +
       (realStops ? `\n官方真實沿線車站（嚴禁虛構表外站名）：${realStops}。` : ''),
   };
 }
@@ -1566,7 +1555,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `核心判斷規則：\n` +
     `1. routedColleague：${viaSophie ? '必須揀最啱幫老闆處理呢件事嘅專責同事 id（絕唔好亂交俾 claire 或 marcus）' : `目前老闆直接同 ${reqColleague || 'claire'} 傾緊計，除非老闆明確叫轉介其他同事，否則保留 ${allowedColleagues.has(reqColleague) ? reqColleague : 'claire'}`}。\n` +
     `2. toolType（主動幫老闆實時查資料！）：\n` +
-    `   - 只要問香港巴士班次、幾時有車、搭邊班車、下班車、過海巴士、某車站到站時間，或叫設定巴士班次提醒 → toolType="bus_eta"，抽出 busRoute（例 "961"）、busStopKeyword（例 "兆麟" 唔使加「站」）、busDirectionHint（例 "過海" / "灣仔" / "返屯門"）、busWindowMinutes（例 30，冇講就填 30），且 routedColleague="nathan"。\n` +
+    `   - 只要問香港巴士班次、幾時有車、搭邊班車、下班車、過海巴士、某車站到站時間，或叫設定巴士班次提醒 → toolType="bus_eta"，抽出 busRoute（例 "961"）、busStopKeyword（出發地標或站名，例 "中環交易廣場" / "兆麟"）、busDirectionHint（目的地，例 "返屯門" / "往灣仔"；出發地唔係目的地，千祈唔好將出發地填做方向）、busWindowMinutes（例 30，冇講就填 30），且 routedColleague="nathan"。例：「15:30喺中環交易廣場搭961返屯門提我班次」→ busRoute="961"、busStopKeyword="中環交易廣場"、busDirectionHint="返屯門"（15:30係時間唔係路線）。\n` +
     `   - 只要問某隻股票升定跌、現價、最新新聞、美股表現 → toolType="stock_intel"，抽出 stockSymbols（美股代號如 ["NVDA","TSLA"]，中文名自動轉 ticker），且 routedColleague="evelyn"。\n` +
     `   - 只要問搵餐廳、邊區有咩好食、Cafe、搵地點 → toolType="places_search"，抽出簡潔 placeQuery（例 "銅鑼灣 日本菜"），且 routedColleague="claire"。\n` +
     `   - 只要問今日運程、算命、八字、流日吉凶、適合做咩 → toolType="bazi_today"，且 routedColleague="vance"。\n` +
@@ -2409,7 +2398,10 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     '2. 如果下面提供了【官方實時數據／搜尋結果】或【系統已自動執行動作】，直接引用當中真實站名、分鐘數、時間、價錢或操作結果，唔好推返俾老闆自己查。\n' +
     '3. 嚴格誠實且唔好靠估：只可引用下面提供嘅真實站名、數據同已執行項目；絕唔准自己作假車站名（例如 961 冇停嘅站），亦絕唔准問老闆要系統內部 id（例如 bus-chat-...）。\n' +
     '4. 嚴禁無關廢話：除非老闆明確問起其他部門、或者有真正緊急異常（例如本月預算已用 >=80%、今日行程撞期），否則絕對唔好主動寫【跨部門跟進提醒】、唔好硬塞 Evelyn 模擬倉、Marcus 開支或 Master Vance 運程！\n' +
-    '5. 排版：嚴禁使用 Markdown 星號（** / * / ###）同 Emoji；只用簡短「• 」短點，必要時先加 1 個【小標題】，唔好為湊字數開三四個大框。唔好輸出任何 [[...]] 標記。';
+    '5. 排版：嚴禁使用 Markdown 星號（** / * / ###）同 Emoji；只用簡短「• 」短點，必要時先加 1 個【小標題】，唔好為湊字數開三四個大框。唔好輸出任何 [[...]] 標記。\n' +
+    '6. 醒目覆核（全體員工通用）：答之前先分清楚老闆講嘅係出發地定目的地、日期定時間、數字定路線號碼；方向、日期、金額、班次時間要同下面提供嘅官方數據逐項對得上先好講。對唔上或者冇數據就直講「未能核實」，唔好用估計填補、唔好將出發地當目的地、唔好推介出發時間之前已經開出嘅班次。\n' +
+    '7. 交通專則（Nathan）：只可推介啱方向站表入面嘅站，要講明往邊度、由出發地向邊個方向行幾多分鐘到站、邊班車喺出發時間之後、幾點前要離開去等車；方向未核實就問清楚往邊度，唔好亂指。\n' +
+    '8. 記住老闆喜好同已確認事實（見公司近況／記憶），唔好重覆問已經講過嘅嘢；跨部門接力只喺真係需要另一位同事覆核或補資料時先用，唔好為熱鬧而接力。';
 
   const stage2Sections = [...baseSections];
   if (liveToolReport) stage2Sections.push(liveToolReport);

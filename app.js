@@ -537,28 +537,38 @@ async function fetchWithTimeout(url,opts,timeoutMs=45000){
 }
 
 /* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
-let cachedGeoPos=null;
+/* GPS flow (logic only, no UI/layout change): for a transport query with
+   no explicit origin landmark, first ask the browser for location
+   (navigator.geolocation; only works in the standalone web app over HTTPS,
+   not inside an embedded frame). Coordinates are used once to find the
+   nearest correct-direction official stop, are never cached/stored here,
+   and are not sent anywhere except OneCorp's own backend for that lookup.
+   If permission is denied/unavailable, return null and Nathan asks for a
+   landmark instead. This is NOT reading location from Google Maps. */
 async function getOptionalUserCoords(promptText){
-  if(!/定位|附近|最近|邊個站|邊度上車|行去邊/.test(String(promptText||"")))return null;
-  if(cachedGeoPos&&Date.now()-cachedGeoPos.ts<180000)return cachedGeoPos;
+  const text=String(promptText||"");
+  const isTransport=/定位|附近|最近|邊個站|邊度上車|行去邊|巴士|班次|車站|幾時有車|到站|搭\s*[A-Za-z]{0,2}\d{1,3}/.test(text);
+  if(!isTransport)return null;
+  // Explicit origin landmark already given (e.g. 喺中環交易廣場搭961):
+  // use that landmark, do not override it with current GPS.
+  if(/(?:喺|在|由|從)\s*[^\s，。,.？?！!]{2,14}?(?:搭|上車|出發|附近|一帶)/.test(text)&&!/定位|附近|最近/.test(text))return null;
   if(!navigator?.geolocation?.getCurrentPosition)return null;
   return new Promise(resolve=>{
     let done=false;
     const finish=val=>{if(!done){done=true;resolve(val)}};
-    const t=setTimeout(()=>finish(cachedGeoPos||null),3500);
+    const t=setTimeout(()=>finish(null),3500);
     try{
       navigator.geolocation.getCurrentPosition(
         pos=>{
           clearTimeout(t);
           if(pos?.coords&&Number.isFinite(pos.coords.latitude)&&Number.isFinite(pos.coords.longitude)){
-            cachedGeoPos={lat:pos.coords.latitude,lng:pos.coords.longitude,ts:Date.now()};
-            finish(cachedGeoPos);
-          }else finish(cachedGeoPos||null);
+            finish({lat:pos.coords.latitude,lng:pos.coords.longitude});
+          }else finish(null);
         },
-        ()=>{clearTimeout(t);finish(cachedGeoPos||null)},
-        {enableHighAccuracy:false,timeout:3200,maximumAge:180000}
+        ()=>{clearTimeout(t);finish(null)},
+        {enableHighAccuracy:false,timeout:3200,maximumAge:0}
       );
-    }catch{clearTimeout(t);finish(cachedGeoPos||null)}
+    }catch{clearTimeout(t);finish(null)}
   });
 }
 async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
