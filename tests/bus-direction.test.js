@@ -9,6 +9,9 @@ const {
   splitArrivalsByDeparture,
   extractDestinationPlaces,
   shouldRequestGpsForTransport,
+  parseCantoneseTransportIntent,
+  shouldLearnMemory,
+  isUnverifiedTransportFactClaim,
 } = require('../lib/bus-direction');
 
 let passed = 0;
@@ -109,4 +112,46 @@ check('GPS流程：冇出發地標嘅交通查詢先問定位，有地標唔覆�
   assert.strictEqual(shouldRequestGpsForTransport('幫我睇吓今日股票'), false);
 });
 
-console.log(`\n${passed}/7 bus-direction tests passed`);
+
+check('口語原句1：1530放工搭961返屯門根據定位查最近站剩幾多分鐘', () => {
+  const i = parseCantoneseTransportIntent('我今日1530放工，搭961返屯門，幫我根據定位查咩站最近之後報班次仲剩幾多分鐘');
+  assert.strictEqual(i.route, '961'); // 1530 唔係15號巴士
+  assert.strictEqual(i.departureTime, '15:30');
+  assert.strictEqual(i.destination, '屯門');
+  assert.strictEqual(i.wantsGps, true);
+  assert.strictEqual(i.wantsNearest, true);
+  assert.strictEqual(i.wantsEta, true);
+  assert.strictEqual(i.tripType, 'evening');
+  assert.strictEqual(shouldRequestGpsForTransport('我今日1530放工，搭961返屯門，幫我根據定位查咩站最近之後報班次仲剩幾多分鐘'), true);
+});
+
+check('口語原句2：你能查地址嗎／中環大館應該邊個站上車', () => {
+  const a = parseCantoneseTransportIntent('你能查地址嗎？');
+  assert.strictEqual(a.isAddressQuery, true);
+  assert.strictEqual(a.isTransport, false);
+  const b = parseCantoneseTransportIntent('我喺中環大館放工，應該邊個站上車？');
+  assert.strictEqual(b.originLandmark, '中環大館');
+  assert.strictEqual(b.wantsNearest, true);
+  assert.strictEqual(b.tripType, 'evening');
+});
+
+check('口語原句3：961剩係得利源東街要核實，唔可寫入記憶', () => {
+  const i = parseCantoneseTransportIntent('961剩係得利源東街');
+  assert.strictEqual(i.route, '961');
+  assert.strictEqual(i.claimedOnlyStop, '利源東街');
+  assert.strictEqual(i.needsFactCheck, true);
+  assert.strictEqual(isUnverifiedTransportFactClaim('961剩係得利源東街'), true);
+  assert.strictEqual(shouldLearnMemory('961往屯門中環只停利源東街'), false);
+  assert.strictEqual(shouldLearnMemory('老闆鍾意放工搭961返屯門'), true);
+});
+
+check('口語：返屋企／環貿中心別名', () => {
+  const i = parseCantoneseTransportIntent('放工搭961返屋企，剩幾多分鐘？');
+  assert.strictEqual(i.tripType, 'evening');
+  assert.strictEqual(i.route, '961');
+  const j = parseCantoneseTransportIntent('我喺中環環貿中心搭961返屯門');
+  assert.strictEqual(j.originLandmark, '中環交易廣場');
+  assert.strictEqual(j.destination, '屯門');
+});
+
+console.log(`\n${passed}/11 bus-direction tests passed`);

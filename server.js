@@ -15,7 +15,10 @@ const {
   parseClockMinutes,
   formatClock,
   splitArrivalsByDeparture,
+  parseCantoneseTransportIntent,
+  shouldLearnMemory,
 } = require('./lib/bus-direction');
+const { parseCantoneseIntent, CANTONESE_GUIDE } = require('./lib/cantonese-intent');
 const {
   SHORT_TERM_DEFAULTS,
   fetchShortTermIndicatorsMap,
@@ -1551,7 +1554,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
   const routerSystem =
     `你係 OneCorp 嘅自然語言意圖分析器（NLU Router）。老闆 Alex 會用完全自然嘅香港廣東話日常口語、委婉問法、甚至錯別字或者夾雜英文嚟問嘢或下指令，唔會跟任何固定格式。\n` +
-    `請精準理解佢真正想做咩，再輸出結構化 JSON：\n${colleagueDirectory}\n\n` +
+    `請精準理解佢真正想做咩，再輸出結構化 JSON：\n${colleagueDirectory}\n\n${CANTONESE_GUIDE}\n\n` +
     `核心判斷規則：\n` +
     `1. routedColleague：${viaSophie ? '必須揀最啱幫老闆處理呢件事嘅專責同事 id（絕唔好亂交俾 claire 或 marcus）' : `目前老闆直接同 ${reqColleague || 'claire'} 傾緊計，除非老闆明確叫轉介其他同事，否則保留 ${allowedColleagues.has(reqColleague) ? reqColleague : 'claire'}`}。\n` +
     `2. toolType（主動幫老闆實時查資料！）：\n` +
@@ -1621,6 +1624,11 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
   const actions = [];
   const learnedMemories = [];
+  const latestFbEarly = effectivePrompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
+  const latestTurnTextEarly = latestFbEarly ? latestFbEarly[1] : effectivePrompt;
+  const colloquialIntent = parseCantoneseTransportIntent(latestTurnTextEarly, sanitizeBusRoute);
+  const cantoneseIntent = parseCantoneseIntent(latestTurnTextEarly);
+  if (viaSophie && cantoneseIntent.colleague && allowedColleagues.has(cantoneseIntent.colleague)) targetColleagueId = cantoneseIntent.colleague;
 
   if (plan) {
     if (Array.isArray(plan.ledgerActions)) {
@@ -1758,7 +1766,8 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     if (Array.isArray(plan.learnedMemories)) {
       for (const m of plan.learnedMemories.slice(0, 2)) {
         const txt = String(m?.text || '').trim().slice(0, 120);
-        if (txt) {
+        // Never learn unverified route/stop fact claims (e.g. 「961剩係得利源東街」).
+        if (txt && shouldLearnMemory(txt) && shouldLearnMemory(latestTurnTextEarly)) {
           const cat = allowedCats.has(String(m?.category || '').trim()) ? String(m.category).trim() : '習慣';
           learnedMemories.push({ category: cat, text: txt });
         }
@@ -1839,6 +1848,21 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       if (winM) busWindowMinutes = Number(winM[1]) || 30;
     }
   }
+
+  // Cantonese colloquial deterministic override: trust the parsed intent
+  // over a confused router (1530 is a time, 根據定位 means GPS nearest,
+  // 應該邊個站上車 means find it ourselves from the official stop list).
+  if (colloquialIntent.isTransport) {
+    if (colloquialIntent.route) busRoute = colloquialIntent.route;
+    if (!busRoute) busRoute = extractBusRouteFromText(effectivePrompt);
+    if (colloquialIntent.originLandmark) busStopKeyword = colloquialIntent.originLandmark;
+    if (colloquialIntent.destination) busDirectionHint = colloquialIntent.directionHint;
+    if (busRoute) {
+      toolType = 'bus_eta';
+      if (viaSophie) targetColleagueId = 'nathan';
+    }
+  }
+  if (colloquialIntent.isAddressQuery) toolType = 'none';
 
   /* ---- Execute Real Server-Side Live Tools ---- */
   let liveToolReport = '';
@@ -2001,7 +2025,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     }
   } else if (busAlertSpec && busAlertSpec.create && !liveBusRes?.resolved) {
     autoExecutedSummary.push(
-      `未能自動鎖定精準上車站（路線：${busRoute || '未明'}，站名關鍵字：${busStopKeyword || '未提供'}），所以暫未寫入背景自動提醒；請叫老闆講清楚上車站全名，或者去「工具 → 巴士」直接點選車站儲存。`
+      `未能自動鎖定精準上車站（路線：${busRoute || '未明'}，出發地標：${busStopKeyword || '未提供'}），所以暫未寫入背景自動提醒；唔好叫老闆手動揀站或俾系統id，只可請老闆講附近地標，Nathan再自己查官方站表。`
     );
   }
 
@@ -2401,9 +2425,15 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     '5. 排版：嚴禁使用 Markdown 星號（** / * / ###）同 Emoji；只用簡短「• 」短點，必要時先加 1 個【小標題】，唔好為湊字數開三四個大框。唔好輸出任何 [[...]] 標記。\n' +
     '6. 醒目覆核（全體員工通用）：答之前先分清楚老闆講嘅係出發地定目的地、日期定時間、數字定路線號碼；方向、日期、金額、班次時間要同下面提供嘅官方數據逐項對得上先好講。對唔上或者冇數據就直講「未能核實」，唔好用估計填補、唔好將出發地當目的地、唔好推介出發時間之前已經開出嘅班次。\n' +
     '7. 交通專則（Nathan）：只可推介啱方向站表入面嘅站，要講明往邊度、由出發地向邊個方向行幾多分鐘到站、邊班車喺出發時間之後、幾點前要離開去等車；方向未核實就問清楚往邊度，唔好亂指。\n' +
-    '8. 記住老闆喜好同已確認事實（見公司近況／記憶），唔好重覆問已經講過嘅嘢；跨部門接力只喺真係需要另一位同事覆核或補資料時先用，唔好為熱鬧而接力。';
+    '8. 記住老闆喜好同已確認事實（見公司近況／記憶），唔好重覆問已經講過嘅嘢；跨部門接力只喺真係需要另一位同事覆核或補資料時先用，唔好為熱鬧而接力。\n' +
+    '9. 廣東話口語要聽得明：放工／收工／返屋企、搭X返Y、根據定位、咩站最近、剩幾多分鐘、應該邊個站上車都係直接指令，唔好反問格式。嚴禁問系統id、嚴禁叫老闆手動揀站或去工具頁自己揀——自己查官方站表方向感知搵最近站。簡單問題（例如「你能查地址嗎？」）一句答完，嚴禁跨部門無關提醒。\n' +
+    '11. ' + CANTONESE_GUIDE + (cantoneseIntent.needsClarify ? ' 今次聽唔明老闆想做咩，只可用一句廣東話問清楚最關鍵一點，唔好俾一堆選項、唔好塞跨部門提醒。' : '') + '\n' +
+    '10. 老闆講嘅事實（例如「961剩係得利源東街」）唔好照單全收、唔好寫入記憶當事實：同下面官方數據核對，唔啱就禮貌更正（例：961往屯門喺中環仲停中銀大廈、永吉街、文華里、皇后街，利源東街只係其中一站），啱先確認。';
 
-  const stage2Sections = [...baseSections];
+  const isSimpleQuery = colloquialIntent.isTransport || colloquialIntent.isAddressQuery || Boolean(cantoneseIntent.colleague) || cantoneseIntent.needsClarify;
+  const stage2Sections = isSimpleQuery
+    ? baseSections.filter((sec) => !sec.startsWith('跨部門實時公司近況'))
+    : [...baseSections];
   if (liveToolReport) stage2Sections.push(liveToolReport);
   if (autoExecutedSummary.length) {
     stage2Sections.push(`【系統已自動執行動作】\n- ${autoExecutedSummary.join('\n- ')}`);
