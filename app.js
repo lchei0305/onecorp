@@ -1127,12 +1127,20 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
 function buildClientAgentSnapshot(){
   const tDay=todayKey();
   const hToday=healthLogs&&healthLogs[tDay]||{};
+  const hasFitnessHistory=Boolean(fitness&&Object.keys(fitness).some(k=>fitness[k]));
   let lowSleepDays=0,missedWorkoutDays=0;
+  let sleepStreakOpen=true,fitStreakOpen=hasFitnessHistory;
   for(let i=0;i<5;i++){
     const dIso=new Date(Date.now()+8*3600*1000-i*86400000).toISOString().slice(0,10);
     const hl=healthLogs&&healthLogs[dIso];
-    if(hl&&Number(hl.sleepHours)>0&&Number(hl.sleepHours)<6)lowSleepDays++;
-    if(!fitness||!fitness[dIso])missedWorkoutDays++;
+    if(sleepStreakOpen){
+      if(hl&&Number(hl.sleepHours)>0&&Number(hl.sleepHours)<6)lowSleepDays++;
+      else if(i>0)sleepStreakOpen=false;
+    }
+    if(fitStreakOpen){
+      if(!fitness[dIso])missedWorkoutDays++;
+      else fitStreakOpen=false;
+    }
   }
   const healthSummary=`今日${fitness[tDay]?"已運動打卡":"未打卡"}${hToday.steps?`，${hToday.steps}步`:""}${hToday.sleepHours?`，睡眠${hToday.sleepHours}小時`:""}${hToday.weightKg?`，體重${hToday.weightKg}kg`:""}`;
   const baziSummary=baziProfile?.birthDate?`出生 ${baziProfile.birthDate}${baziProfile.lastChart?.dayPillar?`（日柱${baziProfile.lastChart.dayPillar}）`:""}`:"";
@@ -1222,20 +1230,23 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
     const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
     task.report=aiRes.text+execNote+memNote;
     if(realHandoffs.length){
-      mergeAutonomousData([],[{
-        id:`ho-${task.id}`,
-        colleague:colleague.id,
-        colleagueName:colleague.name,
-        role:`${colleague.name} → ${realHandoffs.map(h=>h.name).join(" → ")}`,
-        kind:"handoff",
-        title:`跨部門真接力：${displayText.slice(0,32)}`,
-        summary:(aiRes.text.split("\n")[0]||"").replace(/^結論先行[：:]\s*/,"").slice(0,110),
-        taskId:task.id,
-        handoffChain:[colleague.name,...realHandoffs.map(h=>h.name)],
-        at:Date.now(),
-        hkDate:todayKey(),
-        hkTime:new Date().toLocaleTimeString("zh-HK",{hour:"2-digit",minute:"2-digit",hour12:false}),
-      }]);
+      const hoAct=aiRes.handoffActivity&&aiRes.handoffActivity.id
+        ? {...aiRes.handoffActivity,taskId:task.id}
+        : {
+            id:`ho-${task.id}`,
+            colleague:colleague.id,
+            colleagueName:colleague.name,
+            role:`${colleague.name} → ${realHandoffs.map(h=>h.name).join(" → ")}`,
+            kind:"handoff",
+            title:`跨部門真接力：${displayText.slice(0,32)}`,
+            summary:(aiRes.text.split("\n")[0]||"").replace(/^結論先行[：:]\s*/,"").slice(0,110),
+            taskId:task.id,
+            handoffChain:[colleague.name,...realHandoffs.map(h=>h.name)],
+            at:Date.now(),
+            hkDate:todayKey(),
+            hkTime:new Date().toLocaleTimeString("zh-HK",{hour:"2-digit",minute:"2-digit",hour12:false}),
+          };
+      mergeAutonomousData([],[hoAct]);
     }
   }else if(geminiErr){
     task.report=(exec.notes.length
@@ -1388,25 +1399,28 @@ function openBoardroomModal(){
         ${presets.map((pr,idx)=>`<button type="button" class="chip" data-brd-preset="${idx}">${esc(pr.label)}</button>`).join("")}
       </div>
       <label><small>會議議題</small><textarea id="brdTopic" rows="2" placeholder="輸入你想佢哋一齊討論嘅問題…">今日全公司高管早會：對齊今日行程、預算、模擬倉同健康重點</textarea></label>
-      <small style="display:block;margin-top:8px;color:var(--muted)">出席同事（已揀 ${selected.size} 位，最多 4 位）</small>
+      <small id="brdCount" style="display:block;margin-top:8px;color:var(--muted)">出席同事（已揀 ${selected.size} 位，最多 4 位）</small>
       <div class="boardroom-member-grid">
         ${COLLEAGUES.filter(c=>c.id!=="sophie").map(c=>`<button type="button" class="boardroom-member-btn ${selected.has(c.id)?"on":""}" data-brd-mem="${c.id}">${esc(c.name)}·${esc(c.role.split(" ")[0])}</button>`).join("")}
       </div>
       <p class="hint" id="brdStatus"></p>
       <button type="button" class="primary" id="brdStartBtn" style="width:100%">立即開會（真・多代理討論）</button>
     `);
+    const updateCount=()=>{const el=$("#brdCount");if(el)el.textContent=`出席同事（已揀 ${selected.size} 位，最多 4 位）`};
     $$("[data-brd-preset]").forEach(b=>b.onclick=()=>{
       const pr=presets[Number(b.dataset.brdPreset)];
       if(!pr)return;
       const inp=$("#brdTopic");if(inp)inp.value=pr.topic;
       selected.clear();pr.members.forEach(id=>selected.add(id));
       $$("[data-brd-mem]").forEach(mb=>mb.classList.toggle("on",selected.has(mb.dataset.brdMem)));
+      updateCount();
     });
     $$("[data-brd-mem]").forEach(b=>b.onclick=()=>{
       const id=b.dataset.brdMem;
       if(selected.has(id)){if(selected.size>2)selected.delete(id)}
       else if(selected.size<4){selected.add(id)}
       b.classList.toggle("on",selected.has(id));
+      updateCount();
     });
     const go=$("#brdStartBtn");
     if(go)go.onclick=async()=>{
@@ -3854,54 +3868,18 @@ function renderAll(){
   $$("[data-pend-approve]").forEach(b=>b.onclick=()=>{const t=tasks.find(t=>t.id==b.dataset.pendApprove);
     if(t)approveTaskAndContinue(t)});
   $$("[data-pend-del]").forEach(b=>bindDeleteTaskBtn(b,b.dataset.pendDel))}
-  {const lfEl=$("#companyLiveFeed");
-   if(lfEl){
-     const feedItems=Array.isArray(activityFeed)?activityFeed.slice(0,5):[];
-     const kindMap={proactive:["主動發現","proactive"],boardroom:["高管會議","boardroom"],trade:["短線交易","trade"],handoff:["跨部門接力",""],scheduled:["定時自動",""],heartbeat:["全公司巡查",""],manual_autonomous:["自動工作",""]};
-     lfEl.innerHTML=`<div class="hq-live-card">
-       <div class="hq-live-head">
-         <span class="hq-live-title"><span class="ev-live-dot ${companyHeartbeatBusy?"running":"on"}"></span>公司實況動態</span>
-         <div class="hq-live-actions">
-           <button type="button" class="hq-live-pill" id="hqHeartbeatBtn" ${companyHeartbeatBusy?"disabled":""}>${companyHeartbeatBusy?"巡查中…":"一鍵巡公司"}</button>
-           <button type="button" class="hq-live-pill gold" id="hqBoardroomBtn">高管開會</button>
-         </div>
-       </div>
-       ${feedItems.length?`<div class="live-feed-list">
-         ${feedItems.map(item=>{
-           const [kLbl,kCls]=kindMap[item.kind]||["自動工作",""];
-           const cObj=byId(item.colleague);
-           return`<button type="button" class="live-feed-item" data-feed-task="${esc(item.taskId||"")}" data-feed-col="${esc(item.colleague||"claire")}">
-             ${cObj?`<img class="mini-avatar" src="${colleaguePortraitUrl(cObj.id)}" alt="${esc(cObj.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}
-             <div class="live-feed-body">
-               <div class="live-feed-top">
-                 <span><b>${esc(item.colleagueName||cObj?.name||"同事")}</b><span class="live-kind-tag ${kCls}">${esc(kLbl)}</span></span>
-                 <span class="live-feed-time">${esc(item.hkTime||"")}</span>
-               </div>
-               <div class="live-feed-sum">${esc(item.summary||item.title||"")}</div>
-             </div>
-           </button>`;
-         }).join("")}
-       </div>`:`<p class="hint" style="margin:2px 0 0">班同事已接通自主引擎！撳「一鍵巡公司」或「高管開會」，即刻睇佢哋主動巡檢數據、跨部門接力並提交報告。</p>`}
-     </div>`;
-     const hb=$("#hqHeartbeatBtn");if(hb)hb.onclick=runCompanyHeartbeat;
-     const brd=$("#hqBoardroomBtn");if(brd)brd.onclick=openBoardroomModal;
-     $$("[data-feed-task]").forEach(b=>b.onclick=()=>{
-       const tid=b.dataset.feedTask;
-       const t=tid?tasks.find(x=>String(x.id)===String(tid)):null;
-       if(t){reportPage=0;openReport(t,"簡報")}
-       else{const c=byId(b.dataset.feedCol);if(c)colleagueSheet(c,"簡報")}
-     });
-   }}
   {const tDay=todayKey(),todayEvs=calendarEvents.filter(e=>e.date===tDay),hToday=healthLogs[tDay]||{};
    const mb=pushPrefs?.morningBriefing||{enabled:true,time:"08:00"};
    const mbLabel=mb.enabled!==false?`每日 ${mb.time||"08:00"} 自動推播`:"已暫停（撳此設定）";
    const mkDuty=duties.find(d=>d.id==="marcus");
+   const actCount=Array.isArray(activityFeed)?activityFeed.length:0;
    $("#todayBox").innerHTML=`
     <button type="button" class="kv kv-btn" data-today-go="calendar"><span>${uiIcon("calendar")}今日行事曆</span><b>${todayEvs.length?esc(todayEvs.map(e=>`${e.time} ${e.title}`).slice(0,2).join("、")):"暫無行程"} ›</b></button>
     <button type="button" class="kv kv-btn" data-today-go="settings"><span>${uiIcon("sun")}晨早簡報（Claire）</span><b>${esc(mbLabel)} ›</b></button>
     <button type="button" class="kv kv-btn" data-today-go="invest"><span>${uiIcon("trend")}Evelyn 關注股／持股</span><b>${getAllTrackedSymbols().length} 隻 ›</b></button>
     <button type="button" class="kv kv-btn" data-today-go="money"><span>${uiIcon("wallet")}Marcus 對數</span><b>${mkDuty?.on?esc(mkDuty.schedule):"手動"}（草稿 ${drafts.length}） ›</b></button>
-    <button type="button" class="kv kv-btn" data-today-go="fitness"><span>${uiIcon("activity")}Ryan 健身與健康</span><b>${fitness[tDay]?"已打卡 ✓":"未打卡"}${hToday.steps?`｜${Number(hToday.steps).toLocaleString()} 步`:""} ›</b></button>`;
+    <button type="button" class="kv kv-btn" data-today-go="fitness"><span>${uiIcon("activity")}Ryan 健身與健康</span><b>${fitness[tDay]?"已打卡 ✓":"未打卡"}${hToday.steps?`｜${Number(hToday.steps).toLocaleString()} 步`:""} ›</b></button>
+    <button type="button" class="kv kv-btn" data-today-go="duties"><span>${uiIcon("cpu")}自主動態／高管開會</span><b>${actCount?`${actCount} 條紀錄`:"一鍵巡公司"} ›</b></button>`;
    $$("[data-today-go]").forEach(b=>b.onclick=()=>{
      const dest=b.dataset.todayGo;
      if(dest==="settings")showView("settings");
@@ -3979,17 +3957,41 @@ function renderTools(){
       window.OneCorpFeatures.bindLucasStudio(episodes,v=>store.set("episodes",v),renderTools);
     }else if(extraToolSub==="duties"){
       const realDuties=duties.map((d,i)=>({d,i})).filter(({d})=>SERVER_DUTY_IDS.has(d.id));
+      const feedItems=Array.isArray(activityFeed)?activityFeed.slice(0,8):[];
+      const kindMap={proactive:["主動發現","proactive"],boardroom:["高管會議","boardroom"],trade:["短線交易","trade"],handoff:["跨部門接力",""],scheduled:["定時自動",""],heartbeat:["全公司巡查",""],manual_autonomous:["自動工作",""]};
       body.innerHTML=subBar+`<div class="card"><h3>全公司 11 位 AI 同事自動工作排程</h3>
         <p class="hint">全部 11 位同事已接通真・自主工作引擎：到時間會真正讀取你嘅數據並用 Gemini 寫出報告、自動建任務卡同推播；撳「即刻做」會即時執行並聯動相關同事。</p>
         <div class="btn-grid-2" style="margin-bottom:10px">
-          <button type="button" class="primary" id="dutyHeartbeatBtn">一鍵巡公司（檢查異常）</button>
+          <button type="button" class="primary" id="dutyHeartbeatBtn" ${companyHeartbeatBusy?"disabled":""}>${companyHeartbeatBusy?"巡查中…":"一鍵巡公司（檢查異常）"}</button>
           <button type="button" id="dutyBoardroomBtn">召開高管會議</button>
         </div>
         ${realDuties.map(({d,i})=>{const c=byId(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}</small></div>
         <div class="row" style="flex:0 0 auto;align-items:center"><button class="compact-btn" data-run="${i}">即刻做</button>
-        <button class="switch ${d.on?"on":""}" data-duty="${i}"><i></i></button></div></div>`}).join("")}</div>`;
+        <button class="switch ${d.on?"on":""}" data-duty="${i}"><i></i></button></div></div>`}).join("")}
+        ${feedItems.length?`<h4 style="margin:14px 0 8px">最近公司實況動態</h4><div class="live-feed-list">
+          ${feedItems.map(item=>{
+            const [kLbl,kCls]=kindMap[item.kind]||["自動工作",""];
+            const cObj=byId(item.colleague);
+            return`<button type="button" class="live-feed-item" data-feed-task="${esc(item.taskId||"")}" data-feed-col="${esc(item.colleague||"claire")}">
+              ${cObj?`<img class="mini-avatar" src="${colleaguePortraitUrl(cObj.id)}" alt="${esc(cObj.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}
+              <div class="live-feed-body">
+                <div class="live-feed-top">
+                  <span><b>${esc(item.colleagueName||cObj?.name||"同事")}</b><span class="live-kind-tag ${kCls}">${esc(kLbl)}</span></span>
+                  <span class="live-feed-time">${esc(item.hkTime||"")}</span>
+                </div>
+                <div class="live-feed-sum">${esc(item.summary||item.title||"")}</div>
+              </div>
+            </button>`;
+          }).join("")}
+        </div>`:""}</div>`;
       const dh=$("#dutyHeartbeatBtn");if(dh)dh.onclick=runCompanyHeartbeat;
       const db=$("#dutyBoardroomBtn");if(db)db.onclick=openBoardroomModal;
+      $$("[data-feed-task]").forEach(b=>b.onclick=()=>{
+        const tid=b.dataset.feedTask;
+        const t=tid?tasks.find(x=>String(x.id)===String(tid)):null;
+        if(t){reportPage=0;openReport(t,"簡報")}
+        else{const c=byId(b.dataset.feedCol);if(c)colleagueSheet(c,"簡報")}
+      });
       $$("[data-duty]").forEach(b=>b.onclick=()=>{const d=duties[+b.dataset.duty];d.on=!d.on;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderTools()});
       $$("[data-run]").forEach(b=>b.onclick=()=>runDuty(byId(duties[+b.dataset.run].id)));
     }else{

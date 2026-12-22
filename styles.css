@@ -2849,52 +2849,7 @@ nav{
 }
 
 
-/* ---- Autonomous Company Live Feed, Boardroom & Evelyn Short-Term Trading ---- */
-.hq-live-section{margin:12px 0 4px}
-.hq-live-card{
-  background:rgba(20,24,31,.88);
-  border:1px solid rgba(52,224,200,.22);
-  border-radius:16px;
-  padding:12px 14px;
-  backdrop-filter:blur(10px);
-}
-.hq-live-head{
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:8px;
-  flex-wrap:wrap;
-  margin-bottom:8px;
-}
-.hq-live-title{
-  display:inline-flex;
-  align-items:center;
-  gap:7px;
-  font-size:14.5px;
-  font-weight:800;
-  color:#f1f5f9;
-}
-.hq-live-actions{
-  display:flex;
-  align-items:center;
-  gap:6px;
-}
-.hq-live-pill{
-  padding:5px 10px;
-  min-height:30px;
-  font-size:12px;
-  font-weight:700;
-  border-radius:999px;
-  border:1px solid rgba(52,224,200,.36);
-  background:rgba(20,184,166,.14);
-  color:#5eead4;
-}
-.hq-live-pill.gold{
-  border-color:rgba(227,180,92,.45);
-  background:rgba(227,180,92,.14);
-  color:#f5c66b;
-}
-.hq-live-pill:disabled{opacity:.55}
+/* ---- Autonomous Activity List, Boardroom Modal & Evelyn Short-Term Components ---- */
 .live-feed-list{display:flex;flex-direction:column;gap:7px}
 .live-feed-item{
   display:flex;

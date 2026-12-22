@@ -1751,7 +1751,17 @@
     const morningBriefing = getMorningBriefingPrefs();
     const budgetStats = typeof window.__onecorpGetBudgetStats === "function" ? window.__onecorpGetBudgetStats() : null;
     const priceAlerts = typeof window.__onecorpGetPriceAlerts === "function" ? window.__onecorpGetPriceAlerts() : [];
-    const agentSnapshot = typeof window.__onecorpGetAgentSnapshot === "function" ? window.__onecorpGetAgentSnapshot() : null;
+    const rawAgentSnap = typeof window.__onecorpGetAgentSnapshot === "function" ? window.__onecorpGetAgentSnapshot() : null;
+    const agentSnapshot = rawAgentSnap
+      ? {
+          draftsCount: rawAgentSnap.draftsCount || 0,
+          healthSummary: rawAgentSnap.healthSummary || "",
+          healthMeta: rawAgentSnap.healthMeta || {},
+          baziSummary: rawAgentSnap.baziSummary || "",
+          pendingTasks: Array.isArray(rawAgentSnap.pendingTasks) ? rawAgentSnap.pendingTasks : [],
+          agentMemories: Array.isArray(rawAgentSnap.agentMemories) ? rawAgentSnap.agentMemories : [],
+        }
+      : null;
     const resp = await apiJson("/api/push/sync-reminders", {
       method: "POST",
       body: {
@@ -2776,6 +2786,8 @@
       const serverPaper = data.paperPortfolio && typeof data.paperPortfolio === "object" ? data.paperPortfolio : null;
       const newAutoTasks = Array.isArray(data.autonomousTasks) ? data.autonomousTasks : [];
       const newActivity = Array.isArray(data.activityFeed) ? data.activityFeed : [];
+      const recentActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
+      const mergedActivities = newActivity.length || recentActivity.length ? [...newActivity, ...recentActivity] : [];
       let mergedCount = 0;
 
       if (newDrafts.length && typeof window.__onecorpMergePendingDrafts === "function") {
@@ -2788,8 +2800,8 @@
       if (serverPaper && typeof window.__onecorpMergePendingPaper === "function") {
         if (window.__onecorpMergePendingPaper(serverPaper)) mergedCount += 1;
       }
-      if ((newAutoTasks.length || newActivity.length) && typeof window.__onecorpMergeAutonomous === "function") {
-        mergedCount += window.__onecorpMergeAutonomous(newAutoTasks, newActivity);
+      if ((newAutoTasks.length || mergedActivities.length) && typeof window.__onecorpMergeAutonomous === "function") {
+        mergedCount += window.__onecorpMergeAutonomous(newAutoTasks, mergedActivities);
       }
 
       if (newDrafts.length || healthDates.length || serverPaper || newAutoTasks.length || newActivity.length) {
