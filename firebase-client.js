@@ -50,6 +50,7 @@ const ALLOWED_KEYS = new Set([
   'agentMemories',
   'paperPortfolio',
   'baziProfile',
+  'activityFeed',
 ]);
 
 const LIST_LIMITS = {
@@ -63,6 +64,7 @@ const LIST_LIMITS = {
   calendar: 300,
   commuteAlerts: 20,
   agentMemories: 60,
+  activityFeed: 80,
 };
 
 const MAP_LIMITS = {

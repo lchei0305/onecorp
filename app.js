@@ -16,24 +16,43 @@ const SLIDES=[["OneCorp 點用","11 位同事坐喺辦公室，撳邊位就吩�
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const store={get(k,d){try{return JSON.parse(localStorage.getItem("onecorp:"+k))??d}catch{return d}},
  set(k,v){localStorage.setItem("onecorp:"+k,JSON.stringify(v));if(window.__onecorpFirestoreSync)window.__onecorpFirestoreSync(k,v).catch(()=>{})}};
-const defaultPaperPortfolio=()=>({enabled:false,extendedHours:true,newsPush:true,initialCash:0,cash:0,currency:"USD",style:"平衡",positions:[],trades:[],dailyHistory:[],lastRunDate:"",lastRunAt:"",lastRunMs:0,lastSession:"",lastSessionKey:"",lastSummary:"",quotesUpdatedAt:"",quotesUpdatedMs:0});
+const defaultPaperPortfolio=()=>({enabled:false,extendedHours:true,newsPush:true,initialCash:0,cash:0,currency:"USD",style:"平衡",positions:[],trades:[],dailyHistory:[],lastRunDate:"",lastRunAt:"",lastRunMs:0,lastSession:"",lastSessionKey:"",lastSummary:"",quotesUpdatedAt:"",quotesUpdatedMs:0,circuitBreakerDate:"",dayDrawdownPct:0,lastSignals:[]});
 const defaultBaziProfile=()=>({birthDate:"",birthHour:"",gender:"男",question:"",lastChart:null,lastDaily:null,lastDailyDate:"",lastTodayPillar:""});
+const DEFAULT_DUTY_SCHEDULES={
+  claire:{on:true,schedule:"每日 08:30"},
+  marcus:{on:true,schedule:"每晚 21:00"},
+  evelyn:{on:true,schedule:"每日 06:30"},
+  nathan:{on:false,schedule:"每日 07:45"},
+  ryan:{on:true,schedule:"每日 20:00"},
+  harrison:{on:false,schedule:"每週日 21:30"},
+  vance:{on:false,schedule:"每日 08:15"},
+  alan:{on:false,schedule:"每日 12:30"},
+  lucas:{on:false,schedule:"每週三 19:00"},
+  victoria:{on:false,schedule:"每週一 09:00"},
+  sophie:{on:false,schedule:"每日 18:00"},
+};
 let tasks=store.get("tasks",[]),drafts=store.get("drafts",[]),expenses=store.get("expenses",[]),
  watch=store.get("watch",[]),
  holdings=store.get("holdings",[]),expandedHoldingId=null,
  paperPortfolio=Object.assign(defaultPaperPortfolio(),store.get("paperPortfolio",{})||{}),
  baziProfile=Object.assign(defaultBaziProfile(),store.get("baziProfile",{})||{}),
  evelynNewsCache={news:[],digest:"",fetchedAt:""},
+ evShortTermScan={scannedAt:"",signals:[],indicators:{},stats:null},
+ activityFeed=store.get("activityFeed",[]),
  calendarEvents=store.get("calendar",[]),commuteAlerts=store.get("commuteAlerts",[]),healthLogs=store.get("healthLogs",{}),pushPrefs=store.get("pushPrefs",{}),agentMemories=store.get("agentMemories",[]),
  duties=store.get("duties",null),fitness=store.get("fitness",{}),episodes=store.get("episodes",[]),
  memorySeed=store.get("memory",null),toolTab="calendar",taskFilter="全部",taskColleague="全部",reportTab="簡報",tablePage=0,slideIdx=0,moneyFilter="本月",manualTxnKind="expense",manualTxnDate="",editingDraftId=null,editingExpId=null,editKindBuf="expense",lastNonSettingsView="office";
 function normalizeDutiesList(list){
-  const src=Array.isArray(list)&&list.length?list:COLLEAGUES.map(c=>({id:c.id,on:["claire","marcus","ryan"].includes(c.id),schedule:c.id==="claire"?"每日 08:30":c.id==="marcus"?"每晚 21:00 對數":c.id==="ryan"?"每日 20:00":"即時應召"}));
-  return src.map(d=>{
-    if(!d||!d.id)return d;
-    let sched=String(d.schedule||"");
-    if(d.id==="ryan"&&/朝早訓練|check/i.test(sched))sched="每日 20:00";
-    return{...d,schedule:sched};
+  const existingMap=new Map((Array.isArray(list)?list:[]).filter(d=>d&&d.id).map(d=>[d.id,d]));
+  return COLLEAGUES.map(c=>{
+    const def=DEFAULT_DUTY_SCHEDULES[c.id]||{on:false,schedule:"每日 09:00"};
+    const prev=existingMap.get(c.id);
+    if(!prev)return{id:c.id,on:def.on,schedule:def.schedule};
+    let sched=String(prev.schedule||"").trim();
+    if(!sched||sched==="即時應召")sched=def.schedule;
+    if(c.id==="ryan"&&/朝早訓練|check/i.test(sched))sched="每日 20:00";
+    if(c.id==="marcus"&&sched==="每晚 21:00 對數")sched="每晚 21:00";
+    return{...prev,id:c.id,on:Boolean(prev.on),schedule:sched};
   });
 }
 if(!duties){duties=normalizeDutiesList(null);store.set("duties",duties)}else{duties=normalizeDutiesList(duties)}
@@ -518,9 +537,15 @@ async function fetchWithTimeout(url,opts,timeoutMs=45000){
 }
 
 /* ---- Gemini 後端（只經 endpoint，key 唔入前端）---- */
-async function askGemini(colleague,prompt,viaSophie,imageAttachment){
+async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
   const bodyObj={colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext(),commuteAlerts:(commuteAlerts||[]).slice(0,20),calendarEvents:(calendarEvents||[]).slice(-60),baziBirthDate:baziProfile?.birthDate||"",baziBirthHour:baziProfile?.birthHour!==""&&baziProfile?.birthHour!==undefined?Number(baziProfile.birthHour):null};
+  if(opts&&Array.isArray(opts.relayColleagues)&&opts.relayColleagues.length){
+    bodyObj.relayColleagues=opts.relayColleagues;
+  }
+  if(opts&&opts.enableHandoff===false){
+    bodyObj.enableHandoff=false;
+  }
   if(imageAttachment&&imageAttachment.data){
     bodyObj.image={mimeType:imageAttachment.mimeType||"image/jpeg",data:imageAttachment.data};
   }
@@ -535,7 +560,7 @@ async function askGemini(colleague,prompt,viaSophie,imageAttachment){
       }catch{}
     }
     const ctrl=typeof AbortController==="function"?new AbortController():null;
-    const timer=ctrl?setTimeout(()=>ctrl.abort(),35000):null;
+    const timer=ctrl?setTimeout(()=>ctrl.abort(),48000):null;
     try{
       const r=await fetch(ep,{method:"POST",headers,body:payload,signal:ctrl?ctrl.signal:undefined});
       if(timer)clearTimeout(timer);
@@ -555,6 +580,7 @@ async function askGemini(colleague,prompt,viaSophie,imageAttachment){
         routedColleague:data.routedColleague||null,
         needsApproval:typeof data.needsApproval==="boolean"?data.needsApproval:null,
         actions:Array.isArray(data.actions)?data.actions:[],
+        handoffLog:Array.isArray(data.handoffLog)?data.handoffLog:[],
       };
     }catch(e){
       if(timer)clearTimeout(timer);
@@ -1098,35 +1124,125 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
   }
   return {notes,actionType,busLookup,pushSetup};
 }
-async function createTask(colleague,text,viaSophie,imageAttachment){
+function buildClientAgentSnapshot(){
+  const tDay=todayKey();
+  const hToday=healthLogs&&healthLogs[tDay]||{};
+  let lowSleepDays=0,missedWorkoutDays=0;
+  for(let i=0;i<5;i++){
+    const dIso=new Date(Date.now()+8*3600*1000-i*86400000).toISOString().slice(0,10);
+    const hl=healthLogs&&healthLogs[dIso];
+    if(hl&&Number(hl.sleepHours)>0&&Number(hl.sleepHours)<6)lowSleepDays++;
+    if(!fitness||!fitness[dIso])missedWorkoutDays++;
+  }
+  const healthSummary=`今日${fitness[tDay]?"已運動打卡":"未打卡"}${hToday.steps?`，${hToday.steps}步`:""}${hToday.sleepHours?`，睡眠${hToday.sleepHours}小時`:""}${hToday.weightKg?`，體重${hToday.weightKg}kg`:""}`;
+  const baziSummary=baziProfile?.birthDate?`出生 ${baziProfile.birthDate}${baziProfile.lastChart?.dayPillar?`（日柱${baziProfile.lastChart.dayPillar}）`:""}`:"";
+  const pendingTasks=tasks.filter(t=>t&&t.status==="等你批准").slice(0,10).map(t=>({
+    id:t.id,colleague:t.colleague,colleagueName:byId(t.colleague)?.name||t.colleague,text:t.text,at:t.at
+  }));
+  return {
+    events:(calendarEvents||[]).slice(-60),
+    budgetStats:getMonthlyBudgetStats(),
+    paperPortfolio,
+    watchSymbols:getAllTrackedSymbols(),
+    draftsCount:(drafts||[]).length,
+    healthSummary,
+    healthMeta:{lowSleepDays,missedWorkoutDays},
+    baziSummary,
+    pendingTasks,
+    agentMemories:(agentMemories||[]).slice(0,24),
+    contextText:buildAgentContext(),
+  };
+}
+function mergeAutonomousData(newTasks,newActivities){
+  let added=0;
+  if(Array.isArray(newTasks)&&newTasks.length){
+    for(const t of newTasks){
+      if(!t||!t.id)continue;
+      if(!tasks.some(x=>String(x.id)===String(t.id))){
+        tasks.unshift(t);
+        added++;
+      }
+    }
+    if(added>0){
+      tasks=tasks.slice(0,180);
+      store.set("tasks",tasks);
+    }
+  }
+  if(Array.isArray(newActivities)&&newActivities.length){
+    let actAdded=0;
+    for(const a of newActivities){
+      if(!a||!a.id)continue;
+      if(!activityFeed.some(x=>x&&x.id===a.id)){
+        activityFeed.unshift(a);
+        actAdded++;
+      }
+    }
+    if(actAdded>0){
+      activityFeed.sort((a,b)=>(b.at||0)-(a.at||0));
+      activityFeed=activityFeed.slice(0,80);
+      store.set("activityFeed",activityFeed);
+      added+=actAdded;
+    }
+  }
+  return added;
+}
+async function authedPostJson(url,body,timeoutMs=48000){
+  const headers={"Content-Type":"application/json"};
+  if(window.__onecorpIdToken){
+    const tok=await window.__onecorpIdToken(false).catch(()=>null);
+    if(tok)headers.Authorization="Bearer "+tok;
+  }
+  const r=await fetchWithTimeout(url,{method:"POST",headers,body:JSON.stringify(body||{})},timeoutMs);
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(data.error||("HTTP "+r.status));
+  return data;
+}
+async function createTask(colleague,text,viaSophie,imageAttachment,opts){
   const displayText=String(text||"").trim()||(imageAttachment?"（附上相片／截圖）":"");
-  const task={id:Date.now(),colleague:colleague.id,text:displayText,at:Date.now(),status:"進行中",report:"",feedback:[],chatLog:[],relay:relayFor(colleague,displayText),viaSophie:Boolean(viaSophie)};
+  const task={id:Date.now(),colleague:colleague.id,text:displayText,at:Date.now(),status:"進行中",report:"",feedback:[],chatLog:[],relay:[],handoffLog:[],viaSophie:Boolean(viaSophie)};
   tasks.unshift(task);store.set("tasks",tasks);renderAll();
   let aiRes=null,geminiErr=null;
-  try{aiRes=await askGemini(colleague,String(text||"").trim(),viaSophie,imageAttachment)}catch(e){geminiErr=e;console.warn(e)}
+  try{aiRes=await askGemini(colleague,String(text||"").trim(),viaSophie,imageAttachment,opts)}catch(e){geminiErr=e;console.warn(e)}
   if(viaSophie&&aiRes?.routedColleague){
     const target=byId(aiRes.routedColleague);
     if(target){
       colleague=target;
       task.colleague=target.id;
-      task.relay=relayFor(target,displayText);
     }
   }
+  const realHandoffs=Array.isArray(aiRes?.handoffLog)?aiRes.handoffLog:[];
+  task.handoffLog=realHandoffs;
+  task.relay=realHandoffs.length?realHandoffs.map(h=>h.colleague):[];
   const exec=executeAgentActions(aiRes?.actions||[],displayText,colleague.id,viaSophie);
   if(exec.actionType)task.actionType=exec.actionType;
   if(exec.busLookup)task.busLookup=exec.busLookup;
   const execNote=exec.notes.length?"\n"+exec.notes.join("\n"):"";
-  const relayTxt=task.relay.length?`\n接力：${task.relay.map(id=>byId(id).name).join(" → ")} 會按需要協助。`:"";
   if(aiRes&&aiRes.text){
     const learned=addAgentMemories(aiRes.learnedMemories,colleague.name);
     const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
-    task.report=aiRes.text+execNote+memNote+(relayTxt||"");
+    task.report=aiRes.text+execNote+memNote;
+    if(realHandoffs.length){
+      mergeAutonomousData([],[{
+        id:`ho-${task.id}`,
+        colleague:colleague.id,
+        colleagueName:colleague.name,
+        role:`${colleague.name} → ${realHandoffs.map(h=>h.name).join(" → ")}`,
+        kind:"handoff",
+        title:`跨部門真接力：${displayText.slice(0,32)}`,
+        summary:(aiRes.text.split("\n")[0]||"").replace(/^結論先行[：:]\s*/,"").slice(0,110),
+        taskId:task.id,
+        handoffChain:[colleague.name,...realHandoffs.map(h=>h.name)],
+        at:Date.now(),
+        hkDate:todayKey(),
+        hkTime:new Date().toLocaleTimeString("zh-HK",{hour:"2-digit",minute:"2-digit",hour12:false}),
+      }]);
+    }
   }else if(geminiErr){
     task.report=(exec.notes.length
       ? `結論先行：${viaSophie?"Sophie 已轉交 "+colleague.name+" 處理並完成！":colleague.name+" 已即時幫你記低！"}${execNote}\n（備註：未能連線後端 Gemini：${geminiErr.message}）`
-      : `結論先行：未能呼叫後端 Gemini（${geminiErr.message}）。\n吩咐內容：「${displayText}」已交俾 ${colleague.name}${viaSophie?"（經 Sophie 分派）":""}。${relayTxt}`);
+      : `結論先行：未能呼叫後端 Gemini（${geminiErr.message}）。\n吩咐內容：「${displayText}」已交俾 ${colleague.name}${viaSophie?"（經 Sophie 分派）":""}。`);
   }else{
-    task.report=`結論先行：已收到「${displayText}」，${colleague.name} 跟進完成。${execNote}${relayTxt}`;
+    task.report=`結論先行：已收到「${displayText}」，${colleague.name} 跟進完成。${execNote}`;
   }
   task.chatLog=[
     {role:"boss",text:displayText,at:task.at,...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})},
@@ -1169,6 +1285,9 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
       const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
       replyText=aiRes.text+execNote+memNote;
       task.report=replyText;
+      if(Array.isArray(aiRes.handoffLog)&&aiRes.handoffLog.length){
+        task.handoffLog=[...(task.handoffLog||[]),...aiRes.handoffLog];
+      }
       if(exec.actionType)needApproval=false;
       else if(!opts?.forceStatus&&typeof aiRes.needsApproval==="boolean")needApproval=aiRes.needsApproval;
     }else{
@@ -1197,12 +1316,130 @@ async function approveTaskAndContinue(task,afterRender){
     {forceStatus:"已批准"}
   );
 }
-function runDuty(c){
+async function runDuty(c){
+  if(!c)return;
+  if(typeof window.__onecorpIsVerifiedOwner==="function"&&window.__onecorpIsVerifiedOwner()){
+    showSentToast(`✓ ${c.name} 正在自動巡檢並分析數據…`);
+    try{
+      const res=await authedPostJson("/api/agent/run-duty",{
+        colleague:c.id,
+        withHandoff:true,
+        snapshot:buildClientAgentSnapshot(),
+      },50000);
+      if(res&&res.task){
+        mergeAutonomousData([res.task],res.activity?[res.activity]:[]);
+        renderAll();
+        reportPage=0;
+        openReport(res.task,"簡報");
+        return res.task;
+      }
+    }catch(e){
+      console.warn("Autonomous run-duty fallback:",e?.message||e);
+    }
+  }
   const map={claire:"每日簡報：今日待批准、記帳草稿同自動工作狀態一次過總結。",
     marcus:"每晚對數：檢查待確認草稿同疑似重複，退款唔當開支。",
-    evelyn:"盯盤掃描：查 watchlist，未接行情標未能核實，交 Marcus 查風險。",
-    ryan:"朝早訓練計劃同 20:00 習慣 check。",sophie:"跟進未完成任務，提醒等批准事項。"};
-  createTask(c,map[c.id]||`${c.name} 自動工作：${c.duty}`)}
+    evelyn:"短線交易與盯盤覆盤：查持倉風險、勝率與關注股技術面，交 Marcus 查風險。",
+    ryan:"今日運動訓練計劃同健康習慣 check。",sophie:"跟進未完成任務，提醒等批准事項。"};
+  return createTask(c,map[c.id]||`${c.name} 自動工作：${c.duty}`,false,null,{relayColleagues:relayFor(c,c.duty)});
+}
+let companyHeartbeatBusy=false;
+async function runCompanyHeartbeat(){
+  if(companyHeartbeatBusy)return;
+  if(typeof window.__onecorpIsVerifiedOwner==="function"&&!window.__onecorpIsVerifiedOwner()){
+    showSentToast("請先喺「設定」登入雲端帳號先可以啟動全公司自主巡查");
+    return;
+  }
+  companyHeartbeatBusy=true;
+  renderAll();
+  showSentToast("✓ 全公司巡查啟動！同事檢查緊異常同最新數據…");
+  try{
+    const res=await authedPostJson("/api/agent/heartbeat",{
+      force:false,
+      snapshot:buildClientAgentSnapshot(),
+    },55000);
+    mergeAutonomousData(res.tasks||[],res.activities||[]);
+    showSentToast(`✓ 巡查完成！${res.ranCount||0} 位同事已提交最新主動匯報`);
+    renderAll();
+    if(Array.isArray(res.tasks)&&res.tasks[0]){
+      reportPage=0;
+      openReport(res.tasks[0],"簡報");
+    }
+  }catch(err){
+    showSentToast("巡查未能完成："+(err?.message||"請檢查連線"));
+  }finally{
+    companyHeartbeatBusy=false;
+    renderAll();
+  }
+}
+function openBoardroomModal(){
+  const selected=new Set(["claire","marcus","evelyn"]);
+  const presets=[
+    {label:"今日高管早會",topic:"今日全公司高管早會：對齊今日行程、預算、模擬倉同健康重點",members:["claire","marcus","evelyn","ryan"]},
+    {label:"短線投資 × 風險",topic:"Evelyn 短線策略同本月現金流風險聯合檢討",members:["evelyn","marcus","claire"]},
+    {label:"健康睡眠與減壓",topic:"近期睡眠、運動狀態同壓力管理方案",members:["ryan","harrison","claire"]},
+    {label:"事業與個人成長",topic:"今個星期職涯推進、學習重點同行程配合",members:["victoria","alan","claire"]},
+  ];
+  const renderModal=()=>{
+    openSheet(`
+      <h2 class="task-title">召開 OneCorp 高管會議</h2>
+      <p class="hint">揀 2–4 位同事真正輪流發言、互相回應，最後由 Claire 整合做一份決策簡報。</p>
+      <div class="chip-row" style="margin-bottom:8px">
+        ${presets.map((pr,idx)=>`<button type="button" class="chip" data-brd-preset="${idx}">${esc(pr.label)}</button>`).join("")}
+      </div>
+      <label><small>會議議題</small><textarea id="brdTopic" rows="2" placeholder="輸入你想佢哋一齊討論嘅問題…">今日全公司高管早會：對齊今日行程、預算、模擬倉同健康重點</textarea></label>
+      <small style="display:block;margin-top:8px;color:var(--muted)">出席同事（已揀 ${selected.size} 位，最多 4 位）</small>
+      <div class="boardroom-member-grid">
+        ${COLLEAGUES.filter(c=>c.id!=="sophie").map(c=>`<button type="button" class="boardroom-member-btn ${selected.has(c.id)?"on":""}" data-brd-mem="${c.id}">${esc(c.name)}·${esc(c.role.split(" ")[0])}</button>`).join("")}
+      </div>
+      <p class="hint" id="brdStatus"></p>
+      <button type="button" class="primary" id="brdStartBtn" style="width:100%">立即開會（真・多代理討論）</button>
+    `);
+    $$("[data-brd-preset]").forEach(b=>b.onclick=()=>{
+      const pr=presets[Number(b.dataset.brdPreset)];
+      if(!pr)return;
+      const inp=$("#brdTopic");if(inp)inp.value=pr.topic;
+      selected.clear();pr.members.forEach(id=>selected.add(id));
+      $$("[data-brd-mem]").forEach(mb=>mb.classList.toggle("on",selected.has(mb.dataset.brdMem)));
+    });
+    $$("[data-brd-mem]").forEach(b=>b.onclick=()=>{
+      const id=b.dataset.brdMem;
+      if(selected.has(id)){if(selected.size>2)selected.delete(id)}
+      else if(selected.size<4){selected.add(id)}
+      b.classList.toggle("on",selected.has(id));
+    });
+    const go=$("#brdStartBtn");
+    if(go)go.onclick=async()=>{
+      const topic=($("#brdTopic")?.value||"").trim()||"今日全公司高管早會";
+      const st=$("#brdStatus");
+      if(typeof window.__onecorpIsVerifiedOwner==="function"&&!window.__onecorpIsVerifiedOwner()){
+        if(st)st.textContent="請先去「設定」登入雲端帳號，先可以召開多代理高管會議。";
+        return;
+      }
+      go.disabled=true;
+      go.textContent="同事開會討論中（需約 15–25 秒）…";
+      if(st)st.textContent=`${Array.from(selected).map(id=>byId(id)?.name||id).join("、")} 正圍埋檢視最新公司數據並輪流發言…`;
+      try{
+        const res=await authedPostJson("/api/agent/boardroom",{
+          topic,
+          participants:Array.from(selected),
+          snapshot:buildClientAgentSnapshot(),
+        },65000);
+        if(res&&res.task){
+          mergeAutonomousData([res.task],res.activity?[res.activity]:[]);
+          renderAll();
+          reportPage=0;
+          openReport(res.task,"簡報");
+        }
+      }catch(err){
+        if(st)st.textContent="召開會議失敗："+(err?.message||"請稍後再試");
+        go.disabled=false;
+        go.textContent="立即開會（真・多代理討論）";
+      }
+    };
+  };
+  renderModal();
+}
 
 /* ---- 匯報場景 + 分頁 ---- */
 function openSheet(html,isReportFs){
@@ -2059,38 +2296,62 @@ function getClientUsSession(){
 function stripSessionEmoji(lbl){
   return String(lbl||"").replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu,"").trim();
 }
+function calcClientTradingStats(p){
+  const trades=Array.isArray(p?.trades)?p.trades:[];
+  const closed=trades.filter(t=>t&&t.side==="SELL"&&typeof t.pnl==="number");
+  const wins=closed.filter(t=>t.pnl>0);
+  const losses=closed.filter(t=>t.pnl<0);
+  const grossWin=wins.reduce((s,t)=>s+t.pnl,0);
+  const grossLoss=Math.abs(losses.reduce((s,t)=>s+t.pnl,0));
+  const winRate=closed.length?Math.round((wins.length/closed.length)*100):null;
+  const pf=grossLoss>0?(grossWin/grossLoss):(grossWin>0?9.99:null);
+  let peak=Number(p?.initialCash)||0,maxDd=0;
+  for(const h of (p?.dailyHistory||[])){
+    const eq=Number(h?.equity)||0;
+    if(eq>peak)peak=eq;
+    if(peak>0&&eq>0){const dd=((peak-eq)/peak)*100;if(dd>maxDd)maxDd=dd}
+  }
+  return{closed:closed.length,winRate,profitFactor:pf!==null?Math.round(pf*100)/100:null,maxDd:Math.round(maxDd*10)/10};
+}
 function paperLiveStatsHtml(p,sess){
   const pm=calcPaperMetrics(p);
-  const closedTrades=(p.trades||[]).filter(t=>t.side==="SELL"&&typeof t.pnl==="number");
-  const wins=closedTrades.filter(t=>t.pnl>0).length;
-  const winRate=closedTrades.length?Math.round((wins/closedTrades.length)*100):null;
+  const ts=calcClientTradingStats(p);
+  const isShort=p.style==="短線";
+  const cbActive=Boolean(p.circuitBreakerDate&&p.circuitBreakerDate===todayKey());
+  const signals=(evShortTermScan.signals&&evShortTermScan.signals.length)?evShortTermScan.signals:(Array.isArray(p.lastSignals)?p.lastSignals:[]);
   if(!(pm.init>0)){
-    return`<p class="compact-hint-row" id="evPaperStatus">${uiIcon("zap")}<span>輸入虛擬本金（例 $10,000）按「啟動模擬倉」，Evelyn 即刻全自動 24/5 買賣並即時更新升跌盈虧。</span></p>`;
+    return`<p class="compact-hint-row" id="evPaperStatus">${uiIcon("zap")}<span>輸入虛擬本金（例 $10,000）並揀「短線／平衡／進取」，按「啟動模擬倉」，Evelyn 即刻用真實 K 線指標全自動 24/5 買賣＋硬性止蝕守護。</span></p>`;
   }
   const isRunning=Boolean(evAutoTradeBanner);
   const dotCls=isRunning?"running":(p.enabled?"on":"");
   const liveLabel=isRunning
     ? `Evelyn 正在自動交易（${esc(evAutoTradeBanner)}）…`
     : p.enabled
-      ? `自動巡盤中 · ${p.quotesUpdatedAt?`實時報價 ${esc(p.quotesUpdatedAt)}`:"連接實時報價中…"} · 每 30 秒刷新`
+      ? `${isShort?"短線引擎守護中（硬性止蝕＋每 8–10 分掃盤）":"自動巡盤中"} · ${p.quotesUpdatedAt?`報價 ${esc(p.quotesUpdatedAt)}`:"連接報價中…"}`
       : `自動交易已暫停 · ${p.quotesUpdatedAt?`報價 ${esc(p.quotesUpdatedAt)}`:"可手動刷新"}`;
   const thirdStat=pm.hasPrev||(p.positions||[]).length
     ? `<div class="stat"><b class="${numCls(pm.dayPnl)}">${pm.dayPnl>=0?"+":""}${pm.dayRetPct.toFixed(2)}%</b><span>${uiIcon("activity")}今日 (${pm.dayPnl>=0?"+":"-"}$${fmtNum(Math.abs(pm.dayPnl),1)})</span></div>`
-    : `<div class="stat"><b>${winRate!==null?`${winRate}%`:`${(p.trades||[]).length} 筆`}</b><span>${winRate!==null?`${uiIcon("trophy")}已平倉勝率`:`${uiIcon("zap")}成交筆數`}</span></div>`;
+    : `<div class="stat"><b>${ts.winRate!==null?`${ts.winRate}%`:`${(p.trades||[]).length} 筆`}</b><span>${ts.winRate!==null?`${uiIcon("trophy")}已平倉勝率`:`${uiIcon("zap")}成交筆數`}</span></div>`;
   return`
     <div class="ev-live-strip ${isRunning?"running":""}">
       <div class="ev-live-left"><span class="ev-live-dot ${dotCls}"></span><span>${liveLabel}</span></div>
       <button type="button" class="ev-live-refresh" id="evLiveRefreshBtn" ${evLiveBusy?"disabled":""}>${uiIcon("refresh")}<span>${evLiveBusy?"更新中":"即時價"}</span></button>
     </div>
+    ${cbActive?`<div class="ev-cb-banner">單日虧損熔斷已啟動（今日回撤 ${Number(p.dayDrawdownPct||0).toFixed(1)}%）：今日暫停新開 BUY 倉位，全力保護本金。</div>`:""}
     <div class="stat-row" style="margin:8px 0">
       <div class="stat"><b>$${fmtNum(pm.equity,0)}</b><span>${uiIcon("wallet")}模擬淨值</span></div>
       <div class="stat"><b class="${numCls(pm.pnl)}">${pm.pnl>=0?"+":""}${pm.retPct.toFixed(2)}%</b><span>${uiIcon("trend")}總盈虧 (${pm.pnl>=0?"+":"-"}$${fmtNum(Math.abs(pm.pnl),1)})</span></div>
       ${thirdStat}
     </div>
-    ${p.lastSummary?`<div class="vis-sec-card teal" style="margin:6px 0 8px"><div class="vis-sec-head"><span class="vis-icon-badge">${uiIcon("cpu")}</span><span>Evelyn 策略筆記${p.lastSession?` · ${esc(stripSessionEmoji(p.lastSession))}`:""}</span></div><div class="vis-sec-body">${esc(p.lastSummary)}</div></div>`:""}
+    <div class="ev-metrics-strip">
+      <div class="ev-metric-mini"><b>${ts.winRate!==null?`${ts.winRate}%`:"—"}</b><small>勝率 (${ts.closed}平倉)</small></div>
+      <div class="ev-metric-mini"><b>${ts.profitFactor!==null?ts.profitFactor.toFixed(2):"—"}</b><small>盈虧比 PF</small></div>
+      <div class="ev-metric-mini"><b>${ts.maxDd>0?`-${ts.maxDd}%`:"0.0%"}</b><small>最大回撤</small></div>
+    </div>
+    ${p.lastSummary?`<div class="vis-sec-card teal" style="margin:6px 0 8px"><div class="vis-sec-head"><span class="vis-icon-badge">${uiIcon("cpu")}</span><span>Evelyn 策略筆記${p.lastSession?` · ${esc(stripSessionEmoji(p.lastSession))}`:""}${isShort?" · 短線":""}</span></div><div class="vis-sec-body">${esc(p.lastSummary)}</div></div>`:""}
     ${(p.positions||[]).length?`
-      <h4 style="margin:10px 0 6px">${uiIcon("bar","ui-ic-inline")}即時持倉盈虧（${p.positions.length} 隻 · 現金 $${fmtNum(pm.cash,0)}）</h4>
-      <table><tr><th>代號</th><th>現價／今日</th><th>均價</th><th>總盈虧</th></tr>
+      <h4 style="margin:10px 0 6px">${uiIcon("bar","ui-ic-inline")}即時持倉與硬性風控（${p.positions.length} 隻 · 現金 $${fmtNum(pm.cash,0)}）</h4>
+      <table><tr><th>代號／風控</th><th>現價／今日</th><th>均價</th><th>總盈虧</th></tr>
       ${p.positions.map(pos=>{
         const px=Number(pos.lastPrice)||Number(pos.avgCost)||0;
         const avg=Number(pos.avgCost)||0;
@@ -2098,9 +2359,32 @@ function paperLiveStatsHtml(p,sess){
         const upnl=(px-avg)*sh;
         const upct=avg>0?((px-avg)/avg)*100:0;
         const dchg=typeof pos.dayChangePct==="number"&&Number.isFinite(pos.dayChangePct)?pos.dayChangePct:null;
-        return`<tr><td><b>${esc(pos.symbol)}</b><br><small style="color:var(--muted)">${fmtNum(sh,2)} 股</small></td><td><b>$${fmtNum(px,2)}</b>${dchg!==null?`<span class="ev-sub-chg ${numCls(dchg)}">${dchg>=0?"+":""}${dchg.toFixed(2)}%</span>`:""}</td><td>$${fmtNum(avg,2)}</td><td class="${numCls(upnl)}"><b>${upnl>=0?"+":"-"}$${fmtNum(Math.abs(upnl),1)}</b><br><small>${upct>=0?"+":""}${upct.toFixed(1)}%</small></td></tr>`;
+        const riskLine=(pos.stopLoss||pos.takeProfit)?`<span class="ev-risk-line">${pos.stopLoss?`止蝕 $${fmtNum(pos.stopLoss,2)}`:""}${pos.stopLoss&&pos.takeProfit?" · ":""}${pos.takeProfit?`目標 $${fmtNum(pos.takeProfit,2)}`:""}</span>`:"";
+        return`<tr><td><b>${esc(pos.symbol)}</b><br><small style="color:var(--muted)">${fmtNum(sh,2)} 股</small>${riskLine}</td><td><b>$${fmtNum(px,2)}</b>${dchg!==null?`<span class="ev-sub-chg ${numCls(dchg)}">${dchg>=0?"+":""}${dchg.toFixed(2)}%</span>`:""}</td><td>$${fmtNum(avg,2)}</td><td class="${numCls(upnl)}"><b>${upnl>=0?"+":"-"}$${fmtNum(Math.abs(upnl),1)}</b><br><small>${upct>=0?"+":""}${upct.toFixed(1)}%</small></td></tr>`;
       }).join("")}</table>`
-      :`<p class="compact-hint-row">${uiIcon("clock")}<span>${p.enabled?(sess.cls==="weekend"?"週末休市中，開夜盤／盤前會自動建倉。":"Evelyn 會自動分析市況並建倉，無需手動操作。"):"未有持股，開啟上面「全自動交易」即可自動建倉。"}</span></p>`}
+      :`<p class="compact-hint-row">${uiIcon("clock")}<span>${p.enabled?(sess.cls==="weekend"?"週末休市中，開夜盤／盤前會自動建倉。":"Evelyn 會按 K 線技術指標自動建倉並掛上硬性止蝕／移動止盈。"):"未有持股，開啟上面「全自動交易」即可自動建倉。"}</span></p>`}
+    <div style="margin-top:8px">
+      <div class="btn-grid-2">
+        <button type="button" class="ev-manual-btn" style="margin-top:0" id="evShortScanBtn">${uiIcon("search","ui-ic-inline")}掃描 K 線短線訊號</button>
+        <button type="button" class="ev-manual-btn" style="margin-top:0" id="evPaperRunBtn">${uiIcon("zap","ui-ic-inline")}立即評估買賣</button>
+      </div>
+      <p class="hint" id="evScanStatus" style="margin:6px 0 2px">${evShortTermScan.scannedAt?`已掃描真實 K 線技術指標（${esc(evShortTermScan.scannedAt)}）`:""}</p>
+      ${signals.length?`
+        <details class="conv" style="margin-top:6px" open>
+          <summary>${uiIcon("trend","ui-ic-inline")}短線技術訊號與跟單參考（${signals.length} 隻 · 真錢由你決定）</summary>
+          ${signals.map(sg=>`<div class="ev-signal-card">
+            <div class="ev-signal-head">
+              <b>${esc(sg.symbol)} · US$${fmtNum(sg.price,2)}</b>
+              <span class="be-role-tag ${sg.score>=65?"evelyn":"claire"}" style="margin:0">${esc(sg.signalLabel)} (${sg.score}分)</span>
+            </div>
+            <div class="ev-signal-meta">
+              ${sg.rsi14!==null&&sg.rsi14!==undefined?`RSI ${sg.rsi14} · `:""}${sg.vwap?`VWAP $${fmtNum(sg.vwap,2)} · `:""}量比 ${sg.volRatio||1}x<br>
+              建議止蝕 <b>$${fmtNum(sg.suggestedStop,2)}</b> · 目標 <b>$${fmtNum(sg.suggestedTarget,2)}</b> · 盈虧比 <b>${sg.rrRatio}:1</b>
+              ${Array.isArray(sg.tags)&&sg.tags.length?`<br><small style="color:#94a3b8">${esc(sg.tags.join(" · "))}</small>`:""}
+            </div>
+          </div>`).join("")}
+        </details>`:""}
+    </div>
     ${(p.trades||[]).length?`
       <details class="conv" style="margin-top:8px" open>
         <summary>${uiIcon("list","ui-ic-inline")}自動交易戰績（最近 ${Math.min(12,p.trades.length)} 筆・跟單參考）</summary>
@@ -2114,8 +2398,7 @@ function paperLiveStatsHtml(p,sess){
           <small>${esc(tr.date||"")}｜${esc(tr.reason||"")}</small>
         </div>`}).join("")}
       </details>`:""}
-    <p class="hint" id="evPaperStatus" style="margin:8px 0 4px">${p.lastRunAt?`${uiIcon("clock","ui-ic-inline")}上次自動評估：${esc(p.lastRunAt)} · 下次每小時／異動自動執行`:""}</p>
-    <button type="button" class="ev-manual-btn" id="evPaperRunBtn">${uiIcon("zap","ui-ic-inline")}手動即時再評估一次（平時自動買賣無需撳）</button>`;
+    <p class="hint" id="evPaperStatus" style="margin:8px 0 4px">${p.lastRunAt?`${uiIcon("clock","ui-ic-inline")}上次自動評估：${esc(p.lastRunAt)} · ${isShort?"短線每 8–10 分鐘／觸及止蝕即時執行":"下次每小時／異動自動執行"}`:""}</p>`;
 }
 function watchHtml(){
   const p=paperPortfolio||defaultPaperPortfolio();
@@ -2130,16 +2413,16 @@ function watchHtml(){
   <div class="subcard" style="margin-bottom:12px">
     <div class="gmp-sec-head" style="margin-bottom:4px">
       <h4 style="margin:0">${uiIcon("cpu","ui-ic-inline")}Evelyn 24/5 自動模擬倉</h4>
-      <span class="be-role-tag evelyn" style="margin:0">免批准・自動交易</span>
+      <span class="be-role-tag evelyn" style="margin:0">${p.style==="短線"?"短線引擎・自動風控":"免批准・自動交易"}</span>
     </div>
     <div class="ev-session-bar">
       <span class="ev-session-badge ${sess.cls}">${uiIcon(sess.icon)}${esc(sess.label)}</span>
-      <span style="color:#94a3b8">${esc(sess.et)} · 真實延長時段報價</span>
+      <span style="color:#94a3b8">${esc(sess.et)} · K 線指標＋實時報價</span>
     </div>
     <div class="form-grid-2" style="margin-bottom:8px">
       <label><small>${uiIcon("wallet","ui-ic-inline")}虛擬本金（US$）</small><input id="evPaperInit" type="number" step="100" min="100" placeholder="例：10000" value="${pm.init>0?esc(pm.init):""}"></label>
       <label><small>${uiIcon("sliders","ui-ic-inline")}投資風格</small><select id="evPaperStyle">
-        ${["穩健","平衡","進取"].map(s=>`<option value="${s}" ${(p.style||"平衡")===s?"selected":""}>${s}</option>`).join("")}
+        ${[["短線","短線（15m指標＋硬止蝕）"],["穩健","穩健"],["平衡","平衡"],["進取","進取"]].map(([val,lbl])=>`<option value="${val}" ${(p.style||"平衡")===val?"selected":""}>${lbl}</option>`).join("")}
       </select></label>
     </div>
     <div class="btn-grid-2" style="margin-bottom:8px">
@@ -2638,7 +2921,7 @@ function bindBreakeven(){
     renderTools();
   });
 }
-const SERVER_DUTY_IDS=new Set(["claire","marcus","ryan"]);
+const SERVER_DUTY_IDS=new Set(["claire","marcus","evelyn","nathan","ryan","harrison","vance","alan","lucas","victoria","sophie"]);
 function moreHtml(c,duty){
   let extra="";
   if(c.id==="alan")extra=alanBookReaderHtml();
@@ -2976,20 +3259,55 @@ function updatePaperLiveDom(){
 function bindPaperLiveInnerButtons(){
   const refBtn=$("#evLiveRefreshBtn");
   if(refBtn)refBtn.onclick=()=>syncEvelynLive({autoTradeIfDue:true,silent:false});
+  const scanBtn=$("#evShortScanBtn");
+  if(scanBtn)scanBtn.onclick=async()=>{
+    const st=$("#evScanStatus");
+    scanBtn.disabled=true;
+    scanBtn.textContent="掃描真實 K 線中…";
+    showSentToast("✓ Evelyn 正在掃描 15m/日線 K 線技術指標…");
+    if(st)st.textContent="正抓 Yahoo Finance K 線計 VWAP / EMA / RSI / MACD / 量比…";
+    try{
+      const data=await authedPostJson("/api/evelyn/short-term-scan",{
+        portfolio:paperPortfolio,
+        symbols:getAllTrackedSymbols(),
+      },35000);
+      evShortTermScan={
+        scannedAt:data.scannedAt||new Date().toLocaleTimeString("zh-HK",{hour12:false}),
+        signals:Array.isArray(data.signals)?data.signals:[],
+        indicators:data.indicators||{},
+        stats:data.stats||null,
+      };
+      if(evShortTermScan.signals.length){
+        paperPortfolio={...paperPortfolio,lastSignals:evShortTermScan.signals};
+        store.set("paperPortfolio",paperPortfolio);
+      }
+      updatePaperLiveDom();
+      const st2=$("#evScanStatus");
+      if(st2)st2.textContent=`已完成 ${Object.keys(evShortTermScan.indicators).length} 隻股票 K 線掃描（${evShortTermScan.scannedAt}），搵到 ${evShortTermScan.signals.length} 個短線訊號。`;
+    }catch(e){
+      if(st)st.textContent="掃描失敗："+(e?.message||"請確認已登入雲端帳號後再試。");
+    }finally{
+      if(scanBtn.isConnected){scanBtn.disabled=false;scanBtn.innerHTML=`${uiIcon("search","ui-ic-inline")}掃描 K 線短線訊號`}
+    }
+  };
   const paperRun=$("#evPaperRunBtn");
   if(paperRun)paperRun.onclick=async()=>{
     const st=$("#evPaperStatus");
     paperRun.disabled=true;
-    paperRun.textContent="✓ 已發出・Evelyn 分析交易中…";
+    paperRun.textContent="✓ Evelyn 分析交易中…";
     showSentToast("✓ 已發出給 Evelyn 立即評估買賣");
-    if(st)st.textContent="✓ 已發出請求！正讀取實時美股報價同新聞，由 Evelyn 評估落單…";
+    if(st)st.textContent="✓ 已發出請求！正讀取實時報價、K 線技術指標同新聞，由 Evelyn 評估落單…";
     try{
       const headers={"Content-Type":"application/json"};
       if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
-      const r=await fetchWithTimeout("/api/evelyn/paper-trade",{method:"POST",headers,body:JSON.stringify({portfolio:paperPortfolio,watchSymbols:getAllTrackedSymbols(),pushNotify:true})},45000);
+      const r=await fetchWithTimeout("/api/evelyn/paper-trade",{method:"POST",headers,body:JSON.stringify({portfolio:paperPortfolio,watchSymbols:getAllTrackedSymbols(),pushNotify:true})},50000);
       const data=await r.json().catch(()=>({}));
       if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
       paperPortfolio=Object.assign(defaultPaperPortfolio(),data.portfolio||{});
+      if(Array.isArray(data.signals)&&data.signals.length){
+        evShortTermScan.signals=data.signals;
+        evShortTermScan.scannedAt=new Date().toLocaleTimeString("zh-HK",{hour12:false});
+      }
       evAutoTradeBanner="";
       store.set("paperPortfolio",paperPortfolio);
       window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
@@ -3000,7 +3318,7 @@ function bindPaperLiveInnerButtons(){
     }catch(e){
       if(st)st.textContent="執行失敗："+(e?.message||"請確認已登入雲端帳號後再試。");
     }finally{
-      if(paperRun.isConnected){paperRun.disabled=false;paperRun.innerHTML=`${uiIcon("zap","ui-ic-inline")}手動即時再評估一次（平時自動買賣無需撳）`}
+      if(paperRun.isConnected){paperRun.disabled=false;paperRun.innerHTML=`${uiIcon("zap","ui-ic-inline")}立即評估買賣`}
     }
   };
 }
@@ -3260,11 +3578,17 @@ function openReport(task,tab){
   if(reportTab==="簡報"){
     const curIdx=Math.max(0,Math.min(slides.length-1,reportPage));
     const curSlide=slides[curIdx];
+    const hLog=Array.isArray(task.handoffLog)&&task.handoffLog.length?task.handoffLog:[];
+    const hBox=hLog.length?`<div class="handoff-box">
+      <div style="font-size:12.5px;font-weight:800;color:#5eead4;margin-bottom:4px">${uiIcon("users","ui-ic-inline")}${task.triggerKind==="boardroom"?"高管會議各部門實錄":"跨部門真接力紀錄"}（${hLog.length} 位同事參與）</div>
+      ${hLog.map(h=>`<div class="handoff-step"><b>${esc(h.name)}（${esc(h.role||"")}）</b>${h.hkTime?` <small style="color:#94a3b8">${esc(h.hkTime)}</small>`:""}<br>${esc(h.contribution)}</div>`).join("")}
+    </div>`:"";
     body=`<div class="rf-scroll-cue">掃落去睇結論同下面內容 ↓</div>
       <div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
         <div class="present-name">${esc(c.name)}<span>${esc(c.role)}</span></div></div>
       <div class="speech-box" id="reportSpeech">${esc(curSlide.speech||firstLine)}</div>
-      ${renderDeckCardHtml(c,slides,curIdx,curIdx===0)}`;
+      ${renderDeckCardHtml(c,slides,curIdx,curIdx===0)}
+      ${hBox}`;
   }else if(reportTab==="表格"){
     const cards=tblRows.length?tblRows.map(r=>`<div class="tbl-card">
       <div class="tbl-badge">${r.badgeIcon?uiIcon(r.badgeIcon):esc(r.badge||"•")}</div>
@@ -3530,6 +3854,44 @@ function renderAll(){
   $$("[data-pend-approve]").forEach(b=>b.onclick=()=>{const t=tasks.find(t=>t.id==b.dataset.pendApprove);
     if(t)approveTaskAndContinue(t)});
   $$("[data-pend-del]").forEach(b=>bindDeleteTaskBtn(b,b.dataset.pendDel))}
+  {const lfEl=$("#companyLiveFeed");
+   if(lfEl){
+     const feedItems=Array.isArray(activityFeed)?activityFeed.slice(0,5):[];
+     const kindMap={proactive:["主動發現","proactive"],boardroom:["高管會議","boardroom"],trade:["短線交易","trade"],handoff:["跨部門接力",""],scheduled:["定時自動",""],heartbeat:["全公司巡查",""],manual_autonomous:["自動工作",""]};
+     lfEl.innerHTML=`<div class="hq-live-card">
+       <div class="hq-live-head">
+         <span class="hq-live-title"><span class="ev-live-dot ${companyHeartbeatBusy?"running":"on"}"></span>公司實況動態</span>
+         <div class="hq-live-actions">
+           <button type="button" class="hq-live-pill" id="hqHeartbeatBtn" ${companyHeartbeatBusy?"disabled":""}>${companyHeartbeatBusy?"巡查中…":"一鍵巡公司"}</button>
+           <button type="button" class="hq-live-pill gold" id="hqBoardroomBtn">高管開會</button>
+         </div>
+       </div>
+       ${feedItems.length?`<div class="live-feed-list">
+         ${feedItems.map(item=>{
+           const [kLbl,kCls]=kindMap[item.kind]||["自動工作",""];
+           const cObj=byId(item.colleague);
+           return`<button type="button" class="live-feed-item" data-feed-task="${esc(item.taskId||"")}" data-feed-col="${esc(item.colleague||"claire")}">
+             ${cObj?`<img class="mini-avatar" src="${colleaguePortraitUrl(cObj.id)}" alt="${esc(cObj.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}
+             <div class="live-feed-body">
+               <div class="live-feed-top">
+                 <span><b>${esc(item.colleagueName||cObj?.name||"同事")}</b><span class="live-kind-tag ${kCls}">${esc(kLbl)}</span></span>
+                 <span class="live-feed-time">${esc(item.hkTime||"")}</span>
+               </div>
+               <div class="live-feed-sum">${esc(item.summary||item.title||"")}</div>
+             </div>
+           </button>`;
+         }).join("")}
+       </div>`:`<p class="hint" style="margin:2px 0 0">班同事已接通自主引擎！撳「一鍵巡公司」或「高管開會」，即刻睇佢哋主動巡檢數據、跨部門接力並提交報告。</p>`}
+     </div>`;
+     const hb=$("#hqHeartbeatBtn");if(hb)hb.onclick=runCompanyHeartbeat;
+     const brd=$("#hqBoardroomBtn");if(brd)brd.onclick=openBoardroomModal;
+     $$("[data-feed-task]").forEach(b=>b.onclick=()=>{
+       const tid=b.dataset.feedTask;
+       const t=tid?tasks.find(x=>String(x.id)===String(tid)):null;
+       if(t){reportPage=0;openReport(t,"簡報")}
+       else{const c=byId(b.dataset.feedCol);if(c)colleagueSheet(c,"簡報")}
+     });
+   }}
   {const tDay=todayKey(),todayEvs=calendarEvents.filter(e=>e.date===tDay),hToday=healthLogs[tDay]||{};
    const mb=pushPrefs?.morningBriefing||{enabled:true,time:"08:00"};
    const mbLabel=mb.enabled!==false?`每日 ${mb.time||"08:00"} 自動推播`:"已暫停（撳此設定）";
@@ -3557,7 +3919,7 @@ function renderAll(){
   const shown=tasks.filter(t=>(taskFilter==="全部"||t.status===taskFilter)&&
     (taskColleague==="全部"||byId(t.colleague)?.name===taskColleague));
   $("#taskList").innerHTML=shown.length?shown.map(t=>{const c=byId(t.colleague);
-    return`<div class="task ${t.status==="等你批准"?"attention":""}"><div class="task-who">${c?`<img class="mini-avatar" src="${colleaguePortraitUrl(c.id)}" alt="${esc(c.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}<b>${c?esc(c.name):""}</b><span class="task-st-sep">｜</span><span>${esc(t.status)}</span></div>
+    return`<div class="task ${t.status==="等你批准"?"attention":""}"><div class="task-who">${c?`<img class="mini-avatar" src="${colleaguePortraitUrl(c.id)}" alt="${esc(c.name)}" referrerpolicy="no-referrer" loading="lazy">`:""}<b>${c?esc(c.name):""}</b><span class="task-st-sep">｜</span><span>${esc(t.status)}</span>${t.autonomous?`<span class="live-kind-tag ${t.triggerKind==="boardroom"?"boardroom":t.triggerKind==="proactive"?"proactive":""}">自動</span>`:""}</div>
     <b class="task-name">${esc(t.text)}</b><br><small>${esc(t.report.split("\n")[0])}</small>
     <br><small>${new Date(t.at).toLocaleString("zh-HK")}</small>
     <div class="row task-actions" style="margin-top:10px">${t.status==="等你批准"?`<button class="approve" data-task-approve="${t.id}">批准・叫佢繼續</button>`:""}
@@ -3597,7 +3959,7 @@ function renderTools(){
       body.innerHTML=subBar+breakevenHtml();
       bindBreakeven();
     }else{
-      body.innerHTML=subBar+`<div class="card"><h3>Evelyn 盯盤 & 自動模擬倉</h3>${watchHtml()}</div>`;
+      body.innerHTML=subBar+`<div class="card"><h3>Evelyn 盯盤 & 短線模擬倉</h3>${watchHtml()}</div>`;
       bindWatch(renderTools);
     }
     $$("[data-invsub]").forEach(b=>b.onclick=()=>{investSub=b.dataset.invsub;renderTools()});
@@ -3610,18 +3972,24 @@ function renderTools(){
     const subBar=`<div class="person-tabs" style="margin-bottom:12px">
       <button type="button" data-exsub="vance" class="${extraToolSub==="vance"?"on":""}">Vance 八字</button>
       <button type="button" data-exsub="lucas" class="${extraToolSub==="lucas"?"on":""}">Lucas 分鏡</button>
-      <button type="button" data-exsub="duties" class="${extraToolSub==="duties"?"on":""}">定時推播</button>
+      <button type="button" data-exsub="duties" class="${extraToolSub==="duties"?"on":""}">全員自動工作</button>
     </div>`;
     if(extraToolSub==="lucas"&&window.OneCorpFeatures){
       body.innerHTML=subBar+window.OneCorpFeatures.lucasStudioHtml(episodes);
       window.OneCorpFeatures.bindLucasStudio(episodes,v=>store.set("episodes",v),renderTools);
     }else if(extraToolSub==="duties"){
       const realDuties=duties.map((d,i)=>({d,i})).filter(({d})=>SERVER_DUTY_IDS.has(d.id));
-      body.innerHTML=subBar+`<div class="card"><h3>後台定時自動工作</h3>
-        <p class="hint">以下 3 位同事接通咗後台定時推播（每日晨早簡報可去「設定」調整；巴士提醒喺「巴士」、模擬倉同到價提醒喺「投資」控制），絕無裝飾開關。</p>
+      body.innerHTML=subBar+`<div class="card"><h3>全公司 11 位 AI 同事自動工作排程</h3>
+        <p class="hint">全部 11 位同事已接通真・自主工作引擎：到時間會真正讀取你嘅數據並用 Gemini 寫出報告、自動建任務卡同推播；撳「即刻做」會即時執行並聯動相關同事。</p>
+        <div class="btn-grid-2" style="margin-bottom:10px">
+          <button type="button" class="primary" id="dutyHeartbeatBtn">一鍵巡公司（檢查異常）</button>
+          <button type="button" id="dutyBoardroomBtn">召開高管會議</button>
+        </div>
         ${realDuties.map(({d,i})=>{const c=byId(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}</small></div>
         <div class="row" style="flex:0 0 auto;align-items:center"><button class="compact-btn" data-run="${i}">即刻做</button>
         <button class="switch ${d.on?"on":""}" data-duty="${i}"><i></i></button></div></div>`}).join("")}</div>`;
+      const dh=$("#dutyHeartbeatBtn");if(dh)dh.onclick=runCompanyHeartbeat;
+      const db=$("#dutyBoardroomBtn");if(db)db.onclick=openBoardroomModal;
       $$("[data-duty]").forEach(b=>b.onclick=()=>{const d=duties[+b.dataset.duty];d.on=!d.on;store.set("duties",duties);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderTools()});
       $$("[data-run]").forEach(b=>b.onclick=()=>runDuty(byId(duties[+b.dataset.run].id)));
     }else{
@@ -3977,6 +4345,8 @@ window.__onecorpMergePendingDrafts=incoming=>{
 };
 window.__onecorpGetWatchSymbols=()=>getAllTrackedSymbols();
 window.__onecorpGetPaperPortfolio=()=>paperPortfolio;
+window.__onecorpGetAgentSnapshot=()=>buildClientAgentSnapshot();
+window.__onecorpMergeAutonomous=(newTasks,newActivities)=>mergeAutonomousData(newTasks,newActivities);
 window.__onecorpSyncEvelynLive=()=>syncEvelynLive({autoTradeIfDue:true,silent:true});
 window.__onecorpMergePendingPaper=incoming=>{
   if(!incoming||typeof incoming!=="object")return false;
@@ -4081,6 +4451,7 @@ window.__onecorpHydrateFromCloud=function(cloudData){
   if(Array.isArray(cloudData.episodes)){episodes=cloudData.episodes;saveLocal("episodes",episodes)}
   if(cloudData.memory&&typeof cloudData.memory==="object"&&!Array.isArray(cloudData.memory)){memorySeed=cloudData.memory;saveLocal("memory",memorySeed)}
   if(Array.isArray(cloudData.agentMemories)){agentMemories=cloudData.agentMemories;saveLocal("agentMemories",agentMemories)}
+  if(Array.isArray(cloudData.activityFeed)){activityFeed=cloudData.activityFeed;saveLocal("activityFeed",activityFeed)}
   if(typeof cloudData.showPlates==="boolean"){
     saveLocal("showPlates",cloudData.showPlates);
     const box=$("#nameplates"),btn=$("#plateToggle");

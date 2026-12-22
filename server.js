@@ -6,6 +6,23 @@ const webpush = require('web-push');
 const { initializeApp, getApps, getApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { GoogleGenAI } = require('@google/genai');
+const { runGeminiUnified } = require('./lib/gemini-adapter');
+const {
+  SHORT_TERM_DEFAULTS,
+  fetchShortTermIndicatorsMap,
+  attachRiskBounds,
+  evaluateHardRiskExits,
+  computeTradingStats,
+  generateFollowSignals,
+  formatIndicatorsForPrompt,
+} = require('./lib/short-term-trader');
+const {
+  AGENT_SPECS,
+  evaluateProactiveTriggers,
+  runMultiAgentHandoff,
+  runAutonomousColleagueJob,
+  runBoardroomMeeting,
+} = require('./lib/autonomous-agents');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -28,6 +45,7 @@ const BLOCKED_PREFIXES = [
   '/firebase.json',
   '/node_modules',
   '/functions',
+  '/lib',
   '/tests',
   '/.git',
   '/.onecorp-runtime',
@@ -69,6 +87,35 @@ function writeRuntimeJson(name, data) {
   fs.renameSync(tmp, file);
 }
 
+function recordAutonomousOutput({ task = null, activity = null } = {}) {
+  try {
+    const store = readRuntimeJson('agent_activity.json', { items: [], lastHeartbeatAt: null });
+    const items = Array.isArray(store.items) ? store.items : [];
+    if (activity && activity.id) {
+      const deduped = items.filter((x) => x && x.id !== activity.id);
+      deduped.unshift(activity);
+      store.items = deduped.slice(0, 80);
+    }
+    store.updatedAt = new Date().toISOString();
+    writeRuntimeJson('agent_activity.json', store);
+
+    if (task || activity) {
+      const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+      if (task && task.id) {
+        const prevTasks = Array.isArray(pending.autonomousTasks) ? pending.autonomousTasks : [];
+        pending.autonomousTasks = [task, ...prevTasks.filter((t) => t && String(t.id) !== String(task.id))].slice(0, 30);
+      }
+      if (activity && activity.id) {
+        const prevActs = Array.isArray(pending.activityFeed) ? pending.activityFeed : [];
+        pending.activityFeed = [activity, ...prevActs.filter((a) => a && a.id !== activity.id)].slice(0, 50);
+      }
+      writeRuntimeJson('pending.json', pending);
+    }
+  } catch (err) {
+    console.warn('recordAutonomousOutput warning:', err?.message || err);
+  }
+}
+
 function loadFirebaseProjectId() {
   try {
     const cfgPath = path.join(ROOT, 'firebase-applet-config.json');
@@ -98,21 +145,7 @@ function getGeminiClient() {
 }
 
 async function runGeminiInteraction(ai, params, timeoutMs = 35000) {
-  let timer = null;
-  try {
-    return await Promise.race([
-      ai.interactions.create(params),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          const err = new Error('AI 處理逾時，請稍後再試。');
-          err.status = 504;
-          reject(err);
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  return runGeminiUnified(ai, params, timeoutMs);
 }
 
 function parseGeminiJson(rawText) {
@@ -1227,11 +1260,15 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           hasAction: { type: 'boolean' },
           enabled: { type: 'boolean' },
           extendedHours: { type: 'boolean' },
-          style: { type: 'string', enum: ['', '穩健', '平衡', '進取'] },
+          style: { type: 'string', enum: ['', '穩健', '平衡', '進取', '短線'] },
           initialCash: { type: 'number' },
           runNow: { type: 'boolean' },
         },
         required: ['hasAction'],
+      },
+      handoffColleagues: {
+        type: 'array',
+        items: { type: 'string', enum: Object.keys(COLLEAGUE_PROFILES) },
       },
       baziProfileAction: {
         type: 'object',
@@ -1375,7 +1412,8 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     `3b. watchAction / holdingAction / paperAction（Evelyn 投資）：\n` +
     `   - 要加入／移除關注股票（例「加 NVDA、TSLA 入關注名單」、「移除 AAPL」）→ 設 watchAction.action="add"/"remove" 同 symbols。\n` +
     `   - 要新增／刪除真實持股解套追蹤（例「我買咗10股NVDA均價125，加落持股」）→ 設 holdingAction。\n` +
-    `   - 要開關模擬倉自動交易、改風格（穩健/平衡/進取）、開關盤前盤後夜盤、設本金、或即刻執行模擬買賣 → 設 paperAction.hasAction=true 並填對應欄位！\n` +
+    `   - 要開關模擬倉自動交易、改風格（穩健/平衡/進取/短線）、開關盤前盤後夜盤、設本金、或即刻執行模擬買賣 → 設 paperAction.hasAction=true 並填對應欄位！\n` +
+    `   - 如果老闆嘅問題明顯涉及跨部門協作（例：買股＋睇預算風險 → ["marcus"]；搵餐廳＋睇交通預算 → ["marcus","nathan"]；壓力失眠＋調整運動 → ["harrison"]；叫幾個同事一齊研究）→ 填入 handoffColleagues（最多 2 位其他同事 id，系統會真正喚醒佢哋接力分析！單純簡單查一件事就留空 []）。\n` +
     `4. busAlertAction（Nathan 新增巴士提醒）：\n` +
     `   - 只要老闆要求新增某個巴士路線定時自動推送 → 設 busAlertAction.create=true，填 route、stopKeyword、directionHint、tripType（朝早返工/出門="morning"，放工收工="evening"，其他="custom"）、startTime、endTime、notifyGapMin、walkMinutes、label、onlyDate/days。\n` +
     `   - 一旦 busAlertAction.create=true，千祈唔好重覆加 calendarActions，亦唔好設 pushAction.send=true。\n` +
@@ -1505,7 +1543,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       const act = { type: 'paper_config' };
       if (typeof pa.enabled === 'boolean') act.enabled = pa.enabled;
       if (typeof pa.extendedHours === 'boolean') act.extendedHours = pa.extendedHours;
-      if (['穩健', '平衡', '進取'].includes(String(pa.style || ''))) act.style = String(pa.style);
+      if (['穩健', '平衡', '進取', '短線'].includes(String(pa.style || ''))) act.style = String(pa.style);
       if (Number(pa.initialCash) >= 100) act.initialCash = Math.round(Number(pa.initialCash) * 100) / 100;
       if (pa.runNow) act.runNow = true;
       if (Object.keys(act).length > 1) actions.push(act);
@@ -2205,6 +2243,56 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       .join('\n')
       .trim();
 
+    let finalText = cleanText || rawText;
+    let handoffLog = [];
+    const requestedRelays = Array.isArray(body.relayColleagues)
+      ? body.relayColleagues
+      : (Array.isArray(plan?.handoffColleagues) ? plan.handoffColleagues : []);
+    const cleanRelays = Array.from(new Set(
+      requestedRelays
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter((id) => id && id !== targetColleagueId && AGENT_SPECS[id])
+    )).slice(0, 2);
+
+    if (body.enableHandoff !== false && cleanRelays.length) {
+      const remSnap = readRuntimeJson('reminders.json', {});
+      const hRes = await runMultiAgentHandoff({
+        ai,
+        leadId: targetColleagueId,
+        leadReport: finalText,
+        relayIds: cleanRelays,
+        userPrompt: effectivePrompt,
+        snapshot: {
+          events: remSnap.events || [],
+          budgetStats: remSnap.budgetStats || null,
+          paperPortfolio: remSnap.paperPortfolio || null,
+          watchSymbols: remSnap.watchSymbols || [],
+          agentMemories: rawAgentMem,
+          contextText,
+        },
+        hkDate: todayIso,
+      }).catch(() => ({ handoffLog: [], combinedAppendix: '' }));
+      if (Array.isArray(hRes.handoffLog) && hRes.handoffLog.length) {
+        handoffLog = hRes.handoffLog;
+        finalText = `${finalText}${hRes.combinedAppendix}`;
+        recordAutonomousOutput({
+          activity: {
+            id: `ho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            colleague: targetColleagueId,
+            colleagueName: activeProfile.name,
+            role: `${activeProfile.name} → ${handoffLog.map((h) => h.name).join(' → ')}`,
+            kind: 'handoff',
+            title: `跨部門接力：${effectivePrompt.slice(0, 36)}`,
+            summary: (finalText.split('\n').find(Boolean) || '').replace(/^結論先行[：:]\s*/, '').slice(0, 110),
+            handoffChain: [activeProfile.name, ...handoffLog.map((h) => h.name)],
+            at: Date.now(),
+            hkDate: todayIso,
+            hkTime: hkTimeStr,
+          },
+        });
+      }
+    }
+
     const hasDirectExecutedAction = actions.some((a) =>
       a && [
         'commute_alert', 'commute_alert_update', 'commute_alert_delete',
@@ -2216,11 +2304,12 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       ].includes(a.type)
     );
     return res.json({
-      text: cleanText || rawText,
+      text: finalText,
       learnedMemories,
       routedColleague: viaSophie ? targetColleagueId : null,
       needsApproval: hasDirectExecutedAction ? false : (typeof plan?.needsApproval === 'boolean' ? plan.needsApproval : false),
       actions,
+      handoffLog,
     });
   } catch (err) {
     const status = Number(err?.status || err?.statusCode) || 502;
@@ -3049,10 +3138,16 @@ app.post('/api/health/sync', requireShortcutToken, (req, res) => {
 
 app.get('/api/shortcut/pending', requireFirebaseAuth, (req, res) => {
   const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+  const actStore = readRuntimeJson('agent_activity.json', { items: [], lastHeartbeatAt: null });
   return res.json({
     drafts: Array.isArray(pending.drafts) ? pending.drafts : [],
     health: pending.health && typeof pending.health === 'object' ? pending.health : {},
     paperPortfolio: pending.paperPortfolio && typeof pending.paperPortfolio === 'object' ? pending.paperPortfolio : null,
+    autonomousTasks: Array.isArray(pending.autonomousTasks) ? pending.autonomousTasks : [],
+    activityFeed: Array.isArray(pending.activityFeed) && pending.activityFeed.length
+      ? pending.activityFeed
+      : (Array.isArray(actStore.items) ? actStore.items.slice(0, 30) : []),
+    lastHeartbeatAt: actStore.lastHeartbeatAt || null,
   });
 });
 
@@ -3060,6 +3155,8 @@ app.post('/api/shortcut/ack', requireFirebaseAuth, (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const draftIds = new Set(Array.isArray(body.draftIds) ? body.draftIds.map(String) : []);
   const healthDates = new Set(Array.isArray(body.healthDates) ? body.healthDates.map(String) : []);
+  const taskIds = new Set(Array.isArray(body.taskIds) ? body.taskIds.map(String) : []);
+  const activityIds = new Set(Array.isArray(body.activityIds) ? body.activityIds.map(String) : []);
 
   const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
   if (Array.isArray(pending.drafts) && draftIds.size) {
@@ -3072,6 +3169,12 @@ app.post('/api/shortcut/ack', requireFirebaseAuth, (req, res) => {
   }
   if (body.ackPaper && pending.paperPortfolio) {
     delete pending.paperPortfolio;
+  }
+  if (Array.isArray(pending.autonomousTasks) && taskIds.size) {
+    pending.autonomousTasks = pending.autonomousTasks.filter((t) => !taskIds.has(String(t.id)));
+  }
+  if (Array.isArray(pending.activityFeed) && activityIds.size) {
+    pending.activityFeed = pending.activityFeed.filter((a) => !activityIds.has(String(a.id)));
   }
   writeRuntimeJson('pending.json', pending);
   return res.json({ ok: true });
@@ -3667,6 +3770,36 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
         .filter((h) => h.alertTarget || h.alertStop || (h.alertBuyLow && h.alertBuyHigh))
     : (Array.isArray(existing.priceAlerts) ? existing.priceAlerts : []);
 
+  const rawSnap = body.agentSnapshot && typeof body.agentSnapshot === 'object' ? body.agentSnapshot : null;
+  const agentSnapshot = rawSnap
+    ? {
+        draftsCount: Math.max(0, Number(rawSnap.draftsCount) || 0),
+        healthSummary: String(rawSnap.healthSummary || '').slice(0, 300),
+        healthMeta: rawSnap.healthMeta && typeof rawSnap.healthMeta === 'object'
+          ? {
+              lowSleepDays: Math.max(0, Math.min(30, Number(rawSnap.healthMeta.lowSleepDays) || 0)),
+              missedWorkoutDays: Math.max(0, Math.min(30, Number(rawSnap.healthMeta.missedWorkoutDays) || 0)),
+            }
+          : {},
+        baziSummary: String(rawSnap.baziSummary || '').slice(0, 260),
+        pendingTasks: Array.isArray(rawSnap.pendingTasks)
+          ? rawSnap.pendingTasks.slice(0, 12).map((t) => ({
+              id: t.id,
+              colleague: String(t.colleague || '').slice(0, 24),
+              colleagueName: String(t.colleagueName || '').slice(0, 32),
+              text: String(t.text || '').slice(0, 80),
+              at: Number(t.at) || 0,
+            }))
+          : [],
+        agentMemories: Array.isArray(rawSnap.agentMemories)
+          ? rawSnap.agentMemories.slice(0, 24).map((m) => ({
+              category: String(m?.category || '習慣').slice(0, 16),
+              text: String(m?.text || '').slice(0, 120),
+            }))
+          : [],
+      }
+    : (existing.agentSnapshot && typeof existing.agentSnapshot === 'object' ? existing.agentSnapshot : {});
+
   writeRuntimeJson('reminders.json', {
     events,
     duties,
@@ -3676,6 +3809,7 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, (req, res) => {
     morningBriefing,
     budgetStats,
     priceAlerts,
+    agentSnapshot,
     sent: existing.sent && typeof existing.sent === 'object' ? existing.sent : {},
     lastExternalCronAt: existing.lastExternalCronAt || null,
     lastInternalTickAt: existing.lastInternalTickAt || null,
@@ -3710,6 +3844,199 @@ app.get('/api/push/status', requireFirebaseAuth, (req, res) => {
     lastExternalCronAt: lastExt,
     externalCronActive,
   });
+});
+
+/* ---- 5a. Autonomous Agent Engine, Live Activity Feed, Boardroom & Evelyn Short-Term Scanner ---- */
+function buildCompanySnapshotFromState(state = {}, overrides = {}) {
+  const snap = state.agentSnapshot && typeof state.agentSnapshot === 'object' ? state.agentSnapshot : {};
+  return {
+    events: Array.isArray(overrides.events) ? overrides.events : (Array.isArray(state.events) ? state.events : []),
+    budgetStats: overrides.budgetStats || state.budgetStats || null,
+    paperPortfolio: overrides.paperPortfolio || state.paperPortfolio || null,
+    watchSymbols: Array.isArray(overrides.watchSymbols) ? overrides.watchSymbols : (Array.isArray(state.watchSymbols) ? state.watchSymbols : []),
+    draftsCount: Number.isFinite(Number(overrides.draftsCount)) ? Number(overrides.draftsCount) : (Number(snap.draftsCount) || 0),
+    healthSummary: overrides.healthSummary || snap.healthSummary || '',
+    healthMeta: overrides.healthMeta || snap.healthMeta || {},
+    baziSummary: overrides.baziSummary || snap.baziSummary || '',
+    pendingTasks: Array.isArray(overrides.pendingTasks) ? overrides.pendingTasks : (Array.isArray(snap.pendingTasks) ? snap.pendingTasks : []),
+    agentMemories: Array.isArray(overrides.agentMemories) ? overrides.agentMemories : (Array.isArray(snap.agentMemories) ? snap.agentMemories : []),
+    contextText: String(overrides.contextText || '').slice(0, 1800),
+  };
+}
+
+app.get('/api/agent/activity', requireFirebaseAuth, (req, res) => {
+  const store = readRuntimeJson('agent_activity.json', { items: [], lastHeartbeatAt: null });
+  return res.json({
+    ok: true,
+    items: Array.isArray(store.items) ? store.items.slice(0, 50) : [],
+    lastHeartbeatAt: store.lastHeartbeatAt || null,
+    specs: Object.values(AGENT_SPECS).map((s) => ({
+      id: s.id,
+      name: s.name,
+      role: s.role,
+      mission: s.mission,
+      defaultSchedule: s.defaultSchedule,
+      defaultOn: s.defaultOn,
+    })),
+  });
+});
+
+app.post('/api/agent/run-duty', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const colleagueId = String(body.colleague || '').trim().toLowerCase();
+  if (!AGENT_SPECS[colleagueId]) {
+    return res.status(400).json({ error: '未知同事代號。' });
+  }
+  const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const state = readRuntimeJson('reminders.json', {});
+  const snapshot = buildCompanySnapshotFromState(state, body.snapshot || {});
+  const ai = getGeminiClient();
+  const spec = AGENT_SPECS[colleagueId];
+  const handoffTo = body.withHandoff !== false ? spec.handoffOnAnomaly : [];
+  try {
+    const out = await runAutonomousColleagueJob({
+      ai,
+      colleagueId,
+      customPrompt: typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 1200) : '',
+      triggerKind: 'manual_autonomous',
+      handoffTo,
+      snapshot,
+      hkDate,
+    });
+    recordAutonomousOutput(out);
+    if (body.pushNotify && out.activity) {
+      dispatchWebPush({
+        title: `${spec.name} 自動工作完成`,
+        body: out.activity.summary,
+        url: '/?view=tasks',
+      }).catch(() => {});
+    }
+    return res.json({ ok: true, ...out });
+  } catch (err) {
+    console.error('Agent run-duty error:', colleagueId, err?.message || err);
+    return res.status(502).json({ error: err?.message || '執行同事自動工作失敗。' });
+  }
+});
+
+app.post('/api/agent/heartbeat', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+  const snapshot = buildCompanySnapshotFromState(state, body.snapshot || {});
+  const ai = getGeminiClient();
+  const sentMap = state.sent && typeof state.sent === 'object' ? { ...state.sent } : {};
+
+  try {
+    const results = [];
+    // 1. Evaluate proactive anomaly triggers
+    const triggers = evaluateProactiveTriggers(snapshot, body.force ? {} : sentMap, hkDate, Date.now());
+    for (const trig of triggers.slice(0, 2)) {
+      const out = await runAutonomousColleagueJob({
+        ai,
+        colleagueId: trig.colleague,
+        customPrompt: trig.prompt,
+        customTitle: trig.title,
+        triggerKind: 'proactive',
+        handoffTo: trig.handoffTo,
+        snapshot,
+        hkDate,
+      });
+      recordAutonomousOutput(out);
+      sentMap[trig.key] = Date.now();
+      results.push(out);
+    }
+
+    // 2. If nothing proactive fired and user triggered manual patrol, run Claire executive patrol + Evelyn quick check
+    if (!results.length) {
+      const leadId = body.focusColleague && AGENT_SPECS[body.focusColleague] ? body.focusColleague : 'claire';
+      const out = await runAutonomousColleagueJob({
+        ai,
+        colleagueId: leadId,
+        triggerKind: 'heartbeat',
+        handoffTo: AGENT_SPECS[leadId].handoffOnAnomaly,
+        snapshot,
+        hkDate,
+      });
+      recordAutonomousOutput(out);
+      results.push(out);
+    }
+
+    const actStore = readRuntimeJson('agent_activity.json', { items: [] });
+    actStore.lastHeartbeatAt = Date.now();
+    writeRuntimeJson('agent_activity.json', actStore);
+    writeRuntimeJson('reminders.json', { ...state, sent: sentMap });
+
+    return res.json({
+      ok: true,
+      ranCount: results.length,
+      tasks: results.map((r) => r.task),
+      activities: results.map((r) => r.activity),
+      lastHeartbeatAt: actStore.lastHeartbeatAt,
+    });
+  } catch (err) {
+    console.error('Agent heartbeat error:', err?.message || err);
+    return res.status(502).json({ error: err?.message || '全公司巡查執行失敗。' });
+  }
+});
+
+app.post('/api/agent/boardroom', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const topic = String(body.topic || '今日全公司高管早會').trim().slice(0, 200);
+  const participants = Array.isArray(body.participants) ? body.participants : [];
+  const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const state = readRuntimeJson('reminders.json', {});
+  const snapshot = buildCompanySnapshotFromState(state, body.snapshot || {});
+  const ai = getGeminiClient();
+
+  try {
+    const meeting = await runBoardroomMeeting({
+      ai,
+      topic,
+      participants,
+      snapshot,
+      hkDate,
+    });
+    recordAutonomousOutput({ task: meeting.task, activity: meeting.activity });
+    return res.json({ ok: true, ...meeting });
+  } catch (err) {
+    console.error('Boardroom meeting error:', err?.message || err);
+    return res.status(502).json({ error: err?.message || '召開高管會議失敗。' });
+  }
+});
+
+app.post('/api/evelyn/short-term-scan', requireFirebaseAuth, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const state = readRuntimeJson('reminders.json', {});
+  const portfolio = body.portfolio && typeof body.portfolio === 'object'
+    ? sanitizePaperPortfolio(body.portfolio)
+    : (state.paperPortfolio ? sanitizePaperPortfolio(state.paperPortfolio) : null);
+  const symsSet = new Set();
+  for (const pos of (portfolio?.positions || [])) symsSet.add(pos.symbol);
+  for (const s of (Array.isArray(body.symbols) ? body.symbols : (Array.isArray(state.watchSymbols) ? state.watchSymbols : []))) {
+    const clean = String(s || '').trim().toUpperCase();
+    if (/^[A-Z0-9.\-]{1,12}$/.test(clean)) symsSet.add(clean);
+  }
+  for (const s of EVELYN_CORE_UNIVERSE) {
+    if (symsSet.size >= 8) break;
+    symsSet.add(s);
+  }
+  const symbols = Array.from(symsSet).slice(0, 8);
+  try {
+    const indicators = await fetchShortTermIndicatorsMap(symbols);
+    const signals = generateFollowSignals(indicators, 6);
+    const stats = computeTradingStats(portfolio);
+    return res.json({
+      ok: true,
+      scannedAt: new Date().toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false }),
+      symbols,
+      indicators,
+      signals,
+      stats,
+    });
+  } catch (err) {
+    console.error('Evelyn short-term scan error:', err?.message || err);
+    return res.status(502).json({ error: err?.message || '短線技術指標掃描失敗。' });
+  }
 });
 
 function buildMorningBriefingPayload(state, hkDate) {
@@ -3869,27 +4196,75 @@ async function runCronChecks({ source = 'external' } = {}) {
       }
     }
 
-    // 2b) Check daily duties reminders (Claire, Ryan, Marcus — dynamically display configured HH:MM)
-    const dutyCopy = {
-      claire: { title: (t) => `Claire 每日簡報（${t}）`, body: '早晨 Alex！今日行程同待批准項目已準備好。', url: '/?view=tasks' },
-      ryan: { title: (t) => `Coach Ryan 習慣 Check（${t}）`, body: '今日運動同 Apple Health 步數點呀？記得打卡！', url: '/?view=tools&tool=fitness' },
-      marcus: { title: (t) => `Marcus 每晚對數（${t}）`, body: '今晚記得睇下今日記帳草稿，確認完先入帳。', url: '/?view=tools&tool=money' },
-    };
+    // 2b) True Autonomous Scheduled Duties for ALL 11 colleagues (real AI analysis + Task Card + Activity Feed + Push)
+    let autonomousRan = 0;
+    const companySnapshot = buildCompanySnapshotFromState(state);
+    const weekdayMap = { '日': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6 };
+    const aiClient = getGeminiClient();
+
     for (const d of duties) {
-      if (!d.on || !dutyCopy[d.id]) continue;
-      const m = String(d.schedule || '').match(/(\d{2}):(\d{2})/);
+      if (!d || !d.on || !AGENT_SPECS[d.id]) continue;
+      const schedStr = String(d.schedule || '');
+      const m = schedStr.match(/(\d{1,2}):(\d{2})/);
       if (!m) continue;
-      const targetHHMM = `${m[1]}:${m[2]}`;
+      const wkMatch = schedStr.match(/每週([日一二三四五六])/);
+      if (wkMatch && weekdayMap[wkMatch[1]] !== hkDayOfWeek) continue;
+
+      const targetHHMM = `${m[1].padStart(2, '0')}:${m[2]}`;
       const targetMin = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
       const diffMin = hkMinOfDay - targetMin;
       const dedupeKey = `duty:${d.id}:${hkDate}`;
-      if (diffMin >= 0 && diffMin <= 10 && !sentMap[dedupeKey]) {
-        const cfg = dutyCopy[d.id];
-        const r = await dispatchWebPush({ title: cfg.title(targetHHMM), body: cfg.body, url: cfg.url });
-        if (r.sent > 0) {
-          sentCount += r.sent;
+      if (diffMin >= 0 && diffMin <= 14 && !sentMap[dedupeKey]) {
+        try {
+          const spec = AGENT_SPECS[d.id];
+          const out = await runAutonomousColleagueJob({
+            ai: aiClient,
+            colleagueId: d.id,
+            triggerKind: 'scheduled',
+            handoffTo: [],
+            snapshot: companySnapshot,
+            hkDate,
+          });
+          recordAutonomousOutput(out);
           sentMap[dedupeKey] = nowUtcMs;
+          autonomousRan++;
+          const r = await dispatchWebPush({
+            title: `${spec.name} 自動完成：${spec.mission}（${targetHHMM}）`,
+            body: out.activity?.summary || `${spec.name} 已提交最新匯報。`,
+            url: '/?view=tasks',
+          });
+          if (r.sent > 0) sentCount += r.sent;
+        } catch (err) {
+          console.error('Autonomous duty error:', d.id, err?.message || err);
         }
+      }
+    }
+
+    // 2c) Proactive Event-Driven Colleague Triggers (Budget alert, stale approvals, health recovery, Evelyn circuit breaker)
+    const proactiveTriggers = evaluateProactiveTriggers(companySnapshot, sentMap, hkDate, nowUtcMs);
+    for (const trig of proactiveTriggers.slice(0, 2)) {
+      try {
+        const out = await runAutonomousColleagueJob({
+          ai: aiClient,
+          colleagueId: trig.colleague,
+          customPrompt: trig.prompt,
+          customTitle: trig.title,
+          triggerKind: 'proactive',
+          handoffTo: trig.handoffTo,
+          snapshot: companySnapshot,
+          hkDate,
+        });
+        recordAutonomousOutput(out);
+        sentMap[trig.key] = nowUtcMs;
+        autonomousRan++;
+        const r = await dispatchWebPush({
+          title: `OneCorp 主動提醒：${trig.title}`,
+          body: out.activity?.summary || trig.title,
+          url: '/?view=tasks',
+        });
+        if (r.sent > 0) sentCount += r.sent;
+      } catch (err) {
+        console.error('Proactive trigger error:', trig.key, err?.message || err);
       }
     }
 
@@ -4034,22 +4409,54 @@ async function runCronChecks({ source = 'external' } = {}) {
       }
     }
 
-    // 5) Evelyn 24/5 automatic virtual paper-trading & live mark-to-market cycle (NO manual tap or approval required)
+    // 5) Evelyn 24/5 automatic virtual paper-trading, short-term deterministic hard risk exits & live mark-to-market cycle
     let paperRan = false;
     let updatedPaper = paperState;
     const usSession = getUsMarketSession(nowUtcMs);
-    if (updatedPaper && updatedPaper.initialCash > 0 && updatedPaper.positions.length && shouldCheckFinnhub) {
+    const shouldCheckPaperQuotes = shouldCheckFinnhub || (updatedPaper?.style === '短線' && usSession.isTradeable);
+    if (updatedPaper && updatedPaper.initialCash > 0 && updatedPaper.positions.length && shouldCheckPaperQuotes) {
       try {
         const liveMark = await markPortfolioLiveQuotes(updatedPaper, [], usSession);
         if (liveMark && liveMark.portfolio) {
-          updatedPaper = liveMark.portfolio;
+          const riskRes = evaluateHardRiskExits(liveMark.portfolio, liveMark.quotes, usSession, nowUtcMs);
+          updatedPaper = riskRes.portfolio;
+          if (riskRes.executedTrades.length) {
+            paperRan = true;
+            const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+            pending.paperPortfolio = updatedPaper;
+            writeRuntimeJson('pending.json', pending);
+
+            const tradeSummary = riskRes.executedTrades
+              .map((t) => `${t.symbol} @ $${t.price.toFixed(2)}（${t.pnl >= 0 ? '+' : ''}$${t.pnl.toFixed(2)}｜${t.exitType}）`)
+              .join('；');
+            recordAutonomousOutput({
+              activity: {
+                id: `risk-${nowUtcMs}-${Math.random().toString(36).slice(2, 6)}`,
+                colleague: 'evelyn',
+                colleagueName: 'Evelyn',
+                role: '投資長·短線風控',
+                kind: 'trade',
+                title: `自動止蝕／止盈觸發（${riskRes.executedTrades.length} 筆）`,
+                summary: tradeSummary.slice(0, 120),
+                at: nowUtcMs,
+                hkDate,
+                hkTime: hkTimeStr.slice(11, 16),
+              },
+            });
+            const r = await dispatchWebPush({
+              title: `Evelyn 硬性風控平倉（${usSession.label}）`,
+              body: `${tradeSummary}｜淨值 US$${riskRes.totalEquity.toFixed(2)}`,
+              url: '/?view=tools&tool=watch',
+            });
+            if (r.sent > 0) sentCount += r.sent;
+          }
         }
       } catch (err) {
         console.warn('Cron Evelyn mark-to-market warning:', err?.message || err);
       }
     }
     const autoDecision = shouldEvelynAutoTrade(updatedPaper, usSession, nowUtcMs);
-    if (autoDecision.shouldRun && !evelynPaperRunning && getGeminiClient()) {
+    if (autoDecision.shouldRun && !evelynPaperRunning && aiClient) {
       evelynPaperRunning = true;
       try {
         const cycle = await runEvelynPaperCycle({
@@ -4073,6 +4480,22 @@ async function runCronChecks({ source = 'external' } = {}) {
           const tradeSummary = cycle.executedTrades.length
             ? cycle.executedTrades.map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`).join('；')
             : `${usSession.label}觀望／維持倉位`;
+          if (cycle.executedTrades.length) {
+            recordAutonomousOutput({
+              activity: {
+                id: `trd-${nowUtcMs}-${Math.random().toString(36).slice(2, 6)}`,
+                colleague: 'evelyn',
+                colleagueName: 'Evelyn',
+                role: `投資長·${updatedPaper.style || '模擬倉'}`,
+                kind: 'trade',
+                title: `Evelyn ${sessTag}自動交易（${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
+                summary: `${tradeSummary}｜淨值 US$${cycle.totalEquity.toFixed(2)}`.slice(0, 120),
+                at: nowUtcMs,
+                hkDate,
+                hkTime: hkTimeStr.slice(11, 16),
+              },
+            });
+          }
           if (cycle.executedTrades.length || !sentMap[`paper:${usSession.usDate}:${usSession.session}`]) {
             const r = await dispatchWebPush({
               title: `Evelyn ${sessTag}自動交易（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
@@ -4099,7 +4522,7 @@ async function runCronChecks({ source = 'external' } = {}) {
       ...(source === 'external' ? { lastExternalCronAt: nowUtcMs } : { lastInternalTickAt: nowUtcMs }),
     };
     writeRuntimeJson('reminders.json', nextState);
-    return { ok: true, source, hkTime: hkTimeStr, checked, busChecked, newsChecked, priceAlertsChecked, paperRan, sent: sentCount };
+    return { ok: true, source, hkTime: hkTimeStr, checked, autonomousRan, busChecked, newsChecked, priceAlertsChecked, paperRan, sent: sentCount };
   } finally {
     cronChecksRunning = false;
   }
@@ -4166,7 +4589,7 @@ function sanitizePaperPortfolio(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const initialCash = Math.max(0, Math.min(10_000_000, Number(src.initialCash) || 0));
   const cash = Number.isFinite(Number(src.cash)) ? Math.max(0, Math.round(Number(src.cash) * 100) / 100) : initialCash;
-  const style = ['穩健', '平衡', '進取'].includes(String(src.style || '')) ? String(src.style) : '平衡';
+  const style = ['穩健', '平衡', '進取', '短線'].includes(String(src.style || '')) ? String(src.style) : '平衡';
   const positions = Array.isArray(src.positions)
     ? src.positions
         .filter((p) => p && /^[A-Z0-9.\-]{1,12}$/.test(String(p.symbol || '').toUpperCase()) && Number(p.shares) > 0)
@@ -4184,6 +4607,13 @@ function sanitizePaperPortfolio(raw) {
             : null,
           priceSource: String(p.priceSource || '').slice(0, 32),
           updatedAt: String(p.updatedAt || '').slice(0, 40),
+          ...(Number(p.stopLoss) > 0 ? { stopLoss: Math.round(Number(p.stopLoss) * 100) / 100 } : {}),
+          ...(Number(p.takeProfit) > 0 ? { takeProfit: Math.round(Number(p.takeProfit) * 100) / 100 } : {}),
+          ...(Number(p.trailingStopPct) > 0 ? { trailingStopPct: Math.round(Number(p.trailingStopPct) * 100) / 100 } : {}),
+          ...(Number(p.peakPrice) > 0 ? { peakPrice: Math.round(Number(p.peakPrice) * 100) / 100 } : {}),
+          ...(Number(p.openedAtMs) > 0 ? { openedAtMs: Number(p.openedAtMs) } : {}),
+          ...(Number(p.maxHoldHours) > 0 ? { maxHoldHours: Number(p.maxHoldHours) } : {}),
+          ...(p.strategyTag ? { strategyTag: String(p.strategyTag).slice(0, 20) } : {}),
         }))
     : [];
   const trades = Array.isArray(src.trades)
@@ -4199,6 +4629,8 @@ function sanitizePaperPortfolio(raw) {
           price: Math.round((Number(t.price) || 0) * 100) / 100,
           reason: String(t.reason || '').slice(0, 200),
           pnl: Number.isFinite(Number(t.pnl)) ? Math.round(Number(t.pnl) * 100) / 100 : null,
+          ...(t.exitType ? { exitType: String(t.exitType).slice(0, 24) } : {}),
+          ...(Number(t.holdHours) > 0 ? { holdHours: Math.round(Number(t.holdHours) * 100) / 100 } : {}),
           session: String(t.session || '').slice(0, 16),
           sessionLabel: String(t.sessionLabel || '').slice(0, 24),
         }))
@@ -4228,6 +4660,9 @@ function sanitizePaperPortfolio(raw) {
     lastSummary: String(src.lastSummary || '').slice(0, 600),
     quotesUpdatedAt: String(src.quotesUpdatedAt || '').slice(0, 40),
     quotesUpdatedMs: Number(src.quotesUpdatedMs) || 0,
+    circuitBreakerDate: String(src.circuitBreakerDate || '').slice(0, 10),
+    dayDrawdownPct: Number.isFinite(Number(src.dayDrawdownPct)) ? Math.round(Number(src.dayDrawdownPct) * 100) / 100 : 0,
+    lastSignals: Array.isArray(src.lastSignals) ? src.lastSignals.slice(0, 6) : [],
   };
 }
 
@@ -4269,35 +4704,48 @@ function shouldEvelynAutoTrade(paperState, usSession, nowUtcMs = Date.now()) {
   if (!sessionAllowed) {
     return { shouldRun: false, reason: `${usSession.label}休市中` };
   }
+  const hkDate = new Date(nowUtcMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  if (paperState.circuitBreakerDate === hkDate && (!paperState.positions || !paperState.positions.length)) {
+    return { shouldRun: false, reason: '單日虧損熔斷保護中（今日暫停新開倉）' };
+  }
+  const isShort = paperState.style === '短線';
   const lastMs = Number(paperState.lastRunMs || 0);
   const elapsedMs = lastMs > 0 ? Math.max(0, nowUtcMs - lastMs) : Infinity;
   const sessionKey = `${usSession.usDate}:${usSession.session}`;
 
-  // 1) Empty positions with cash -> open initial positions immediately (10-min anti-loop guard)
-  if ((!paperState.positions || paperState.positions.length === 0) && paperState.cash >= 100 && elapsedMs >= 10 * 60 * 1000) {
-    return { shouldRun: true, reason: '首次自動建倉' };
+  // 1) Empty positions with cash -> open initial positions (5-min guard for short-term, 10-min for others)
+  const emptyGuardMs = (isShort ? 5 : 10) * 60 * 1000;
+  if ((!paperState.positions || paperState.positions.length === 0) && paperState.cash >= 100 && elapsedMs >= emptyGuardMs) {
+    return { shouldRun: true, reason: isShort ? '短線首次自動建倉' : '首次自動建倉' };
   }
   // 2) Entered a new trading session (Pre -> Regular -> After -> Overnight)
-  if (paperState.lastSessionKey !== sessionKey && elapsedMs >= 25 * 60 * 1000) {
-    return { shouldRun: true, reason: `進入${usSession.label}自動巡盤` };
+  if (paperState.lastSessionKey !== sessionKey && elapsedMs >= (isShort ? 8 : 25) * 60 * 1000) {
+    return { shouldRun: true, reason: `進入${usSession.label}${isShort ? '短線' : ''}自動巡盤` };
   }
-  // 3) Significant intraday / position move trigger (>= +8% take-profit, <= -5% stop-loss, or >= 4.5% daily swing)
-  if (elapsedMs >= 20 * 60 * 1000 && Array.isArray(paperState.positions)) {
+  // 3) Significant intraday / position move trigger (tighter thresholds in 短線 mode)
+  const moveGuardMs = (isShort ? 5 : 20) * 60 * 1000;
+  if (elapsedMs >= moveGuardMs && Array.isArray(paperState.positions)) {
+    const tpTrig = isShort ? 2.8 : 8.0;
+    const slTrig = isShort ? -1.6 : -5.0;
+    const swingTrig = isShort ? 2.5 : 4.5;
     for (const pos of paperState.positions) {
       const avg = Number(pos.avgCost) || 0;
       const px = Number(pos.lastPrice) || 0;
       const posRet = avg > 0 && px > 0 ? ((px - avg) / avg) * 100 : 0;
       const dayChg = Math.abs(Number(pos.dayChangePct) || 0);
-      if (posRet >= 8 || posRet <= -5 || dayChg >= 4.5) {
-        return { shouldRun: true, reason: `${pos.symbol} 價格異動自動止盈／風控` };
+      if (posRet >= tpTrig || posRet <= slTrig || dayChg >= swingTrig) {
+        return { shouldRun: true, reason: `${pos.symbol} ${isShort ? '短線' : ''}價格異動自動止盈／風控` };
       }
     }
   }
-  // 4) Regular hourly autonomous patrol while market is active
-  if (elapsedMs >= 60 * 60 * 1000) {
-    return { shouldRun: true, reason: `${usSession.label}定時自動巡盤` };
+  // 4) Regular autonomous patrol while market is active (every ~10 min in 短線 mode during REGULAR/PRE/AFTER, 60 min otherwise)
+  const patrolMin = isShort
+    ? (usSession.session === 'REGULAR' ? SHORT_TERM_DEFAULTS.scanCooldownMin : 15)
+    : 60;
+  if (elapsedMs >= patrolMin * 60 * 1000) {
+    return { shouldRun: true, reason: `${usSession.label}${isShort ? '短線技術指標' : '定時'}自動巡盤` };
   }
-  return { shouldRun: false, reason: '監察中，未到下輪調倉條件' };
+  return { shouldRun: false, reason: isShort ? '短線硬性止蝕守護中，等待下輪技術掃描' : '監察中，未到下輪調倉條件' };
 }
 
 async function markPortfolioLiveQuotes(portfolio, extraSymbols = [], sessionInfo = null) {
@@ -4510,8 +4958,9 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
     throw new Error('暫時未能取得有效美股實時／延長時段報價，請稍後再試。');
   }
 
-  const nowHk = new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' });
-  const nowHkTime = new Date().toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false });
+  const nowMs = Date.now();
+  const nowHk = new Date(nowMs).toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' });
+  const nowHkTime = new Date(nowMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false });
   for (const pos of p.positions) {
     if (quotes[pos.symbol]) {
       pos.lastPrice = quotes[pos.symbol].price;
@@ -4522,16 +4971,30 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
     }
   }
 
-  const newsHeadlines = [];
-  if (fhKey) {
-    const newsSyms = symbols.slice(0, 4);
-    const newsResults = await Promise.allSettled(newsSyms.map((s) => fetchFinnhubCompanyNews(s, fhKey, 4)));
-    newsResults.forEach((res) => {
-      if (res.status === 'fulfilled' && Array.isArray(res.value)) {
-        res.value.slice(0, 2).forEach((n) => newsHeadlines.push(`[${n.symbol}] ${n.headline}`));
+  // 1) Fetch real K-line technical indicators (EMA9/21, RSI14, MACD, VWAP, ATR, Volume Surge) & news in parallel
+  const [indicatorsMap, newsHeadlines] = await Promise.all([
+    fetchShortTermIndicatorsMap(symbols).catch(() => ({})),
+    (async () => {
+      const headlines = [];
+      if (fhKey) {
+        const newsSyms = symbols.slice(0, 4);
+        const newsResults = await Promise.allSettled(newsSyms.map((s) => fetchFinnhubCompanyNews(s, fhKey, 4)));
+        newsResults.forEach((res) => {
+          if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+            res.value.slice(0, 2).forEach((n) => headlines.push(`[${n.symbol}] ${n.headline}`));
+          }
+        });
       }
-    });
-  }
+      return headlines;
+    })(),
+  ]);
+
+  // 2) Run deterministic Hard Risk Exits first (Stop-Loss / Trailing Stop / Take-Profit / Time-Stop / Circuit Breaker)
+  const riskCheck = evaluateHardRiskExits(p, quotes, activeSession, nowMs);
+  Object.assign(p, riskCheck.portfolio);
+  const executedTrades = [...riskCheck.executedTrades];
+  const circuitBreakerActive = Boolean(riskCheck.circuitBreakerTriggered || p.circuitBreakerDate === hkDate);
+  const isShort = p.style === '短線';
 
   const decisionSchema = {
     type: 'object',
@@ -4546,6 +5009,8 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
             symbol: { type: 'string' },
             amountUsd: { type: 'number' },
             sellPercent: { type: 'number' },
+            stopLoss: { type: 'number' },
+            takeProfit: { type: 'number' },
             reason: { type: 'string' },
           },
           required: ['action', 'symbol', 'reason'],
@@ -4556,30 +5021,41 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
   };
 
   const posText = p.positions.length
-    ? p.positions.map((x) => `${x.symbol}: ${x.shares}股, 均價$${x.avgCost}, 現價$${x.lastPrice}`).join('\n')
+    ? p.positions
+        .map((x) => {
+          const ret = x.avgCost > 0 ? (((x.lastPrice - x.avgCost) / x.avgCost) * 100).toFixed(1) : '0.0';
+          return `${x.symbol}: ${x.shares}股, 均價$${x.avgCost}, 現價$${x.lastPrice} (${Number(ret) >= 0 ? '+' : ''}${ret}%)${x.stopLoss ? `, 止蝕$${x.stopLoss}` : ''}${x.takeProfit ? `, 目標$${x.takeProfit}` : ''}`;
+        })
+        .join('\n')
     : '（目前空倉）';
   const quoteText = quotedList
     .map((q) => `${q.symbol}: US$${q.price}（變動 ${q.changePct >= 0 ? '+' : ''}${q.changePct}%｜${q.source}）`)
     .join('\n');
+  const techText = formatIndicatorsForPrompt(indicatorsMap);
 
   const promptText =
     `日期：${hkDate}｜美股時段：${activeSession.label}（${activeSession.etTime}）｜風格：${p.style}\n` +
-    `起始資金：US$${p.initialCash.toFixed(2)}｜可用現金：US$${p.cash.toFixed(2)}\n` +
+    `起始資金：US$${p.initialCash.toFixed(2)}｜可用現金：US$${p.cash.toFixed(2)}｜今日回撤：${riskCheck.dayDrawdownPct >= 0 ? '+' : ''}${riskCheck.dayDrawdownPct}%\n` +
+    (circuitBreakerActive ? '【單日虧損熔斷已啟動】：今日嚴禁新開 BUY 倉位，只可管理現有持倉減倉或觀望！\n' : '') +
     `現有模擬持股：\n${posText}\n\n` +
     `即時真價（含盤前／盤中／盤後／夜盤延長時段）：\n${quoteText}\n\n` +
+    (techText ? `真實 K 線技術指標（EMA9/21、RSI14、MACD、VWAP、量比、支撐阻力）：\n${techText}\n\n` : '') +
     (newsHeadlines.length ? `最新新聞焦點：\n${newsHeadlines.join('\n')}\n\n` : '') +
     '老闆已授權你於盤前、盤中、盤後及夜盤 24/5 全自動執行模擬買賣（無需等待批准；若成績理想老闆會真人跟單）。\n' +
     '請以投資長 Evelyn 身份決定今輪模擬倉操作（最多 2 筆買賣，若冇好機會可回傳 orders: [] 觀望）：\n' +
+    '- 風格「短線」：嚴格依據技術指標（EMA9>EMA21＋站穩VWAP＋MACD放大／放量突破，或 RSI<=32 超賣反彈），快進快出！單隻上限 30% 總資產，每筆 BUY 必須設定合理 stopLoss（約 -1.8%~-2.5%）與 takeProfit（R:R >= 1.8），RSI>=72 切忌追高，遇動能轉弱果斷止盈／減倉；\n' +
     '- 風格「穩健」：偏重 SPY/QQQ/大型龍頭，單隻上限約 25% 總資產；\n' +
     '- 風格「平衡」：龍頭＋增長股分散配置，單隻上限約 35%；\n' +
     '- 風格「進取」：集中強勢股捕捉趨勢與盤前／盤後業績異動，單隻上限約 45%。\n' +
     '- BUY 請填 amountUsd（不可超過可用現金）；SELL 請填 sellPercent（1–100，只可賣現有持股）。\n' +
-    '- 若目前空倉且有充裕現金，請建立 1–2 隻核心倉位起步。\n' +
-    '- 用極精簡香港繁體中文交代 summary（1–2 句）同每筆 reason（15–30 字內，唔好作虛假價格）。';
+    '- 若目前空倉、未觸發熔斷且有充裕現金與達標技術訊號，請建立 1–2 隻倉位起步。\n' +
+    '- 用極精簡香港繁體中文交代 summary（1–2 句，提及關鍵技術面如 VWAP/RSI/EMA）同每筆 reason（15–35 字內，唔好作虛假價格）。';
 
   const interaction = await runGeminiInteraction(ai, {
     model: 'gemini-helium',
-    system_instruction: '你係 OneCorp 投資長 Evelyn，全權自動管理老闆 Alex 嘅 24/5 模擬投資實戰倉（支援盤前、盤中、盤後、夜盤），以追求高勝率同穩健正回報為目標，只用真實報價並回傳嚴格 JSON。',
+    system_instruction: isShort
+      ? '你係 OneCorp 投資長 Evelyn，專精美股短線動能與波段交易（結合 VWAP、EMA9/21、RSI、MACD、量比與嚴格止蝕風控），全權管理老闆 Alex 嘅 24/5 模擬實戰倉，只用真實報價與指標並回傳嚴格 JSON。'
+      : '你係 OneCorp 投資長 Evelyn，全權自動管理老闆 Alex 嘅 24/5 模擬投資實戰倉（支援盤前、盤中、盤後、夜盤），以追求高勝率同穩健正回報為目標，只用真實報價並回傳嚴格 JSON。',
     input: promptText,
     response_format: { type: 'text', mime_type: 'application/json', schema: decisionSchema },
     generation_config: { thinking_level: 'low' },
@@ -4588,14 +5064,19 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
 
   const decision = parseGeminiJson(interaction?.output_text || '{}');
   const orders = Array.isArray(decision.orders) ? decision.orders.slice(0, 3) : [];
-  const executedTrades = [];
-  const maxSingleRatio = p.style === '穩健' ? 0.30 : p.style === '進取' ? 0.50 : 0.38;
+  const maxSingleRatio = p.style === '短線'
+    ? SHORT_TERM_DEFAULTS.maxSingleRatio
+    : p.style === '穩健'
+      ? 0.30
+      : p.style === '進取'
+        ? 0.50
+        : 0.38;
 
   for (const ord of orders) {
     const sym = String(ord.symbol || '').trim().toUpperCase();
     const q = quotes[sym];
     if (!q || !(q.price > 0)) continue;
-    const reason = String(ord.reason || '按市況調整倉位').trim().slice(0, 180);
+    const reason = String(ord.reason || '按技術面與市況調整倉位').trim().slice(0, 180);
 
     if (ord.action === 'SELL') {
       const idx = p.positions.findIndex((x) => x.symbol === sym);
@@ -4606,13 +5087,14 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
       if (!(sellShares > 0)) continue;
       const proceeds = Math.round(sellShares * q.price * 100) / 100;
       const pnl = Math.round((q.price - pos.avgCost) * sellShares * 100) / 100;
+      const holdHours = pos.openedAtMs ? Math.round(Math.max(0.1, (nowMs - pos.openedAtMs) / 3600000) * 100) / 100 : undefined;
       p.cash = Math.round((p.cash + proceeds) * 100) / 100;
       if (sellShares >= pos.shares - 0.0001) {
         p.positions.splice(idx, 1);
       } else {
         pos.shares = Math.round((pos.shares - sellShares) * 10000) / 10000;
         pos.lastPrice = q.price;
-        pos.updatedAt = nowHk;
+        pos.updatedAt = nowHkTime;
       }
       const tr = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -4623,12 +5105,14 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
         price: q.price,
         reason,
         pnl,
+        ...(holdHours ? { holdHours } : {}),
         session: activeSession.session,
-        sessionLabel: activeSession.label,
+        sessionLabel: isShort ? `${activeSession.label}·短線` : activeSession.label,
       };
       p.trades.unshift(tr);
       executedTrades.push(tr);
     } else if (ord.action === 'BUY') {
+      if (circuitBreakerActive) continue;
       const currentEquity = p.cash + p.positions.reduce((s, x) => s + x.shares * x.lastPrice, 0);
       const existing = p.positions.find((x) => x.symbol === sym);
       const existingVal = existing ? existing.shares * q.price : 0;
@@ -4641,6 +5125,14 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
       const actualCost = Math.round(buyShares * q.price * 100) / 100;
       if (actualCost > p.cash + 0.01) continue;
       p.cash = Math.max(0, Math.round((p.cash - actualCost) * 100) / 100);
+      const ind = indicatorsMap[sym] || null;
+      const ordStop = Number(ord.stopLoss) > 0 && Number(ord.stopLoss) < q.price && Number(ord.stopLoss) >= q.price * 0.92
+        ? Math.round(Number(ord.stopLoss) * 100) / 100
+        : 0;
+      const ordTp = Number(ord.takeProfit) > q.price && Number(ord.takeProfit) <= q.price * 1.35
+        ? Math.round(Number(ord.takeProfit) * 100) / 100
+        : 0;
+
       if (existing) {
         const totShares = Math.round((existing.shares + buyShares) * 10000) / 10000;
         existing.avgCost = Math.round(((existing.shares * existing.avgCost + actualCost) / totShares) * 100) / 100;
@@ -4650,8 +5142,10 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
         existing.dayChangePct = Number.isFinite(Number(q.changePct)) ? q.changePct : 0;
         existing.priceSource = q.source || '實時報價';
         existing.updatedAt = nowHkTime;
+        const bounded = attachRiskBounds({ ...existing, ...(ordStop ? { stopLoss: ordStop } : {}), ...(ordTp ? { takeProfit: ordTp } : {}) }, p.style, ind, nowMs);
+        Object.assign(existing, bounded);
       } else {
-        p.positions.push({
+        const newPos = attachRiskBounds({
           symbol: sym,
           shares: buyShares,
           avgCost: q.price,
@@ -4660,7 +5154,10 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
           dayChangePct: Number.isFinite(Number(q.changePct)) ? q.changePct : 0,
           priceSource: q.source || '實時報價',
           updatedAt: nowHkTime,
-        });
+          ...(ordStop ? { stopLoss: ordStop } : {}),
+          ...(ordTp ? { takeProfit: ordTp } : {}),
+        }, p.style, ind, nowMs);
+        p.positions.push(newPos);
       }
       const tr = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -4672,13 +5169,16 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
         reason,
         pnl: null,
         session: activeSession.session,
-        sessionLabel: activeSession.label,
+        sessionLabel: isShort ? `${activeSession.label}·短線` : activeSession.label,
       };
       p.trades.unshift(tr);
       executedTrades.push(tr);
     }
   }
 
+  const followSignals = generateFollowSignals(indicatorsMap, 5);
+  const stats = computeTradingStats(p);
+  p.lastSignals = followSignals;
   p.trades = p.trades.slice(0, 120);
   const holdingsValue = Math.round(p.positions.reduce((s, x) => s + x.shares * x.lastPrice, 0) * 100) / 100;
   const totalEquity = Math.round((p.cash + holdingsValue) * 100) / 100;
@@ -4689,13 +5189,13 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
   p.quotesUpdatedMs = p.lastRunMs;
   p.lastSession = activeSession.label;
   p.lastSessionKey = `${activeSession.usDate}:${activeSession.session}`;
-  p.lastSummary = String(decision.summary || (executedTrades.length ? `已完成${activeSession.label}模擬買賣調整。` : `${activeSession.label}觀望，維持現有倉位。`)).slice(0, 500);
+  p.lastSummary = String(decision.summary || (executedTrades.length ? `已完成${activeSession.label}${isShort ? '短線' : ''}模擬買賣調整。` : `${activeSession.label}觀望，維持現有倉位。`)).slice(0, 500);
   const histIdx = p.dailyHistory.findIndex((h) => h.date === hkDate);
   if (histIdx >= 0) p.dailyHistory[histIdx].equity = totalEquity;
   else p.dailyHistory.push({ date: hkDate, equity: totalEquity });
   p.dailyHistory = p.dailyHistory.slice(-90);
 
-  return { portfolio: p, executedTrades, totalEquity, holdingsValue, session: activeSession };
+  return { portfolio: p, executedTrades, totalEquity, holdingsValue, session: activeSession, signals: followSignals, stats };
 }
 
 app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {
@@ -4715,7 +5215,14 @@ app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {
       return res.json({ ok: true, portfolio: null, quotes: {}, session: sessionInfo, autoTradeStarted: false });
     }
     const live = await markPortfolioLiveQuotes(merged, watchSymbols, sessionInfo);
+    const riskCheck = evaluateHardRiskExits(live.portfolio, live.quotes, sessionInfo, Date.now());
+    live.portfolio = riskCheck.portfolio;
     writeRuntimeJson('reminders.json', { ...state, paperPortfolio: live.portfolio });
+    if (riskCheck.executedTrades.length) {
+      const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+      pending.paperPortfolio = live.portfolio;
+      writeRuntimeJson('pending.json', pending);
+    }
 
     let autoTradeStarted = false;
     let autoTradeReason = '';

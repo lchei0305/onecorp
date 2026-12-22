@@ -2847,3 +2847,180 @@ nav{
   color:#cbd5e1;
   font-size:12.5px;
 }
+
+
+/* ---- Autonomous Company Live Feed, Boardroom & Evelyn Short-Term Trading ---- */
+.hq-live-section{margin:12px 0 4px}
+.hq-live-card{
+  background:rgba(20,24,31,.88);
+  border:1px solid rgba(52,224,200,.22);
+  border-radius:16px;
+  padding:12px 14px;
+  backdrop-filter:blur(10px);
+}
+.hq-live-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-bottom:8px;
+}
+.hq-live-title{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  font-size:14.5px;
+  font-weight:800;
+  color:#f1f5f9;
+}
+.hq-live-actions{
+  display:flex;
+  align-items:center;
+  gap:6px;
+}
+.hq-live-pill{
+  padding:5px 10px;
+  min-height:30px;
+  font-size:12px;
+  font-weight:700;
+  border-radius:999px;
+  border:1px solid rgba(52,224,200,.36);
+  background:rgba(20,184,166,.14);
+  color:#5eead4;
+}
+.hq-live-pill.gold{
+  border-color:rgba(227,180,92,.45);
+  background:rgba(227,180,92,.14);
+  color:#f5c66b;
+}
+.hq-live-pill:disabled{opacity:.55}
+.live-feed-list{display:flex;flex-direction:column;gap:7px}
+.live-feed-item{
+  display:flex;
+  align-items:flex-start;
+  gap:9px;
+  width:100%;
+  text-align:left;
+  padding:8px 10px;
+  border-radius:11px;
+  background:rgba(30,36,46,.72);
+  border:1px solid rgba(148,163,184,.16);
+  color:#e2e8f0;
+}
+.live-feed-item:hover{border-color:rgba(52,224,200,.4)}
+.live-feed-body{flex:1;min-width:0}
+.live-feed-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  font-size:12.5px;
+}
+.live-feed-top b{color:#f8fafc}
+.live-feed-time{color:#94a3b8;font-size:11px;white-space:nowrap}
+.live-feed-sum{
+  margin-top:3px;
+  font-size:12.5px;
+  line-height:1.4;
+  color:#cbd5e1;
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
+.live-kind-tag{
+  display:inline-block;
+  padding:1px 6px;
+  border-radius:999px;
+  font-size:10.5px;
+  font-weight:700;
+  margin-left:5px;
+  background:rgba(52,224,200,.14);
+  color:#5eead4;
+}
+.live-kind-tag.proactive{background:rgba(245,158,11,.18);color:#fbbf24}
+.live-kind-tag.boardroom{background:rgba(168,85,247,.2);color:#d8b4fe}
+.live-kind-tag.trade{background:rgba(56,189,248,.18);color:#7dd3fc}
+.ev-risk-line{
+  display:block;
+  font-size:10.5px;
+  color:#94a3b8;
+  margin-top:2px;
+}
+.ev-cb-banner{
+  margin:6px 0 8px;
+  padding:8px 10px;
+  border-radius:10px;
+  background:rgba(239,68,68,.15);
+  border:1px solid rgba(248,113,113,.45);
+  color:#fecaca;
+  font-size:12.5px;
+  font-weight:600;
+}
+.ev-metrics-strip{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:6px;
+  margin:6px 0 8px;
+}
+.ev-metric-mini{
+  background:rgba(15,23,42,.62);
+  border:1px solid rgba(148,163,184,.16);
+  border-radius:10px;
+  padding:6px 8px;
+  text-align:center;
+}
+.ev-metric-mini b{display:block;font-size:13.5px;color:#f1f5f9}
+.ev-metric-mini small{font-size:10.5px;color:#94a3b8}
+.ev-signal-card{
+  padding:8px 10px;
+  border-radius:10px;
+  background:rgba(15,23,42,.66);
+  border:1px solid rgba(52,224,200,.24);
+  margin-top:6px;
+}
+.ev-signal-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  margin-bottom:4px;
+}
+.ev-signal-meta{font-size:11.5px;color:#cbd5e1;line-height:1.45}
+.handoff-box{
+  margin-top:10px;
+  padding:10px 12px;
+  border-radius:12px;
+  background:rgba(20,184,166,.08);
+  border:1px solid rgba(52,224,200,.28);
+}
+.handoff-step{
+  padding:6px 0;
+  border-top:1px solid rgba(148,163,184,.16);
+  font-size:13px;
+  line-height:1.45;
+  color:#e2e8f0;
+}
+.handoff-step:first-of-type{border-top:none}
+.boardroom-member-grid{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  margin:8px 0 10px;
+}
+.boardroom-member-btn{
+  padding:5px 10px;
+  min-height:32px;
+  border-radius:999px;
+  font-size:12.5px;
+  border:1px solid rgba(148,163,184,.28);
+  background:rgba(30,41,59,.55);
+  color:#cbd5e1;
+}
+.boardroom-member-btn.on{
+  border-color:#34e0c8;
+  background:rgba(20,184,166,.22);
+  color:#7ff0d4;
+  font-weight:700;
+}

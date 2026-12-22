@@ -1751,6 +1751,7 @@
     const morningBriefing = getMorningBriefingPrefs();
     const budgetStats = typeof window.__onecorpGetBudgetStats === "function" ? window.__onecorpGetBudgetStats() : null;
     const priceAlerts = typeof window.__onecorpGetPriceAlerts === "function" ? window.__onecorpGetPriceAlerts() : [];
+    const agentSnapshot = typeof window.__onecorpGetAgentSnapshot === "function" ? window.__onecorpGetAgentSnapshot() : null;
     const resp = await apiJson("/api/push/sync-reminders", {
       method: "POST",
       body: {
@@ -1762,6 +1763,7 @@
         morningBriefing,
         budgetStats,
         priceAlerts,
+        ...(agentSnapshot ? { agentSnapshot } : {}),
         forceResetPaper: Boolean(opts && opts.forceResetPaper),
       },
     });
@@ -2772,6 +2774,8 @@
       const newHealth = data.health && typeof data.health === "object" ? data.health : {};
       const healthDates = Object.keys(newHealth);
       const serverPaper = data.paperPortfolio && typeof data.paperPortfolio === "object" ? data.paperPortfolio : null;
+      const newAutoTasks = Array.isArray(data.autonomousTasks) ? data.autonomousTasks : [];
+      const newActivity = Array.isArray(data.activityFeed) ? data.activityFeed : [];
       let mergedCount = 0;
 
       if (newDrafts.length && typeof window.__onecorpMergePendingDrafts === "function") {
@@ -2784,19 +2788,24 @@
       if (serverPaper && typeof window.__onecorpMergePendingPaper === "function") {
         if (window.__onecorpMergePendingPaper(serverPaper)) mergedCount += 1;
       }
+      if ((newAutoTasks.length || newActivity.length) && typeof window.__onecorpMergeAutonomous === "function") {
+        mergedCount += window.__onecorpMergeAutonomous(newAutoTasks, newActivity);
+      }
 
-      if (newDrafts.length || healthDates.length || serverPaper) {
+      if (newDrafts.length || healthDates.length || serverPaper || newAutoTasks.length || newActivity.length) {
         await apiJson("/api/shortcut/ack", {
           method: "POST",
           body: {
             draftIds: newDrafts.map((d) => d.id),
             healthDates,
             ackPaper: Boolean(serverPaper),
+            taskIds: newAutoTasks.map((t) => t.id),
+            activityIds: newActivity.map((a) => a.id),
           },
         });
       }
 
-      if (forceRefresh && typeof window.__onecorpRenderAll === "function") {
+      if ((forceRefresh || mergedCount > 0) && typeof window.__onecorpRenderAll === "function") {
         window.__onecorpRenderAll();
       }
       return mergedCount;
