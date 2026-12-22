@@ -560,16 +560,16 @@ async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
       }catch{}
     }
     const ctrl=typeof AbortController==="function"?new AbortController():null;
-    const timer=ctrl?setTimeout(()=>ctrl.abort(),48000):null;
+    const timer=ctrl?setTimeout(()=>ctrl.abort(),26000):null;
     try{
       const r=await fetch(ep,{method:"POST",headers,body:payload,signal:ctrl?ctrl.signal:undefined});
       if(timer)clearTimeout(timer);
       const data=await r.json().catch(()=>({}));
       if(!r.ok){
-        if((r.status===502||r.status===503||r.status===504||r.status===401)&&attempt===0){
+        if((r.status===502||r.status===503||r.status===401)&&attempt===0){
           lastErr=new Error(data.error||("HTTP "+r.status));
           await warmBackend(true);
-          await new Promise(res=>setTimeout(res,1200));
+          await new Promise(res=>setTimeout(res,900));
           continue;
         }
         const err=new Error(data.error||("Gemini endpoint "+r.status));err.status=r.status;throw err;
@@ -581,18 +581,20 @@ async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
         needsApproval:typeof data.needsApproval==="boolean"?data.needsApproval:null,
         actions:Array.isArray(data.actions)?data.actions:[],
         handoffLog:Array.isArray(data.handoffLog)?data.handoffLog:[],
+        handoffActivity:data.handoffActivity||null,
       };
     }catch(e){
       if(timer)clearTimeout(timer);
       const msg=String(e?.message||"");
-      const isNetFail=e?.name==="AbortError"||/load failed|failed to fetch|networkerror|network request failed/i.test(msg);
+      const isAbort=e?.name==="AbortError";
+      const isNetFail=/load failed|failed to fetch|networkerror|network request failed/i.test(msg);
       if(isNetFail&&attempt===0){
         lastErr=e;
         await warmBackend(true);
-        await new Promise(res=>setTimeout(res,1500));
+        await new Promise(res=>setTimeout(res,1200));
         continue;
       }
-      if(isNetFail){
+      if(isAbort||isNetFail){
         const friendly=new Error("連線逾時或後端剛喚醒中，請確認 4G／Wi-Fi 後等幾秒再試。");
         friendly.cause=e;
         throw friendly;
@@ -1205,9 +1207,47 @@ async function authedPostJson(url,body,timeoutMs=48000){
   if(!r.ok)throw new Error(data.error||("HTTP "+r.status));
   return data;
 }
+function recoverStuckTasks(){
+  if(!Array.isArray(tasks)||!tasks.length)return false;
+  const now=Date.now();
+  let changed=false;
+  for(const t of tasks){
+    if(t&&t.status==="進行中"&&now-(Number(t.at)||0)>65000){
+      t.status="已完成";
+      if(!String(t.report||"").trim()){
+        t.report="結論先行：上次請求連線逾時或於背景中斷，未有收到回覆。\n【建議下一步】\n• 可直接喺下面「對話」輸入框再發出，或重新吩咐同事。";
+      }
+      if(!Array.isArray(t.chatLog)||!t.chatLog.length){
+        t.chatLog=[
+          ...(t.text?[{role:"boss",text:t.text,at:t.at||now}]:[]),
+          {role:"agent",text:t.report,at:now,isError:true},
+        ];
+      }else if(t.chatLog[t.chatLog.length-1]?.role==="boss"){
+        t.chatLog.push({role:"agent",text:"上次連線逾時或中斷，請直接再撳下面發送重試。",at:now,isError:true});
+      }
+      changed=true;
+    }
+  }
+  if(changed)store.set("tasks",tasks);
+  return changed;
+}
+recoverStuckTasks();
 async function createTask(colleague,text,viaSophie,imageAttachment,opts){
   const displayText=String(text||"").trim()||(imageAttachment?"（附上相片／截圖）":"");
-  const task={id:Date.now(),colleague:colleague.id,text:displayText,at:Date.now(),status:"進行中",report:"",feedback:[],chatLog:[],relay:[],handoffLog:[],viaSophie:Boolean(viaSophie)};
+  const nowMs=Date.now();
+  const task={
+    id:nowMs,
+    colleague:colleague.id,
+    text:displayText,
+    at:nowMs,
+    status:"進行中",
+    report:"",
+    feedback:[],
+    chatLog:[{role:"boss",text:displayText,at:nowMs,...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})}],
+    relay:[],
+    handoffLog:[],
+    viaSophie:Boolean(viaSophie),
+  };
   tasks.unshift(task);store.set("tasks",tasks);renderAll();
   let aiRes=null,geminiErr=null;
   try{aiRes=await askGemini(colleague,String(text||"").trim(),viaSophie,imageAttachment,opts)}catch(e){geminiErr=e;console.warn(e)}
@@ -3630,13 +3670,14 @@ function openReport(task,tab){
       ${cards}
       ${extraTool}`;
   }else if(reportTab==="對話"){
-    const turns=(Array.isArray(task.chatLog)&&task.chatLog.length)
+    recoverStuckTasks();
+    const turns=((Array.isArray(task.chatLog)&&task.chatLog.length)
       ? task.chatLog
       : [
-          {role:"agent",text:firstLine||task.report},
+          ...(firstLine||task.report?[{role:"agent",text:firstLine||task.report}]:[]),
           ...(task.feedback||[]).map(f=>({role:"boss",text:f})),
-          ...((task.feedback||[]).length>0?[{role:"agent",text:String(task.report||""),revised:true}]:[])
-        ];
+          ...((task.feedback||[]).length>0&&task.report?[{role:"agent",text:String(task.report||""),revised:true}]:[])
+        ]).filter(turn=>turn&&(String(turn.text||"").trim()||turn.imgPreview));
     const chatBubbles=turns.map((turn,idx)=>{
       if(turn.role==="boss"){
         const imgTag=turn.imgPreview?`<img class="chat-img-thumb" src="${esc(turn.imgPreview)}" alt="附上相片">`:"";
@@ -4437,7 +4478,7 @@ if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.
 window.__onecorpHydrateFromCloud=function(cloudData){
   if(!cloudData||typeof cloudData!=="object")return;
   const saveLocal=(k,v)=>{try{localStorage.setItem("onecorp:"+k,JSON.stringify(v))}catch{}};
-  if(Array.isArray(cloudData.tasks)){tasks=cloudData.tasks;saveLocal("tasks",tasks)}
+  if(Array.isArray(cloudData.tasks)){tasks=cloudData.tasks;recoverStuckTasks();saveLocal("tasks",tasks)}
   if(Array.isArray(cloudData.drafts)){drafts=cloudData.drafts;saveLocal("drafts",drafts)}
   if(Array.isArray(cloudData.expenses)){expenses=cloudData.expenses;saveLocal("expenses",expenses)}
   if(Array.isArray(cloudData.watch)){watch=cloudData.watch;saveLocal("watch",watch)}

@@ -1,4 +1,4 @@
-const CACHE = "onecorp-v98";
+const CACHE = "onecorp-v99";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
