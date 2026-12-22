@@ -21,4 +21,7 @@ assert.strictEqual(r.EMPLOYEES.filter(e => e.female).length, 4, "Claire/Evelyn/V
 const st = r.defaultState();
 assert.strictEqual(st.employee, "claire");
 assert.strictEqual(st.running, false);
+const src = require("fs").readFileSync(require("path").join(__dirname, "..", "secret-room.js"), "utf8");
+assert.ok(src.includes('plant.id = "srPlant"') && src.includes("PLANT_SVG"), "visible potted plant injected");
+assert.ok(src.includes('plant.addEventListener("pointerdown"'), "hotspot is the plant itself");
 console.log("secret-room tests PASS");
