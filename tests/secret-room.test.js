@@ -1,0 +1,24 @@
+"use strict";
+const assert = require("assert");
+const r = require("../secret-room.js");
+// entry: 3s hold, plant corner (top-left) only, short tap elsewhere never opens
+assert.strictEqual(r.HOLD_MS, 3000);
+assert.strictEqual(r.isHotspot(10, 10, 400, 300), true, "plant corner opens after hold");
+assert.strictEqual(r.isHotspot(200, 150, 400, 300), false, "centre tap does not open");
+assert.strictEqual(r.isHotspot(390, 290, 400, 300), false, "bottom-right does not open");
+// content
+assert.strictEqual(r.STOCKS.length, 4, "four stocks");
+assert.strictEqual(r.EMPLOYEES.length, 11, "11 colleagues");
+assert.ok(r.TOOLS.length >= 4 && r.PARTS.includes("腳心") && r.LEVELS.length === 3);
+// appearance follows office look
+const claire = r.EMPLOYEES.find(e => e.id === "claire");
+assert.strictEqual(claire.hair, "#d9b36c", "Claire blonde");
+assert.strictEqual(claire.top, "#2b3a63", "Claire blue suit/bikini colour");
+assert.strictEqual(claire.style, "waves");
+const evelyn = r.EMPLOYEES.find(e => e.id === "evelyn");
+assert.ok(evelyn.glasses && evelyn.style === "bob");
+assert.strictEqual(r.EMPLOYEES.filter(e => e.female).length, 4, "Claire/Evelyn/Victoria/Sophie");
+const st = r.defaultState();
+assert.strictEqual(st.employee, "claire");
+assert.strictEqual(st.running, false);
+console.log("secret-room tests PASS");
