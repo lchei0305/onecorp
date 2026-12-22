@@ -718,6 +718,21 @@ function room(scene){
  coffee.userData.glowLight=coffeeGlowLight;
  coffee.userData.glowHalo=coffeeGlowHalo;
  coffee.userData.steam=coffeeSteam;
+ /* potted plant standing ON the office floor, front-left beside the sofa (3D, in-scene) */
+ const plant=new THREE.Group();plant.name="secretPlant";plant.position.set(-4.25,0,8.15);scene.add(plant);
+ plant.add(cyl(.30,.22,.42,0x8a5a3b,0,.21,0,14,true));
+ plant.add(cyl(.33,.33,.09,0x6e452a,0,.45,0,14,true));
+ plant.add(cyl(.045,.06,.5,0x3d5a2e,0,.68,0,8,true));
+ [[0,1.25,0,.30,.95,0x2f7a4d],[-.34,1.05,.08,.24,.8,0x3f9e63],[.34,1.08,-.05,.24,.82,0x57b877],
+  [-.18,1.35,-.16,.22,.85,0x57b877],[.2,1.4,.14,.22,.9,0x2f7a4d],[0,1.05,.34,.2,.7,0x7cc793]
+ ].forEach(([x,y,z,r,h,c])=>{
+   const leaf=new THREE.Mesh(new THREE.ConeGeometry(r,h,7),mat(c,.85,true));
+   leaf.position.set(x,y,z);leaf.rotation.z=x*-1.1;leaf.rotation.x=z*1.1;leaf.castShadow=true;plant.add(leaf)});
+ const plantHit=new THREE.Mesh(
+   new THREE.BoxGeometry(1.7,2.3,1.7),
+   new THREE.MeshBasicMaterial({transparent:true,opacity:0,depthWrite:false}));
+ plantHit.position.set(0,.95,0);plant.add(plantHit);
+ plant.traverse(o=>{o.userData.secretPlant=true});
  eveningLights(scene,false)}
 
 let office=null,presenter=null,cinemaCtrl=null,officePaused=false;
@@ -1527,6 +1542,7 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
  room(scene);
  const animateWorld=buildOneCorpWorld(scene);
  const coffeeObj=scene.getObjectByName("coffeeMachine");
+ const plantObj=scene.getObjectByName("secretPlant");
  const people={};
  SEATS.forEach(([id,x,z])=>{
    const c=colleagues.find(k=>k.id===id),desk=deskUnit(c);
@@ -1560,7 +1576,7 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    else if(b.dataset.seg==="休息區"){camera.position.set(0,4.9,14.4);camera.lookAt(0,.35,8.15)}
    else{fitHomeCamera()}});
  const ray=new THREE.Raycaster(),ptr=new THREE.Vector2();
- let downAt=0,downX=0,downY=0,coffeeHold=null,coffeeHoldTimer=0,coffeeGlow=0,coffeeSteamUntil=0;
+ let downAt=0,downX=0,downY=0,coffeeHold=null,coffeeHoldTimer=0,coffeeGlow=0,coffeeSteamUntil=0,plantHold=null,plantHoldTimer=0;
  function setPtrXY(cx,cy){
    const r=renderer.domElement.getBoundingClientRect();
    ptr.set(((cx-r.left)/r.width)*2-1,-((cy-r.top)/r.height)*2+1);
@@ -1569,6 +1585,24 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
  function clearCoffeeHold(){
    if(coffeeHoldTimer){clearTimeout(coffeeHoldTimer);coffeeHoldTimer=0}
    coffeeHold=null;
+ }
+ function clearPlantHold(){
+   if(plantHoldTimer){clearTimeout(plantHoldTimer);plantHoldTimer=0}
+   plantHold=null;
+ }
+ function startPlantHold(cx,cy){
+   clearPlantHold();
+   plantHold={start:performance.now(),x:cx,y:cy,fired:false};
+   plantHoldTimer=setTimeout(()=>{
+     if(!plantHold||plantHold.fired)return;
+     plantHold.fired=true;clearPlantHold();
+     window.dispatchEvent(new CustomEvent("onecorp-plant-hold"));
+   },3000);
+ }
+ function hitPlant(cx,cy){
+   if(!plantObj)return false;
+   setPtrXY(cx,cy);ray.setFromCamera(ptr,camera);
+   return ray.intersectObject(plantObj,true).length>0;
  }
  function fireSecretCinema(){
    if(!coffeeHold||coffeeHold.fired)return;
@@ -1592,7 +1626,13 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
  }
  renderer.domElement.addEventListener("contextmenu",e=>{if(coffeeHold)e.preventDefault()});
  renderer.domElement.addEventListener("touchstart",e=>{
-   if(!coffeeObj||!onSecretCinema||e.touches.length!==1)return;
+   if(e.touches.length!==1)return;
+   const pt=e.touches[0];
+   if(hitPlant(pt.clientX,pt.clientY)){
+     e.preventDefault();downAt=Date.now();downX=pt.clientX;downY=pt.clientY;
+     startPlantHold(pt.clientX,pt.clientY);return;
+   }
+   if(!coffeeObj||!onSecretCinema)return;
    if(!canOpenCinema())return;
    const t=e.touches[0];
    setPtrXY(t.clientX,t.clientY);ray.setFromCamera(ptr,camera);
@@ -1603,21 +1643,24 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    }
  },{passive:false});
  renderer.domElement.addEventListener("touchmove",e=>{
-   if(!coffeeHold||!e.touches.length)return;
+   if((!coffeeHold&&!plantHold)||!e.touches.length)return;
    const t=e.touches[0];
-   if(Math.hypot(t.clientX-coffeeHold.x,t.clientY-coffeeHold.y)>28)clearCoffeeHold();
+   if(coffeeHold&&Math.hypot(t.clientX-coffeeHold.x,t.clientY-coffeeHold.y)>28)clearCoffeeHold();
+   if(plantHold&&Math.hypot(t.clientX-plantHold.x,t.clientY-plantHold.y)>28)clearPlantHold();
  },{passive:true});
  renderer.domElement.addEventListener("touchend",()=>{
+   clearPlantHold();
    const wasHolding=Boolean(coffeeHold&&!coffeeHold.fired);
    const elapsed=Date.now()-downAt;
    clearCoffeeHold();
    if(wasHolding&&elapsed<=350)coffeeSteamUntil=performance.now()+2000;
  });
- renderer.domElement.addEventListener("touchcancel",clearCoffeeHold);
+ renderer.domElement.addEventListener("touchcancel",()=>{clearCoffeeHold();clearPlantHold()});
  renderer.domElement.addEventListener("pointerdown",e=>{
    downAt=Date.now();downX=e.clientX;downY=e.clientY;
    if(e.pointerType==="touch")return;
-   clearCoffeeHold();
+   clearCoffeeHold();clearPlantHold();
+   if(hitPlant(e.clientX,e.clientY)){startPlantHold(e.clientX,e.clientY);return}
    if(!coffeeObj||!onSecretCinema)return;
    setPtr(e);ray.setFromCamera(ptr,camera);
    const hitCoffee=ray.intersectObject(coffeeObj,true).length>0;
@@ -1626,14 +1669,15 @@ function initOffice(el,colleagues,onTap,onSecretCinema){
    }
  });
  renderer.domElement.addEventListener("pointermove",e=>{
-   if(e.pointerType==="touch"||!coffeeHold)return;
-   if(Math.hypot(e.clientX-coffeeHold.x,e.clientY-coffeeHold.y)>16)clearCoffeeHold();
+   if(e.pointerType==="touch"||(!coffeeHold&&!plantHold))return;
+   if(coffeeHold&&Math.hypot(e.clientX-coffeeHold.x,e.clientY-coffeeHold.y)>16)clearCoffeeHold();
+   if(plantHold&&Math.hypot(e.clientX-plantHold.x,e.clientY-plantHold.y)>16)clearPlantHold();
  });
- renderer.domElement.addEventListener("pointercancel",clearCoffeeHold);
- renderer.domElement.addEventListener("pointerleave",clearCoffeeHold);
+ renderer.domElement.addEventListener("pointercancel",()=>{clearCoffeeHold();clearPlantHold()});
+ renderer.domElement.addEventListener("pointerleave",()=>{clearCoffeeHold();clearPlantHold()});
  renderer.domElement.addEventListener("pointerup",e=>{
    const fired=Boolean(coffeeHold&&coffeeHold.fired);
-   if(e.pointerType!=="touch")clearCoffeeHold();
+   if(e.pointerType!=="touch"){clearCoffeeHold();clearPlantHold()}
    if(fired)return;
    if(Date.now()-downAt>350||Math.hypot(e.clientX-downX,e.clientY-downY)>16)return;
    setPtr(e);ray.setFromCamera(ptr,camera);
