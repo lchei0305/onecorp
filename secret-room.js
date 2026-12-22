@@ -1,6 +1,6 @@
 "use strict";
-/* Hidden staff room. Entry: long-press (3s) the plant corner (top-left) of
-   the office scene. No label, short tap does nothing. Self-contained:
+/* Hidden staff room. Entry: long-press (3s) the potted plant injected at the top-left of
+   the office scene (the plant element itself is the hotspot). No label, short tap does nothing. Self-contained:
    injects its own overlay only when opened, existing layout untouched. */
 (function () {
   /* Appearance mirrors office3d.js LOOK: same hair/skin/outfit per colleague. */
@@ -167,21 +167,30 @@
     if (overlay) { overlay.remove(); overlay = null; }
   }
 
+  var PLANT_SVG = '<svg viewBox="0 0 80 96" width="100%" height="100%" aria-hidden="true">'
+    + '<polygon points="40,52 14,18 30,14" fill="#2f7a4d"/><polygon points="40,52 30,6 44,16" fill="#3f9e63"/>'
+    + '<polygon points="40,52 52,4 58,24" fill="#2f7a4d"/><polygon points="40,52 68,20 56,34" fill="#57b877"/>'
+    + '<polygon points="40,52 8,34 24,40" fill="#57b877"/><polygon points="40,52 44,16 52,38" fill="#7cc793"/>'
+    + '<polygon points="18,54 62,54 56,90 24,90" fill="#8a5a3b"/><polygon points="18,54 40,54 38,90 24,90" fill="#a06a42"/>'
+    + '<rect x="15" y="48" width="50" height="9" rx="2" fill="#6e452a"/></svg>';
   function bind() {
     var office = document.getElementById("office3d");
-    if (!office) return;
-    function start(e) {
-      var r = office.getBoundingClientRect();
-      var x = (e.clientX || 0) - r.left, y = (e.clientY || 0) - r.top;
-      if (!isHotspot(x, y, r.width, r.height)) return;
-      cancel();
-      holdTimer = setTimeout(open, HOLD_MS);
-    }
+    if (!office || document.getElementById("srPlant")) return;
+    if (getComputedStyle(office).position === "static") office.style.position = "relative";
+    var plant = document.createElement("div");
+    plant.id = "srPlant";
+    plant.innerHTML = PLANT_SVG;
+    plant.style.cssText = "position:absolute;left:3%;top:3%;width:56px;height:67px;z-index:5;cursor:pointer;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;filter:drop-shadow(0 4px 4px rgba(0,0,0,.45))";
+    office.appendChild(plant);
     function cancel() { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } }
-    office.addEventListener("pointerdown", start);
-    ["pointerup", "pointercancel", "pointerleave"].forEach(function (ev) { office.addEventListener(ev, cancel); });
-    office.addEventListener("contextmenu", function (e) { if (holdTimer) e.preventDefault(); });
+    plant.addEventListener("pointerdown", function (e) {
+      e.preventDefault(); e.stopPropagation(); cancel();
+      holdTimer = setTimeout(open, HOLD_MS);
+    });
+    ["pointerup", "pointercancel", "pointerleave"].forEach(function (ev) { plant.addEventListener(ev, cancel); });
+    plant.addEventListener("contextmenu", function (e) { e.preventDefault(); });
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bind);
   else bind();
+  setInterval(bind, 1500); /* re-add plant if office re-render wipes it */
 })();
