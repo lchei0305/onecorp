@@ -1630,22 +1630,25 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   const timeMatches = Array.from(latestTurnText.matchAll(/(?<!\d)(\d{1,2})[:：](\d{2})(?!\d)/g)).map(
     (m) => `${String(Math.min(23, Number(m[1]))).padStart(2, '0')}:${String(Math.min(59, Number(m[2]))).padStart(2, '0')}`
   );
-  if (!busAlertSpec && hasBusWords && timeMatches.length >= 1 && /(?:提醒|通知|推播|推送|報車|彈通知|push)/i.test(latestTurnText)) {
+  if (!busAlertSpec && hasBusWords && timeMatches.length >= 1 && /(?:提醒|提我|通知|推播|推送|報車|彈通知|push)/i.test(latestTurnText)) {
     const rm = latestTurnText.toUpperCase().match(/(?:^|[^0-9A-Z:])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z:])/);
     const fallbackRoute = sanitizeBusRoute((rm && rm[1]) || busRoute);
     if (fallbackRoute) {
       const stopM = latestTurnText.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,10}?)(?:巴士站|總站|站|上車|上巴士)/);
-      const dirM = latestTurnText.match(/(?:往|去|過海往?)\s*([^\s，。,.？?！!班]{2,8})/);
+      const dirM = latestTurnText.match(/(?:往|去|過海往?|返(?!工|屋企|學))\s*([^\s，。,.？?！!班]{2,8})/);
       const isRecurring = /每朝|每日|每天|逢星期|平日|返工日|放工日/.test(latestTurnText);
       const onlyDate = isRecurring
         ? ''
         : (/聽日|聽朝|明天|明早/.test(latestTurnText) ? tomorrowIso : todayIso);
       const gapM = latestTurnText.match(/每\s*(\d{1,2})\s*分鐘/);
+      const isEveningHint = /放工|收工|下班|返屋企/.test(latestTurnText) && !/(?:不是|唔係|並非)放工/.test(latestTurnText);
+      const isMorningHint = /上班|返工|出門|朝早|晨早/.test(latestTurnText);
       busAlertSpec = {
         create: true,
         route: fallbackRoute,
         stopKeyword: busStopKeyword || (stopM ? stopM[1] : ''),
         directionHint: busDirectionHint || (dirM ? dirM[1] : ''),
+        tripType: isEveningHint ? 'evening' : (isMorningHint ? 'morning' : 'custom'),
         startTime: timeMatches[0],
         endTime: timeMatches[1] || '',
         onlyDate,
@@ -1852,8 +1855,10 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     ? { ...plan.busAlertUpdate }
     : null;
   if (!busUpdateSpec && !createdBusAlert) {
+    const hasExplicitEditWord =
+      /(?:不是放工|唔係放工|改做|改為|改返|更正|修改|改時間|暫停|停用|重新開啟|刪除|刪咗|移除|取消)/.test(latestTurnText);
     const looksLikeBusCorrection =
-      /(?:不是放工|唔係放工|上班|返工|出門|放工|收工|改做|改為|更正|改時間|暫停|停用|重新開啟|刪除|取消)/.test(latestTurnText) &&
+      hasExplicitEditWord &&
       (timeMatches.length >= 1 || /巴士|班次|961|提醒|放工前後|上班出門/.test(latestTurnText));
     if (looksLikeBusCorrection) {
       const remChk = readRuntimeJson('reminders.json', { commuteAlerts: [] });
@@ -1865,7 +1870,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
           : (/放工|收工|下班|返屋企/.test(latestTurnText) && !/(?:不是|唔係|並非)放工/.test(latestTurnText) ? 'evening' : '');
         const matchTime = timeMatches[0] || '';
         const rm = latestTurnText.toUpperCase().match(/(?:^|[^0-9A-Z:])([A-Z]{0,2}\d{1,3}[A-Z]{0,2})(?:$|[^0-9A-Z:])/);
-        if (isDelete || wantedTrip || /暫停|停用|改做|改為/.test(latestTurnText)) {
+        if (isDelete || wantedTrip || /暫停|停用|改做|改為|改返|修改|更正/.test(latestTurnText)) {
           busUpdateSpec = {
             action: isDelete ? 'delete' : 'update',
             route: rm ? sanitizeBusRoute(rm[1]) : '',
@@ -1888,19 +1893,39 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     const targetMatchTime = /^\d{1,2}:\d{2}$/.test(String(busUpdateSpec.matchTime || '').trim())
       ? String(busUpdateSpec.matchTime).trim().replace(/^(\d):/, '0$1:')
       : (timeMatches[0] || '');
+    const toMins = (hhmm) => {
+      const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+      return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
+    };
+    const isTimeCompatible = (alert) => {
+      if (!targetMatchTime) return true;
+      const t1 = toMins(targetMatchTime);
+      const t2 = toMins(alert?.offWorkTime);
+      if (t1 === null || t2 === null) return true;
+      const diff = Math.abs(t1 - t2);
+      return Math.min(diff, 1440 - diff) <= 120;
+    };
+    const mentionedDir = (latestTurnText.match(/(?:往|去|過海往?|返(?!工|屋企|學))\s*([^\s，。,.？?！!班]{2,6})/) || [])[1] || '';
+    const isDirectionCompatible = (alert) => {
+      if (!mentionedDir || !alert?.destName) return true;
+      const hay = `${alert.destName} ${alert.label || ''} ${alert.stopName || ''}`;
+      if (hay.includes(mentionedDir)) return true;
+      // Avoid matching opposite direction (e.g., 屯門 vs 灣仔) when user didn't specify targetId
+      return false;
+    };
 
     let matchIdx = -1;
     if (targetId) matchIdx = prevAlerts.findIndex((a) => a && a.id === targetId);
     if (matchIdx < 0 && targetRoute && targetMatchTime) {
-      matchIdx = prevAlerts.findIndex((a) => a && a.route === targetRoute && a.offWorkTime === targetMatchTime);
+      matchIdx = prevAlerts.findIndex((a) => a && a.route === targetRoute && a.offWorkTime === targetMatchTime && isDirectionCompatible(a));
     }
     if (matchIdx < 0 && targetMatchTime) {
-      matchIdx = prevAlerts.findIndex((a) => a && a.offWorkTime === targetMatchTime);
+      matchIdx = prevAlerts.findIndex((a) => a && a.offWorkTime === targetMatchTime && isDirectionCompatible(a));
     }
     if (matchIdx < 0 && targetRoute) {
-      matchIdx = prevAlerts.findIndex((a) => a && a.route === targetRoute);
+      matchIdx = prevAlerts.findIndex((a) => a && a.route === targetRoute && isTimeCompatible(a) && isDirectionCompatible(a));
     }
-    if (matchIdx < 0 && prevAlerts.length === 1) {
+    if (matchIdx < 0 && prevAlerts.length === 1 && isTimeCompatible(prevAlerts[0]) && isDirectionCompatible(prevAlerts[0])) {
       matchIdx = 0;
     }
 
