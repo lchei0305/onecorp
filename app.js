@@ -2253,11 +2253,36 @@ function bindVanceBazi(refresh){
     showSentToast(mode==="daily"?"✓ 已發出給 Master Vance 算運程":"✓ 已發出給 Master Vance 排八字");
     if(st)st.textContent=mode==="daily"?"✓ 已發出請求！Master Vance 推算緊流日干支與今日運程…":"✓ 已發出請求！Master Vance 排緊四柱八字並撰寫命理詳批…";
     try{
-      const headers={"Content-Type":"application/json"};
-      if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
-      const r=await fetchWithTimeout("/api/vance/bazi",{method:"POST",headers,body:JSON.stringify({mode,birthDate,birthHour:birthHour===""?null:Number(birthHour),gender,targetDate,question})},45000);
-      const data=await r.json().catch(()=>({}));
-      if(!r.ok||!data.ok)throw new Error(data.error||("HTTP "+r.status));
+      let data=null,lastErr=null;
+      for(let attempt=0;attempt<2;attempt++){
+        try{
+          const headers={"Content-Type":"application/json"};
+          if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(attempt>0);if(tok)headers.Authorization="Bearer "+tok}
+          const r=await fetchWithTimeout("/api/vance/bazi",{method:"POST",headers,body:JSON.stringify({mode,birthDate,birthHour:birthHour===""?null:Number(birthHour),gender,targetDate,question})},35000);
+          const j=await r.json().catch(()=>({}));
+          if(!r.ok||!j.ok){
+            if((r.status===502||r.status===503||r.status===401)&&attempt===0){
+              lastErr=new Error(j.error||("HTTP "+r.status));
+              await warmBackend(true);
+              await new Promise(res=>setTimeout(res,900));
+              continue;
+            }
+            throw new Error(j.error||("HTTP "+r.status));
+          }
+          data=j;
+          break;
+        }catch(err){
+          lastErr=err;
+          const isNet=/load failed|failed to fetch|networkerror|network request failed/i.test(String(err?.message||""));
+          if(isNet&&attempt===0){
+            await warmBackend(true);
+            await new Promise(res=>setTimeout(res,1200));
+            continue;
+          }
+          throw err;
+        }
+      }
+      if(!data)throw lastErr||new Error("未能取得 Master Vance 推算結果");
       if(data.chart)baziProfile.lastChart=data.chart;
       if(mode==="daily"&&data.daily){
         baziProfile.lastDaily=data.daily;
