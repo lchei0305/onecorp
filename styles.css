@@ -2979,3 +2979,13 @@ nav{
   color:#7ff0d4;
   font-weight:700;
 }
+
+/* Lam 2026-12-22: iPhone 18 Pro safe-area, no page zoom, chat scroll-to-bottom */
+html{touch-action:manipulation}
+body{padding-top:calc(30px + env(safe-area-inset-top))}
+.rf-shell{padding-top:calc(max(env(safe-area-inset-top,0px),26px) + 16px)}
+.sheet-card{padding-top:calc(18px + env(safe-area-inset-top))}
+input,textarea,select,.chat-composer textarea{font-size:16px}
+.chat-workspace{position:relative}
+.chat-scroll-bottom-btn{position:fixed;right:18px;bottom:calc(168px + env(safe-area-inset-bottom));z-index:65;width:44px;height:44px;border-radius:50%;padding:0;display:grid;place-items:center;background:rgba(20,24,32,.92);border:1px solid rgba(52,224,200,.55);color:#34e0c8;font-size:20px;font-weight:900;box-shadow:0 6px 18px rgba(0,0,0,.45)}
+.chat-scroll-bottom-btn[hidden]{display:none!important}
