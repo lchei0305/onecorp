@@ -481,6 +481,9 @@ async function bootFirebase() {
       if (activeUid === user.uid) {
         updateAuthUI(user, `已登入：${user.email || user.uid}，資料已同步 Firestore。`);
         window.dispatchEvent(new CustomEvent('onecorp-auth-ready', { detail: { uid: user.uid, email: user.email } }));
+        if (window.__onecorpPrepareGmailOauth) {
+          window.__onecorpPrepareGmailOauth().catch(() => {});
+        }
       }
     } catch (err) {
       if (activeUid === user.uid) {
@@ -495,6 +498,41 @@ async function bootFirebase() {
       }
     }
   }
+
+  let preparedGmailState = null;
+
+  function makeGmailOauthState() {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  window.__onecorpPrepareGmailOauth = async () => {
+    const curUser = auth?.currentUser || null;
+    if (!curUser || !curUser.emailVerified || !isAllowedEmail(curUser.email)) return '';
+    if (preparedGmailState && Date.now() - preparedGmailState.at < 4 * 60 * 1000) {
+      return preparedGmailState.state;
+    }
+    const state = makeGmailOauthState();
+    try {
+      const idTok = await curUser.getIdToken(false);
+      const sr = await fetch('/api/gmail/oauth/start', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idTok}`,
+        },
+        body: JSON.stringify({ state }),
+      });
+      if (sr.ok) {
+        preparedGmailState = { state, at: Date.now() };
+        return state;
+      }
+    } catch {
+      // Best-effort pre-warm; fallback works even if /start did not complete
+    }
+    return '';
+  };
 
   window.__onecorpGmailToken = () => {
     if (!cachedGmailAccessToken || Date.now() >= cachedGmailTokenExpMs) {
@@ -520,9 +558,15 @@ async function bootFirebase() {
       return Promise.reject(new Error('未設定 Google OAuth Client ID。'));
     }
 
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    const state = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    let state = '';
+    let alreadyRegistered = false;
+    if (preparedGmailState && Date.now() - preparedGmailState.at < 5 * 60 * 1000) {
+      state = preparedGmailState.state;
+      preparedGmailState = null;
+      alreadyRegistered = true;
+    } else {
+      state = makeGmailOauthState();
+    }
 
     const params = new URLSearchParams({
       client_id: loadedOAuthClientId,
@@ -545,6 +589,7 @@ async function bootFirebase() {
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let inFlight = false;
       let pollTimer = null;
       let timeoutTimer = null;
 
@@ -552,6 +597,9 @@ async function bootFirebase() {
         if (pollTimer) clearInterval(pollTimer);
         if (timeoutTimer) clearTimeout(timeoutTimer);
         window.removeEventListener('message', onMsg);
+        document.removeEventListener('visibilitychange', onResume);
+        window.removeEventListener('focus', onResume);
+        window.removeEventListener('pageshow', onResume);
         window.__onecorpPendingGmailAuthUrl = '';
       };
 
@@ -585,71 +633,59 @@ async function bootFirebase() {
           finishErr(d.error || '未能完成 Gmail 授權。');
         }
       };
-      window.addEventListener('message', onMsg);
 
-      const registerAndPoll = async () => {
-        let idTok = '';
+      const pollOnce = async () => {
+        if (settled || inFlight) return;
+        inFlight = true;
         try {
-          idTok = await curUser.getIdToken(false);
+          const freshTok = await curUser.getIdToken(false).catch(() => '');
+          if (!freshTok || settled) return;
+          const pr = await fetch(`/api/gmail/oauth/poll?state=${encodeURIComponent(state)}`, {
+            headers: { Authorization: `Bearer ${freshTok}` },
+            cache: 'no-store',
+          });
+          if (!pr.ok) return;
+          const pd = await pr.json().catch(() => ({}));
+          if (pd.status === 'done' && pd.accessToken) {
+            finishOk(pd.accessToken, pd.expiresIn, pd.email);
+          } else if (pd.status === 'error') {
+            finishErr(pd.error || 'Gmail 授權未能完成。');
+          }
         } catch {
-          finishErr('未能讀取登入憑證，請重新登入 OneCorp 再試。');
-          return;
+          // Ignore transient poll errors while iOS suspends/resumes the PWA
+        } finally {
+          inFlight = false;
         }
-        let started = false;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const sr = await fetch('/api/gmail/oauth/start', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${idTok}`,
-              },
-              body: JSON.stringify({ state }),
-            });
-            if (sr.ok) {
-              started = true;
-              break;
-            }
-          } catch {
-            // Retry once
-          }
-          await new Promise((r) => setTimeout(r, 400));
-        }
-        if (!started && !settled) {
-          finishErr('未能向後端登記 Gmail 授權請求，請檢查網絡再試。');
-          return;
-        }
-
-        pollTimer = setInterval(async () => {
-          if (settled) return;
-          try {
-            const freshTok = await curUser.getIdToken(false).catch(() => idTok);
-            const pr = await fetch(`/api/gmail/oauth/poll?state=${encodeURIComponent(state)}`, {
-              headers: { Authorization: `Bearer ${freshTok}` },
-              cache: 'no-store',
-            });
-            if (pr.status === 404) {
-              finishErr('授權等待逾時，請重新撳連接 Gmail。');
-              return;
-            }
-            if (!pr.ok) return;
-            const pd = await pr.json().catch(() => ({}));
-            if (pd.status === 'done' && pd.accessToken) {
-              finishOk(pd.accessToken, pd.expiresIn, pd.email);
-            } else if (pd.status === 'error') {
-              finishErr(pd.error || 'Gmail 授權未能完成。');
-            }
-          } catch {
-            // Ignore transient poll errors while user is in Google auth screen
-          }
-        }, 1200);
       };
 
+      const onResume = () => {
+        if (!document.hidden) pollOnce();
+      };
+
+      window.addEventListener('message', onMsg);
+      document.addEventListener('visibilitychange', onResume);
+      window.addEventListener('focus', onResume);
+      window.addEventListener('pageshow', onResume);
+
+      // Best-effort /start registration (never fail if iOS froze the background fetch)
+      if (!alreadyRegistered) {
+        curUser.getIdToken(false).then((idTok) => {
+          if (!idTok || settled) return;
+          fetch('/api/gmail/oauth/start', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idTok}`,
+            },
+            body: JSON.stringify({ state }),
+          }).catch(() => {});
+        }).catch(() => {});
+      }
+
+      pollTimer = setInterval(pollOnce, 1200);
       timeoutTimer = setTimeout(() => {
         finishErr('等待 Google 授權逾時（超過 2 分半鐘），請再試一次。');
       }, 150000);
-
-      registerAndPoll();
     });
   };
 

@@ -3542,6 +3542,9 @@ async function syncGmailPayments(opts={}){
 }
 function bindMoney(refresh){
   if(window.OneCorpFeatures?.bindPullPendingButton)window.OneCorpFeatures.bindPullPendingButton("pullPendingBtn");
+  if(!window.__onecorpGmailConnected?.()&&window.__onecorpPrepareGmailOauth){
+    window.__onecorpPrepareGmailOauth().catch(()=>{});
+  }
   const gcBtn=$("#gmailConnectBtn");
   if(gcBtn)gcBtn.onclick=async()=>{
     if(!window.__onecorpConnectGmail){gmailSyncNote="認證模組尚未就緒，請稍後再試。";refresh();return}

@@ -2406,9 +2406,9 @@ function pruneGmailOauthSessions() {
       gmailOauthSessions.delete(k);
       continue;
     }
-    if (s.status === 'pending' && now - (s.createdAt || 0) > 3 * 60 * 1000) {
+    if (s.status === 'pending' && now - (s.createdAt || 0) > 10 * 60 * 1000) {
       gmailOauthSessions.delete(k);
-    } else if (s.status !== 'pending' && now - (s.completedAt || s.createdAt || 0) > 90 * 1000) {
+    } else if (s.status !== 'pending' && now - (s.completedAt || s.createdAt || 0) > 3 * 60 * 1000) {
       gmailOauthSessions.delete(k);
     }
   }
@@ -2443,31 +2443,41 @@ app.post('/api/gmail/oauth/complete', async (req, res) => {
   pruneGmailOauthSessions();
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const state = String(body.state || '').trim();
-  if (!GMAIL_OAUTH_STATE_RE.test(state) || !gmailOauthSessions.has(state)) {
-    return res.status(400).json({ ok: false, error: '授權已過期或無效，請返 OneCorp 重新撳連接 Gmail。' });
+  if (!GMAIL_OAUTH_STATE_RE.test(state)) {
+    return res.status(400).json({ ok: false, error: '授權驗證碼無效，請返 OneCorp 重新撳連接 Gmail。' });
   }
-  const session = gmailOauthSessions.get(state);
-  if (session.status !== 'pending') {
+  const existing = gmailOauthSessions.get(state);
+  if (existing && existing.status !== 'pending') {
     return res.status(400).json({ ok: false, error: '呢次授權已經處理過，請返 OneCorp 重新發起。' });
   }
+
+  const saveSession = (patch) => {
+    const now = Date.now();
+    gmailOauthSessions.set(state, {
+      uid: existing?.uid || '',
+      createdAt: existing?.createdAt || now,
+      completedAt: now,
+      accessToken: '',
+      expiresIn: 0,
+      email: '',
+      error: '',
+      ...patch,
+    });
+  };
 
   const rawErr = String(body.error || '').trim();
   if (rawErr) {
     const msg = rawErr === 'access_denied'
       ? '已取消授權，或呢個 Gmail 尚未加入 Google Cloud 測試用戶（Test users）。'
       : `Google 授權失敗（${rawErr.slice(0, 60)}）。`;
-    session.status = 'error';
-    session.error = msg;
-    session.completedAt = Date.now();
+    saveSession({ status: 'error', error: msg });
     return res.status(400).json({ ok: false, error: msg });
   }
 
   const accessToken = String(body.accessToken || '').trim();
   if (!accessToken || accessToken.length > 4096) {
     const msg = '未收到有效嘅 Gmail 存取權杖，請重新授權並勾選唯讀檢視 Gmail 權限。';
-    session.status = 'error';
-    session.error = msg;
-    session.completedAt = Date.now();
+    saveSession({ status: 'error', error: msg });
     return res.status(400).json({ ok: false, error: msg });
   }
 
@@ -2483,24 +2493,21 @@ app.post('/api/gmail/oauth/complete', async (req, res) => {
       if (profRes.status === 403 && /Gmail API has not been used|SERVICE_DISABLED|accessNotConfigured/i.test(errTxt)) {
         msg = '專案 onecorp-de24a 尚未啟用 Gmail API，請先喺 Google Cloud 啟用 Gmail API。';
       }
-      session.status = 'error';
-      session.error = msg;
-      session.completedAt = Date.now();
+      saveSession({ status: 'error', error: msg });
       return res.status(400).json({ ok: false, error: msg });
     }
     const profData = await profRes.json().catch(() => ({}));
     const email = String(profData?.emailAddress || '').trim().slice(0, 120);
-    session.status = 'done';
-    session.accessToken = accessToken;
-    session.expiresIn = expiresIn;
-    session.email = email;
-    session.completedAt = Date.now();
+    saveSession({
+      status: 'done',
+      accessToken,
+      expiresIn,
+      email,
+    });
     return res.json({ ok: true, email });
   } catch {
     const msg = '連線 Google 驗證 Gmail 權限逾時，請稍後再試。';
-    session.status = 'error';
-    session.error = msg;
-    session.completedAt = Date.now();
+    saveSession({ status: 'error', error: msg });
     return res.status(502).json({ ok: false, error: msg });
   }
 });
@@ -2508,11 +2515,14 @@ app.post('/api/gmail/oauth/complete', async (req, res) => {
 app.get('/api/gmail/oauth/poll', requireFirebaseAuth, (req, res) => {
   pruneGmailOauthSessions();
   const state = String(req.query.state || '').trim();
-  if (!GMAIL_OAUTH_STATE_RE.test(state) || !gmailOauthSessions.has(state)) {
-    return res.status(404).json({ ok: false, status: 'expired', error: '授權已過期，請重新撳連接 Gmail。' });
+  if (!GMAIL_OAUTH_STATE_RE.test(state)) {
+    return res.status(400).json({ ok: false, status: 'invalid', error: '無效授權驗證碼。' });
+  }
+  if (!gmailOauthSessions.has(state)) {
+    return res.json({ ok: true, status: 'pending' });
   }
   const session = gmailOauthSessions.get(state);
-  if (session.uid !== req.firebaseUser.uid) {
+  if (session.uid && session.uid !== req.firebaseUser.uid) {
     return res.status(403).json({ ok: false, status: 'forbidden', error: '無權讀取此授權狀態。' });
   }
   if (session.status === 'pending') {
