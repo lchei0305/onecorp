@@ -2560,7 +2560,7 @@
           "  try { seen = JSON.parse(props.getProperty('seenIds') || '[]'); } catch (e) { seen = []; }",
           "  var seenMap = {};",
           "  for (var k = 0; k < seen.length; k++) seenMap[seen[k]] = true;",
-          "  var query = 'newer_than:2d (from:hsbc@notification.hsbc.com.hk OR from:no-reply@secure-app.payme.hsbc.com.hk OR from:payme.hsbc.com.hk OR from:zabank.hk OR from:hangseng.com OR from:bochk.com OR subject:\"轉數快\" OR subject:\"FPS\" OR subject:\"過數\" OR subject:\"Fund transfer\")';",
+          "  var query = 'newer_than:2d (from:hsbc@notification.hsbc.com.hk OR from:no-reply@secure-app.payme.hsbc.com.hk OR from:payme.hsbc.com.hk OR from:za.group OR from:zabank.hk OR from:hangseng.com OR from:bochk.com OR subject:\"轉數快\" OR subject:\"FPS\" OR subject:\"過數\" OR subject:\"Fund transfer\")';",
           "  var threads = GmailApp.search(query, 0, 20);",
           "  var cutoffMs = Date.now() - 48 * 60 * 60 * 1000;",
           "  var added = false;",

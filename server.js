@@ -2102,7 +2102,16 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
   // Priority 1: Direct structured Apple Pay / Octopus fields — unless text contains an explicit contradicting amount
   if (hasAmountRaw) {
     const roundedRaw = Math.round(amountAbs * 100) / 100;
-    if (textParsed && !textParsed.ignore && textParsed.amountExplicit && textParsed.amount > 0 && Math.abs(textParsed.amount - roundedRaw) >= 0.01) {
+    if (/八達通|octopus/i.test(`${source} ${merchantInput}`) && /增值|top[\s-]*up|auto[\s-]*add|沒有收費|no\s*charge|月票拍卡|月票乘搭/i.test(merchantInput)) {
+      parsed = {
+        amount: 0,
+        merchant: '八達通增值／月票拍卡',
+        source: source || '八達通',
+        raw: text || `${merchantInput} HK$${roundedRaw}`,
+        ignore: true,
+        ignoreReason: '八達通增值或月票零收費拍卡，唔逐程當開支。',
+      };
+    } else if (textParsed && !textParsed.ignore && textParsed.amountExplicit && textParsed.amount > 0 && Math.abs(textParsed.amount - roundedRaw) >= 0.01) {
       parsed = textParsed;
       overrideReason = `text_explicit_overrode_amount(${roundedRaw}->${textParsed.amount})`;
     } else {
