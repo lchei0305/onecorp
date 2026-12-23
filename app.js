@@ -170,7 +170,7 @@ function parsePayment(text){
   const t=normalizePayText(text);if(!t)return null;
   if(/退款|退回|refund/i.test(t)){const v=extractPayAmount(t,true);
     if(v)return{amount:v,merchant:"退款（唔當開支）",source:"退款通知",kind:"refund",raw:t,refund:true}}
-  if(/八達通|Octopus/i.test(t)&&/沒有收費|no\s*charge/i.test(t))return{amount:0,merchant:"八達通（沒有收費）",source:"八達通",raw:t,ignore:true,ignoreReason:"呢筆沒有收費，唔使記帳。"};
+  if((/八達通|Octopus/i.test(t)&&/沒有收費|no\s*charge/i.test(t))||(/九巴月票|kmb\s*monthly\s*pass|月票拍卡|月票乘搭/i.test(t)&&!/購買月票|續期月票|買月票/.test(t)))return{amount:0,merchant:"月票／零收費拍卡",source:"八達通",raw:t,ignore:true,ignoreReason:"九巴月票拍卡或沒有收費，唔逐程計開支。"};
   const isPayMeSpend=/你已向.{1,45}過數|你已(?:透過\s*PayMe\s*)?付款給|you(?:'ve| have)?\s+paid/i.test(t);
   if(/PayMe/i.test(t)&&!isPayMeSpend&&/增值|top[\s-]*up|已從.*戶口轉入|從.*銀行轉入|自動增值/i.test(t))return{amount:0,merchant:"PayMe 增值",source:"PayMe",raw:t,ignore:true,ignoreReason:"PayMe 增值屬內部轉帳（左手交右手），唔計重複開支。"};
   if(/AlipayHK|支付寶香港/i.test(t)&&/增值|top[\s-]*up|充值/i.test(t))return{amount:0,merchant:"AlipayHK 增值",source:"AlipayHK",raw:t,ignore:true,ignoreReason:"AlipayHK 增值屬內部轉帳，唔計重複開支。"};
@@ -301,6 +301,18 @@ function buildAgentContext(){
     const wt=hToday.weightKg||hToday.weight;
     parts.push(`今日健康：${fitness[today]?"已運動打卡":"未打卡"}${hToday.steps?`，${hToday.steps}步`:""}${wt?`，體重${wt}kg`:""}`);
   }
+  const hDays=[];
+  for(let i=0;i<7;i++){
+    const dIso=new Date(Date.now()+8*3600*1000-i*86400000).toISOString().slice(0,10);
+    const hl=healthLogs&&healthLogs[dIso];
+    if(hl&&(hl.steps||hl.sleepHours||hl.workoutMinutes||hl.weightKg||hl.weight||fitness[dIso])){
+      hDays.push(`${dIso.slice(5)}(${fitness[dIso]?"已操":"未操"}${hl.steps?`,${hl.steps}步`:""}${hl.sleepHours?`,睡${hl.sleepHours}h`:""}${hl.workoutMinutes?`,${hl.workoutMinutes}分`:""})`);
+    }
+  }
+  if(hDays.length)parts.push("近 7 日健康記錄："+hDays.join("；"));
+  if(Array.isArray(episodes)&&episodes.length){
+    parts.push("近期短劇／分鏡前文（Lucas 避免重複）："+episodes.slice(0,5).map(ep=>`「${String(ep?.title||"").slice(0,30)}」`).filter(Boolean).join("、"));
+  }
   const bs=getMonthlyBudgetStats();
   if(bs.income||bs.expense||bs.spend||bs.budget){
     const net=bs.income-bs.spend;
@@ -312,7 +324,7 @@ function buildAgentContext(){
   }
   const recent=tasks.slice(0,4).map(t=>`${byId(t.colleague)?.name||t.colleague}：「${String(t.text||"").slice(0,36)}」(${t.status})`);
   if(recent.length)parts.push("最近跨部門任務："+recent.join("；"));
-  return parts.join("\n").slice(0,2600);
+  return parts.join("\n").slice(0,2800);
 }
 
 /* ---- 廣東話語音落 Order & 相片壓縮附件共用工具 ---- */
@@ -574,7 +586,23 @@ async function getOptionalUserCoords(promptText){
 async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
   const ep=window.ONECORP_CONFIG?.geminiEndpoint;if(!ep)return null;
   const userCoords=await getOptionalUserCoords(prompt);
-  const bodyObj={colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext(),commuteAlerts:(commuteAlerts||[]).slice(0,20),calendarEvents:(calendarEvents||[]).slice(-60),baziBirthDate:baziProfile?.birthDate||"",baziBirthHour:baziProfile?.birthHour!==""&&baziProfile?.birthHour!==undefined?Number(baziProfile.birthHour):null};
+  const clientRequestId=(opts&&opts.clientRequestId)||(`req-${Date.now()}-${Math.random().toString(36).slice(2,7)}`);
+  const clientState={
+    drafts:(drafts||[]).slice(0,120),
+    expenses:(expenses||[]).slice(0,250),
+    watch:(watch||[]).slice(0,60),
+    holdings:(holdings||[]).slice(0,60),
+    paperPortfolio:paperPortfolio||null,
+    budgetLimit:getMonthlyBudgetStats()?.budget||0,
+    commuteAlerts:(commuteAlerts||[]).slice(0,20),
+    calendarEvents:(calendarEvents||[]).slice(-100),
+    healthLogs:healthLogs||{},
+    fitness:fitness||{},
+    baziProfile:baziProfile||{},
+    episodes:(episodes||[]).slice(0,30),
+    pushPrefs:pushPrefs||{},
+  };
+  const bodyObj={colleague:colleague.id,role:colleague.role,prompt,viaSophie:Boolean(viaSophie),todayIso:todayKey(),memory:memorySeed,agentMemories:agentMemories.slice(0,40),context:buildAgentContext(),commuteAlerts:(commuteAlerts||[]).slice(0,20),calendarEvents:(calendarEvents||[]).slice(-60),baziBirthDate:baziProfile?.birthDate||"",baziBirthHour:baziProfile?.birthHour!==""&&baziProfile?.birthHour!==undefined?Number(baziProfile.birthHour):null,clientState,clientRequestId};
   if(userCoords&&Number.isFinite(userCoords.lat)&&Number.isFinite(userCoords.lng)){
     bodyObj.userLat=userCoords.lat;
     bodyObj.userLng=userCoords.lng;
@@ -619,6 +647,10 @@ async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
         routedColleague:data.routedColleague||null,
         needsApproval:typeof data.needsApproval==="boolean"?data.needsApproval:null,
         actions:Array.isArray(data.actions)?data.actions:[],
+        receipts:Array.isArray(data.receipts)?data.receipts:[],
+        statePatch:data.statePatch&&typeof data.statePatch==="object"?data.statePatch:null,
+        collaborationTrace:Array.isArray(data.collaborationTrace)?data.collaborationTrace:[],
+        taskState:data.taskState||"done",
         handoffLog:Array.isArray(data.handoffLog)?data.handoffLog:[],
         handoffActivity:data.handoffActivity||null,
       };
@@ -1128,7 +1160,6 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
     if(parsed&&!parsed.ignore&&Number(parsed.amount)>0){
       actionType="ledger";
       const k=txnKind(parsed);
-      if(k==="expense")addedExpense=true;
       const item={
         id:Date.now()+Math.floor(Math.random()*999),
         amount:Math.round(Number(parsed.amount)*100)/100,
@@ -1136,12 +1167,12 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
         source:viaSophie?"Sophie → Marcus 對話記帳":"Marcus 對話記帳",
         kind:k,
         at:Date.now(),
-        status:"已入帳",
+        status:k==="income"?"收入待確認":k==="refund"?"退款待確認":"待確認",
       };
-      expenses.unshift(item);
-      expenses.sort((a,b)=>(b.at||0)-(a.at||0));
-      store.set("expenses",expenses);
-      notes.push(`Marcus 已入帳：${k==="income"?"+":"-"}${money(item.amount)}「${item.merchant}」（可隨時去 Marcus 帳本改／刪）`);
+      drafts.unshift(item);
+      drafts.sort((a,b)=>(b.at||0)-(a.at||0));
+      store.set("drafts",drafts);
+      notes.push(`Marcus 已建立待確認草稿（未正式入帳）：${k==="income"?"+":"-"}${money(item.amount)}「${item.merchant}」（請去 Marcus 草稿確認先入帳）`);
     }
   }
   /* Cross-department guardrail: Marcus → Claire automatic budget alert at >=80% / >=100% */
@@ -1254,10 +1285,11 @@ function recoverStuckTasks(){
   for(const t of tasks){
     const startedAt=Number(t?.busySince)||Number(t?.at)||0;
     if(t&&t.status==="進行中"&&now-startedAt>75000){
-      t.status="已完成";
+      t.status="未完成";
+      t.taskState="failed";
       delete t.busySince;
       if(!String(t.report||"").trim()){
-        t.report="結論先行：上次請求連線逾時或於背景中斷，未有收到回覆。\n【建議下一步】\n• 可直接喺下面「對話」輸入框再發出，或重新吩咐同事。";
+        t.report="未完成：上次請求連線逾時或於背景中斷，未有收到回覆。\n可直接喺下面「對話」輸入框再發出，或重新吩咐同事。";
       }
       if(!Array.isArray(t.chatLog)||!t.chatLog.length){
         t.chatLog=[
@@ -1274,6 +1306,99 @@ function recoverStuckTasks(){
   return changed;
 }
 recoverStuckTasks();
+function actionTypeFromReceipts(receipts){
+  const list=Array.isArray(receipts)?receipts:[];
+  for(const r of list){
+    if(!r||!r.ok||!r.changed)continue;
+    if(r.domain==="ledger")return"ledger";
+    if(r.domain==="bus")return"bus";
+    if(r.domain==="calendar")return"calendar";
+    if(r.domain==="invest")return"watch";
+    if(r.domain==="health")return"fitness";
+    if(r.domain==="bazi")return"bazi";
+    if(r.domain==="drama")return"drama";
+    if(r.domain==="memory")return"pref";
+  }
+  return"";
+}
+function renderReceiptListHtml(receipts){
+  const list=Array.isArray(receipts)?receipts.filter(r=>r&&r.tool):[];
+  if(!list.length)return"";
+  const rows=list.map(r=>{
+    const cls=!r.ok?"fail":(r.changed?"ok":"read");
+    const ic=!r.ok?"alert":(r.changed?"check":"search");
+    const tag=!r.ok?"未做到":(r.changed?"已寫入並核對":"已查詢");
+    const body=!r.ok?(r.error||"工具執行失敗"):(r.after||r.source||"已完成");
+    const meta=[r.source?`來源：${r.source}`:"",r.checkedAt?`${r.checkedAt}`:""].filter(Boolean).join(" · ");
+    return`<div class="receipt-pill ${cls}">${uiIcon(ic)}<div><b>${esc(tag)}（${esc(r.tool)}）</b>${esc(body)}${meta?`<div style="opacity:.78;font-size:11px;margin-top:1px">${esc(meta)}</div>`:""}</div></div>`;
+  }).join("");
+  return`<div class="receipt-list">${rows}</div>`;
+}
+function renderCollabTraceHtml(trace){
+  const list=Array.isArray(trace)?trace.filter(t=>t&&t.colleagueName):[];
+  if(list.length<2)return"";
+  const chain=list.map(t=>t.colleagueName).join(" → ");
+  const steps=list.map(t=>{
+    const st=t.status==="failed"?"未完成":t.status==="waiting_approval"?"等批准":"已完成";
+    const tools=Array.isArray(t.toolsUsed)&&t.toolsUsed.length?` · 工具：${t.toolsUsed.join(", ")}`:"";
+    return`<div class="collab-trace-step"><b>${esc(t.step)}. ${esc(t.colleagueName)}</b>（${esc(st)}${esc(tools)}）</div>`;
+  }).join("");
+  return`<div class="collab-trace-box"><div class="collab-trace-head">${uiIcon("users","ui-ic-inline")}<span>跨同事接力：${esc(chain)}</span></div>${steps}</div>`;
+}
+async function applyStatePatch(statePatch){
+  if(!statePatch||typeof statePatch!=="object")return{appliedKeys:[],syncErrors:[]};
+  const appliedKeys=[];
+  const syncErrors=[];
+  let needServerSync=false;
+  const entries=[
+    ["drafts",v=>{if(Array.isArray(v)){drafts=v;return drafts}return null},true],
+    ["expenses",v=>{if(Array.isArray(v)){expenses=v;return expenses}return null},true],
+    ["watch",v=>{if(Array.isArray(v)){watch=v;return watch}return null},true],
+    ["holdings",v=>{if(Array.isArray(v)){holdings=v;return holdings}return null},true],
+    ["paperPortfolio",v=>{if(v&&typeof v==="object"){paperPortfolio=Object.assign(defaultPaperPortfolio(),v);return paperPortfolio}return null},true],
+    ["commuteAlerts",v=>{if(Array.isArray(v)){commuteAlerts=v;return commuteAlerts}return null},true],
+    ["calendar",v=>{if(Array.isArray(v)){calendarEvents=v;return calendarEvents}return null},true],
+    ["healthLogs",v=>{if(v&&typeof v==="object"){healthLogs=v;return healthLogs}return null},false],
+    ["fitness",v=>{if(v&&typeof v==="object"){fitness=v;return fitness}return null},false],
+    ["baziProfile",v=>{if(v&&typeof v==="object"){baziProfile=Object.assign(defaultBaziProfile(),v);return baziProfile}return null},false],
+    ["episodes",v=>{if(Array.isArray(v)){episodes=v;return episodes}return null},false],
+    ["agentMemories",v=>{if(Array.isArray(v)){agentMemories=v;return agentMemories}return null},false],
+    ["memory",v=>{if(v&&typeof v==="object"){memorySeed=Object.assign({avoid:"",budget:"",style:""},v);return memorySeed}return null},true],
+    ["pushPrefs",v=>{if(v&&typeof v==="object"){pushPrefs=v;return pushPrefs}return null},true],
+  ];
+  for(const [key,setter,syncSrv] of entries){
+    if(!Object.prototype.hasOwnProperty.call(statePatch,key))continue;
+    const val=setter(statePatch[key]);
+    if(val===null)continue;
+    try{localStorage.setItem("onecorp:"+key,JSON.stringify(val))}catch{}
+    appliedKeys.push(key);
+    if(syncSrv)needServerSync=true;
+    let syncRes={ok:true};
+    try{
+      if(typeof window.__onecorpFlushFirestoreSync==="function"){
+        syncRes=await window.__onecorpFlushFirestoreSync(key,val);
+      }else if(typeof window.__onecorpFirestoreSync==="function"){
+        await window.__onecorpFirestoreSync(key,val);
+        syncRes={ok:true};
+      }
+    }catch(err){
+      syncRes={ok:false,error:err?.message||"雲端同步失敗"};
+    }
+    if(syncRes&&syncRes.ok===false){
+      syncErrors.push(`${key}: ${syncRes.error||"未同步"}`);
+    }
+  }
+  if(needServerSync){
+    window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+  }
+  if(syncErrors.length){
+    showSentToast(`注意：${syncErrors.length} 項資料已存本機但未同步雲端`);
+    console.warn("Firestore flush errors:",syncErrors);
+  }
+  if(appliedKeys.length)renderAll();
+  return{appliedKeys,syncErrors};
+}
+const UI_ONLY_ACTION_TYPES=new Set(["push_setup_needed","bus_lookup","push_sent","push_scheduled"]);
 async function createTask(colleague,text,viaSophie,imageAttachment,opts){
   const displayText=String(text||"").trim()||(imageAttachment?"（附上相片／截圖）":"");
   const nowMs=Date.now();
@@ -1284,16 +1409,20 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
     at:nowMs,
     busySince:nowMs,
     status:"進行中",
+    taskState:"running",
     report:"",
     feedback:[],
     chatLog:[{role:"boss",text:displayText,at:nowMs,...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})}],
     relay:[],
     handoffLog:[],
+    receipts:[],
+    collaborationTrace:[],
     viaSophie:Boolean(viaSophie),
   };
   tasks.unshift(task);store.set("tasks",tasks);renderAll();
+  const reqId=`req-${task.id}-0`;
   let aiRes=null,geminiErr=null;
-  try{aiRes=await askGemini(colleague,String(text||"").trim(),viaSophie,imageAttachment,opts)}catch(e){geminiErr=e;console.warn(e)}
+  try{aiRes=await askGemini(colleague,String(text||"").trim(),viaSophie,imageAttachment,{...(opts||{}),clientRequestId:reqId})}catch(e){geminiErr=e;console.warn(e)}
   if(viaSophie&&aiRes?.routedColleague){
     const target=byId(aiRes.routedColleague);
     if(target){
@@ -1301,16 +1430,36 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
       task.colleague=target.id;
     }
   }
+  const hasServerEngine=Boolean(aiRes&&(aiRes.statePatch||Array.isArray(aiRes.receipts)));
   const realHandoffs=Array.isArray(aiRes?.handoffLog)?aiRes.handoffLog:[];
+  const realTrace=Array.isArray(aiRes?.collaborationTrace)?aiRes.collaborationTrace:[];
+  const realReceipts=Array.isArray(aiRes?.receipts)?aiRes.receipts:[];
   task.handoffLog=realHandoffs;
-  task.relay=realHandoffs.length?realHandoffs.map(h=>h.colleague):[];
-  const exec=executeAgentActions(aiRes?.actions||[],displayText,colleague.id,viaSophie);
+  task.collaborationTrace=realTrace;
+  task.receipts=realReceipts;
+  task.relay=realTrace.length>1?realTrace.map(t=>t.colleagueId):(realHandoffs.length?realHandoffs.map(h=>h.colleague):[]);
+  let exec={notes:[],actionType:"",busLookup:null,pushSetup:null};
+  if(hasServerEngine){
+    await applyStatePatch(aiRes.statePatch);
+    const uiActions=(aiRes.actions||[]).filter(a=>a&&UI_ONLY_ACTION_TYPES.has(a.type));
+    if(uiActions.length){
+      exec=executeAgentActions(uiActions,displayText,"__ui_only__",viaSophie);
+    }
+    const inferred=actionTypeFromReceipts(realReceipts);
+    if(inferred)exec.actionType=inferred;
+    else if(!exec.actionType&&realReceipts.some(r=>r&&r.domain==="bus"))exec.actionType="bus";
+  }else{
+    exec=executeAgentActions(aiRes?.actions||[],displayText,colleague.id,viaSophie);
+  }
   if(exec.actionType)task.actionType=exec.actionType;
   if(exec.busLookup)task.busLookup=exec.busLookup;
   const execNote=exec.notes.length?"\n"+exec.notes.join("\n"):"";
   if(aiRes&&aiRes.text){
-    const learned=addAgentMemories(aiRes.learnedMemories,colleague.name);
-    const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
+    let memNote="";
+    if(!aiRes.statePatch?.agentMemories){
+      const learned=addAgentMemories(aiRes.learnedMemories,colleague.name);
+      if(learned.length)memNote=`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`;
+    }
     task.report=aiRes.text+execNote+memNote;
     if(realHandoffs.length){
       const hoAct=aiRes.handoffActivity&&aiRes.handoffActivity.id
@@ -1321,10 +1470,10 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
             colleagueName:colleague.name,
             role:`${colleague.name} → ${realHandoffs.map(h=>h.name).join(" → ")}`,
             kind:"handoff",
-            title:`跨部門真接力：${displayText.slice(0,32)}`,
+            title:`跨部門工具協作：${displayText.slice(0,32)}`,
             summary:(aiRes.text.split("\n")[0]||"").replace(/^結論先行[：:]\s*/,"").slice(0,110),
             taskId:task.id,
-            handoffChain:[colleague.name,...realHandoffs.map(h=>h.name)],
+            handoffChain:realHandoffs.map(h=>h.name),
             at:Date.now(),
             hkDate:todayKey(),
             hkTime:new Date().toLocaleTimeString("zh-HK",{hour:"2-digit",minute:"2-digit",hour12:false}),
@@ -1333,21 +1482,25 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
     }
   }else if(geminiErr){
     task.report=(exec.notes.length
-      ? `結論先行：${viaSophie?"Sophie 已轉交 "+colleague.name+" 處理並完成！":colleague.name+" 已即時幫你記低！"}${execNote}\n（備註：未能連線後端 Gemini：${geminiErr.message}）`
-      : `結論先行：未能呼叫後端 Gemini（${geminiErr.message}）。\n吩咐內容：「${displayText}」已交俾 ${colleague.name}${viaSophie?"（經 Sophie 分派）":""}。`);
+      ? `${viaSophie?"已交 "+colleague.name+" 處理並先存本機草稿":"已先存本機草稿"}${execNote}\n（未能連線後端 AI：${geminiErr.message}）`
+      : `未能連線後端 AI（${geminiErr.message}），未有改動雲端資料庫。`);
   }else{
-    task.report=`結論先行：已收到「${displayText}」，${colleague.name} 跟進完成。${execNote}`;
+    task.report=`未收到後端有效回覆，未有確認完成。${execNote}`;
   }
+  const serverState=aiRes?.taskState||"";
+  const needApproval=serverState==="waiting_approval"
+    ? true
+    : (exec.actionType?false:(typeof aiRes?.needsApproval==="boolean"?aiRes.needsApproval:isRedLineTask(colleague,displayText)));
+  const isFailed=serverState==="failed"||(Boolean(geminiErr)&&!exec.notes.length)||(!aiRes?.text&&!exec.notes.length);
+  task.taskState=needApproval?"waiting_approval":(isFailed?"failed":"done");
+  task.status=needApproval?"等你批准":(isFailed?"未完成":"已完成");
   task.chatLog=[
     {role:"boss",text:displayText,at:task.at,...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})},
-    {role:"agent",text:task.report,at:Date.now(),...(exec.pushSetup?{pushSetup:exec.pushSetup}:{})}
+    {role:"agent",text:task.report,at:Date.now(),isError:isFailed,receipts:realReceipts,collaborationTrace:realTrace,taskState:task.taskState,...(exec.pushSetup?{pushSetup:exec.pushSetup}:{})}
   ];
-  const needApproval=exec.actionType
-    ? false
-    : (typeof aiRes?.needsApproval==="boolean" ? aiRes.needsApproval : isRedLineTask(colleague,displayText));
-  task.status=needApproval?"等你批准":"已完成";
   delete task.busySince;
-  const openInChat=Boolean(exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
+  const hasChangedReceipt=realReceipts.some(r=>r&&r.ok&&r.changed);
+  const openInChat=Boolean(hasChangedReceipt||realTrace.length>1||exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
   store.set("tasks",tasks);renderAll();openReport(task,openInChat?"對話":"簡報");
   return task}
 async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,opts){
@@ -1361,8 +1514,10 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
     ];
   }
   task.feedback.push(cleanFb);
+  const reqId=`req-${task.id}-${task.feedback.length}`;
   task.chatLog.push({role:"boss",text:cleanFb,at:Date.now(),...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})});
   task.status="進行中";
+  task.taskState="running";
   task.busySince=Date.now();
   showSentToast(`✓ 已發出給 ${c.name}`);
   store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
@@ -1370,32 +1525,65 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
   let replyText="";
   let pushSetup=null;
   let failed=false;
+  let turnReceipts=[];
+  let turnTrace=[];
+  let turnState="done";
   try{
-    const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${cleanFb}」\n請按老闆意見修訂匯報；如果老闆已經批准叫你繼續、要求推送通知、附上相片，或提出記帳／行程／打卡／長期習慣，請即時執行並直接俾下一步行動結果。`,false,imageAttachment);
+    const aiRes=await askGemini(c,`原本吩咐：「${task.text}」\n上次匯報：「${String(task.report||"").slice(0,800)}」\n老闆最新意見或要記住嘅習慣：「${cleanFb}」\n請按老闆意見修訂匯報；如果老闆已經批准叫你繼續、要求推送通知、附上相片，或提出記帳／行程／打卡／長期習慣，請即時執行並直接俾下一步行動結果。`,false,imageAttachment,{clientRequestId:reqId});
     if(aiRes&&aiRes.text){
-      const exec=executeAgentActions(aiRes.actions||[],cleanFb,c.id,false);
+      const hasServerEngine=Boolean(aiRes.statePatch||Array.isArray(aiRes.receipts));
+      turnReceipts=Array.isArray(aiRes.receipts)?aiRes.receipts:[];
+      turnTrace=Array.isArray(aiRes.collaborationTrace)?aiRes.collaborationTrace:[];
+      let exec={notes:[],actionType:"",busLookup:null,pushSetup:null};
+      if(hasServerEngine){
+        await applyStatePatch(aiRes.statePatch);
+        const uiActions=(aiRes.actions||[]).filter(a=>a&&UI_ONLY_ACTION_TYPES.has(a.type));
+        if(uiActions.length)exec=executeAgentActions(uiActions,cleanFb,"__ui_only__",false);
+        const inferred=actionTypeFromReceipts(turnReceipts);
+        if(inferred)exec.actionType=inferred;
+      }else{
+        exec=executeAgentActions(aiRes.actions||[],cleanFb,c.id,false);
+      }
       if(exec.actionType)task.actionType=exec.actionType;
       if(exec.pushSetup)pushSetup=exec.pushSetup;
       const execNote=exec.notes.length?"\n"+exec.notes.join("\n"):"";
-      const learned=addAgentMemories(aiRes.learnedMemories,c.name);
-      const memNote=learned.length?`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`:"";
+      let memNote="";
+      if(!aiRes.statePatch?.agentMemories){
+        const learned=addAgentMemories(aiRes.learnedMemories,c.name);
+        if(learned.length)memNote=`\n已自動記住：${learned.map(m=>`[${m.category}] ${m.text}`).join("；")}`;
+      }
       replyText=aiRes.text+execNote+memNote;
       task.report=replyText;
+      if(turnReceipts.length)task.receipts=[...(task.receipts||[]),...turnReceipts].slice(-20);
+      if(turnTrace.length)task.collaborationTrace=turnTrace;
       if(Array.isArray(aiRes.handoffLog)&&aiRes.handoffLog.length){
         task.handoffLog=[...(task.handoffLog||[]),...aiRes.handoffLog];
       }
-      if(exec.actionType)needApproval=false;
-      else if(!opts?.forceStatus&&typeof aiRes.needsApproval==="boolean")needApproval=aiRes.needsApproval;
+      if(aiRes.taskState==="failed"){
+        failed=true;
+        turnState="failed";
+      }else if(aiRes.taskState==="waiting_approval"){
+        needApproval=true;
+        turnState="waiting_approval";
+      }else if(exec.actionType){
+        needApproval=false;
+      }else if(!opts?.forceStatus&&typeof aiRes.needsApproval==="boolean"){
+        needApproval=aiRes.needsApproval;
+      }
+      if(!failed&&needApproval)turnState="waiting_approval";
     }else{
       failed=true;
+      turnState="failed";
       replyText="暫時未收到後端回覆，原報告未有改動，請稍後再試一次。";
     }
   }catch(err){
     failed=true;
+    turnState="failed";
     replyText=`未能連線後端（${err?.message||"請檢查連線"}），原報告未有改動，請稍後再試一次。`;
   }
-  task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:!failed,isError:failed,...(pushSetup?{pushSetup}:{})});
-  task.status=failed?"已完成":(opts?.forceStatus||(needApproval?"等你批准":"已完成"));
+  task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:!failed,isError:failed,receipts:turnReceipts,collaborationTrace:turnTrace,taskState:turnState,...(pushSetup?{pushSetup}:{})});
+  task.taskState=turnState;
+  task.status=failed?"未完成":(opts?.forceStatus||(needApproval?"等你批准":"已完成"));
   delete task.busySince;
   store.set("tasks",tasks);renderAll();if(afterRender)afterRender();
 }
@@ -1864,7 +2052,7 @@ function renderDeckCardHtml(c,slides,pageIdx,showOverviewChart){
         ${sl.metric?`<span class="deck-metric">${esc(sl.metric)}</span>`:""}
       </div>
       ${renderSlideBodyVisual(sl)}
-      ${sl.link?`<a class="deck-link-btn" href="${esc(sl.link)}" target="_blank" rel="noopener">${uiIcon("link","ui-ic-inline")}${esc(sl.linkLabel||"打開來源")} ↗</a>`:""}
+      ${sl.link?`<a class="deck-link-btn" href="${esc(sl.link)}" target="_blank" rel="noopener">${uiIcon("link","ui-ic-inline")}${esc(sl.linkLabel||"打開來源")} →</a>`:""}
       <div class="deck-meter"><i style="width:${sl.barPct||55}%"></i></div>`;
   }
   return`<div class="deck-card">${inner}
@@ -3856,12 +4044,13 @@ function openReport(task,tab){
       <div style="font-size:12.5px;font-weight:800;color:#5eead4;margin-bottom:4px">${uiIcon("users","ui-ic-inline")}${task.triggerKind==="boardroom"?"高管會議各部門實錄":"跨部門真接力紀錄"}（${hLog.length} 位同事參與）</div>
       ${hLog.map(h=>`<div class="handoff-step"><b>${esc(h.name)}（${esc(h.role||"")}）</b>${h.hkTime?` <small style="color:#94a3b8">${esc(h.hkTime)}</small>`:""}<br>${esc(h.contribution)}</div>`).join("")}
     </div>`:"";
+    const recBox=!hBox&&Array.isArray(task.receipts)&&task.receipts.length?renderReceiptListHtml(task.receipts):"";
     body=`<div class="rf-scroll-cue">掃落去睇結論同下面內容 ↓</div>
       <div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
         <div class="present-name">${esc(c.name)}<span>${esc(c.role)}</span></div></div>
       <div class="speech-box" id="reportSpeech">${esc(curSlide.speech||firstLine)}</div>
       ${renderDeckCardHtml(c,slides,curIdx,curIdx===0)}
-      ${hBox}`;
+      ${hBox}${recBox}`;
   }else if(reportTab==="表格"){
     const cards=tblRows.length?tblRows.map(r=>`<div class="tbl-card">
       <div class="tbl-badge">${r.badgeIcon?uiIcon(r.badgeIcon):esc(r.badge||"•")}</div>
@@ -3869,7 +4058,7 @@ function openReport(task,tab){
         <b class="tbl-card-title">${esc(r.title)}</b>
         ${r.metric?`<div class="tbl-card-metric">${esc(r.metric)}</div>`:""}
         <p class="tbl-card-desc">${esc(r.desc)}</p>
-        ${r.link?`<a class="tbl-link-btn" href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.linkLabel||"查看來源")} ↗</a>`:""}
+        ${r.link?`<a class="tbl-link-btn" href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.linkLabel||"查看來源")} →</a>`:""}
       </div>
     </div>`).join("")
     :`<div class="card"><p class="hint" style="margin:0">呢份報告暫未有獨立表格項目，可去「簡報」逐頁瀏覽。</p></div>`;
@@ -3905,7 +4094,10 @@ function openReport(task,tab){
       const pushBtn=turn.pushSetup
         ? `<div style="margin-top:10px"><button type="button" class="primary chat-push-enable-btn" data-push-turn="${idx}" style="width:100%;min-height:42px;font-size:14px">${uiIcon("bell","ui-ic-inline")}開啟手機通知並即刻推送</button><div class="hint" data-push-turn-msg="${idx}" style="margin:6px 0 0"></div></div>`
         : "";
-      return`<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}${turn.revised?"（已修訂 ✓）":""}</div><div class="chat-text">${fmtVisualBlocks(turn.text)}</div>${pushBtn}</div>`;
+      const traceHtml=renderCollabTraceHtml(turn.collaborationTrace);
+      const recHtml=renderReceiptListHtml(turn.receipts);
+      const failTag=turn.taskState==="failed"||turn.isError?"（未完成）":(turn.taskState==="waiting_approval"?"（等你批准）":(turn.revised?"（已修訂 ✓）":""));
+      return`<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}${failTag}</div><div class="chat-text">${fmtVisualBlocks(turn.text)}</div>${traceHtml}${recHtml}${pushBtn}</div>`;
     });
     if(task.status==="進行中"){
       chatBubbles.push(`<div class="chat-msg agent thinking"><div class="chat-sender">${esc(c.name)}</div><div class="chat-thinking-row"><i class="sent-receipt-dot"></i><span>已收到你嘅訊息，${esc(c.name)} 處理緊…</span></div></div>`);

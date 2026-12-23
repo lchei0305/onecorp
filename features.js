@@ -113,7 +113,7 @@
       <div class="gmp-qb-copy">
         <b>Google Maps API 暫時達到配額上限</b>
         <span>目前示範金鑰已觸及限額；請稍後再試，或參考官方指南切換至你自己的 Google Cloud API Key：</span>
-        <a href="${GMP_QUOTA_URL}" target="_blank" rel="noopener noreferrer">查看配額解決指南 ↗</a>
+        <a href="${GMP_QUOTA_URL}" target="_blank" rel="noopener noreferrer">查看配額解決指南 →</a>
       </div>
       <button type="button" class="gmp-qb-close" aria-label="關閉配額提示">✕</button>
     `;
@@ -249,7 +249,7 @@
             <div class="row gmp-place-actions">
               <button type="button" class="primary" data-place-route="${idx}">Nathan 查路線</button>
               <button type="button" data-place-cal="${idx}">加落行事曆</button>
-              ${p.mapsUri ? `<a class="btn" href="${esc(p.mapsUri)}" target="_blank" rel="noopener noreferrer">地圖 ↗</a>` : ""}
+              ${p.mapsUri ? `<a class="btn" href="${esc(p.mapsUri)}" target="_blank" rel="noopener noreferrer">地圖 →</a>` : ""}
             </div>
           </div>`
           )
@@ -1337,10 +1337,12 @@
           );
           saveCommuteAlerts(list);
           if (targetAlert && typeof window.__onecorpRememberFact === "function") {
-            const wDesc = describeBusWindow(updatedFields.offWorkTime, updatedFields.windowMode, updatedFields.windowBeforeMin);
+            const effTrip = updatedFields.tripType || inferBusTripType({ ...targetAlert, ...updatedFields });
+            const wDesc = describeBusWindow(updatedFields.offWorkTime, updatedFields.windowMode, updatedFields.windowBeforeMin, effTrip);
+            const tripWord = effTrip === "morning" ? "出門" : effTrip === "evening" ? "放工" : "定時";
             window.__onecorpRememberFact(
               "通勤",
-              `${formatBusDays(updatedFields.days)} ${updatedFields.offWorkTime} 下班（${wDesc.label}），常喺${targetAlert.stopName}搭 ${targetAlert.route}（往${targetAlert.destName || "目的地"}），步行約 ${updatedFields.walkMinutes} 分鐘`,
+              `${formatBusDays(updatedFields.days)} ${updatedFields.offWorkTime} ${tripWord}（${wDesc.label}），常喺${targetAlert.stopName}搭 ${targetAlert.route}（往${targetAlert.destName || "目的地"}），步行約 ${updatedFields.walkMinutes} 分鐘`,
               "Nathan"
             );
           }
@@ -2310,7 +2312,7 @@
             <div class="lucas-prompt-box">${esc(s.flowPrompt)}</div>
             <div class="btn-grid-2" style="margin-top:8px">
               <button type="button" data-copy-shot="${ei}:${si}">複製 Prompt</button>
-              <a class="btn gmp-flow-btn" data-flow-shot="${ei}:${si}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">去 Google Flow ↗</a>
+              <a class="btn gmp-flow-btn" data-flow-shot="${ei}:${si}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">去 Google Flow →</a>
             </div>
           </div>`
           )
@@ -2325,7 +2327,7 @@
             ${scenesHtml}
             <div class="btn-grid-2" style="margin-top:10px">
               <button type="button" class="primary" data-copy-ep="${ei}">複製全套分鏡</button>
-              <a class="btn gmp-flow-btn" data-flow-ep="${ei}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">去 Google Flow ↗</a>
+              <a class="btn gmp-flow-btn" data-flow-ep="${ei}" href="${GOOGLE_FLOW_URL}" target="_blank" rel="noopener noreferrer">去 Google Flow →</a>
             </div>
           </div>`;
       })
@@ -2418,7 +2420,7 @@
       a.onclick = () => {
         const [ei, si] = a.dataset.flowShot.split(":").map(Number);
         const s = episodes[ei]?.sceneList?.[si];
-        if (s) copyText(s.flowPrompt, a, "已複製・開啟 Flow ↗");
+        if (s) copyText(s.flowPrompt, a, "已複製・開啟 Flow →");
       };
     });
     document.querySelectorAll("[data-copy-ep]").forEach((b) => {
@@ -2430,7 +2432,7 @@
     document.querySelectorAll("[data-flow-ep]").forEach((a) => {
       a.onclick = () => {
         const ep = episodes[Number(a.dataset.flowEp)];
-        if (ep) copyText(buildEpPrompt(ep), a, "已複製・開啟 Flow ↗");
+        if (ep) copyText(buildEpPrompt(ep), a, "已複製・開啟 Flow →");
       };
     });
   }
