@@ -20,11 +20,14 @@ const {
 } = require('./lib/bus-direction');
 const { parseCantoneseIntent, CANTONESE_GUIDE } = require('./lib/cantonese-intent');
 const { requestedStopKeyword, applyResolvedStop, isStopConsistent } = require('./lib/bus-alert-sync');
-const { lookupUrlsInText, sanitizeFakeFollowup, buildFallbackAnswer, isCounterQuestionOnly } = require('./lib/web-lookup');
-const { guardCompletionClaims } = require('./lib/evidence-guard');
+const { lookupUrlsInText, searchWeb, sanitizeFakeFollowup, buildFallbackAnswer, isCounterQuestionOnly } = require('./lib/web-lookup');
+const { guardCompletionClaims, stripEmojis } = require('./lib/evidence-guard');
 const { parseWeatherIntent, parseMapIntent, fetchWeatherReport, fetchMapReport } = require('./lib/weather-map');
 const {
   SHORT_TERM_DEFAULTS,
+  EVELYN_SCAN_UNIVERSE,
+  pickRotatingScanBatch,
+  buildLastScanReport,
   fetchShortTermIndicatorsMap,
   attachRiskBounds,
   evaluateHardRiskExits,
@@ -32,6 +35,8 @@ const {
   generateFollowSignals,
   formatIndicatorsForPrompt,
 } = require('./lib/short-term-trader');
+const { createToolRegistry } = require('./lib/tool-registry');
+const { runMultiAgentCollaboration } = require('./lib/multi-agent-orchestrator');
 const {
   AGENT_SPECS,
   evaluateProactiveTriggers,
@@ -283,13 +288,64 @@ function configureWebPush() {
   return publicKey;
 }
 
+function recordPushLog({ title, body, url, sent, total, ok, error }) {
+  const now = Date.now();
+  const hkTime = new Date(now).toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false });
+  const entry = {
+    id: `pl-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    at: now,
+    hkTime,
+    title: stripEmojis(title).slice(0, 80),
+    sent: Number(sent) || 0,
+    total: Number(total) || 0,
+    ok: Boolean(ok),
+    error: String(error || '').slice(0, 160),
+  };
+  try {
+    const logs = readRuntimeJson('push_logs.json', { items: [] });
+    const items = Array.isArray(logs.items) ? logs.items : [];
+    items.unshift(entry);
+    writeRuntimeJson('push_logs.json', { items: items.slice(0, 60), updatedAt: new Date().toISOString() });
+  } catch {
+    // Non-fatal
+  }
+  if (!ok) {
+    try {
+      const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+      const missed = Array.isArray(pending.missedPushes) ? pending.missedPushes : [];
+      missed.unshift({
+        id: entry.id,
+        at: now,
+        hkTime,
+        title: entry.title,
+        body: stripEmojis(body).slice(0, 220),
+        url: String(url || '/'),
+        reason: entry.error || '未配對手機通知訂閱或推送失敗',
+      });
+      pending.missedPushes = missed.slice(0, 20);
+      writeRuntimeJson('pending.json', pending);
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
 async function dispatchWebPush(payloadObj) {
   configureWebPush();
+  const cleanPayload = {
+    ...payloadObj,
+    title: stripEmojis(payloadObj?.title || 'OneCorp 提醒').trim().slice(0, 80),
+    body: stripEmojis(payloadObj?.body || '').trim().slice(0, 260),
+    url: String(payloadObj?.url || '/'),
+  };
   const data = readRuntimeJson('push.json', { subscriptions: [] });
   const subs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
-  if (!subs.length) return { sent: 0, total: 0, lastError: '' };
+  if (!subs.length) {
+    recordPushLog({ ...cleanPayload, sent: 0, total: 0, ok: false, error: '未配對手機通知訂閱（0 部裝置）' });
+    return { sent: 0, total: 0, ok: false, lastError: '未配對手機通知訂閱（0 部裝置）', fallbackSaved: true };
+  }
 
-  const body = JSON.stringify(payloadObj);
+  const body = JSON.stringify(cleanPayload);
   const kept = [];
   let sent = 0;
   let lastError = '';
@@ -314,7 +370,9 @@ async function dispatchWebPush(payloadObj) {
   if (kept.length !== subs.length) {
     writeRuntimeJson('push.json', { subscriptions: kept });
   }
-  return { sent, total: kept.length, lastError };
+  const ok = sent > 0;
+  recordPushLog({ ...cleanPayload, sent, total: kept.length, ok, error: ok ? '' : (lastError || '推送失敗') });
+  return { sent, total: kept.length, ok, lastError, fallbackSaved: !ok };
 }
 
 async function flushDueScheduledPushes() {
@@ -537,8 +595,8 @@ function parseHkPaymentText(rawText, explicitSource) {
     }
   }
 
-  if (/八達通|Octopus/i.test(t) && /沒有收費|no\s*charge/i.test(t)) {
-    return { amount: 0, merchant: '八達通（沒有收費）', source: '八達通', raw: t.slice(0, 600), ignore: true, ignoreReason: '沒有收費，已略過。' };
+  if ((/八達通|Octopus/i.test(t) && /沒有收費|no\s*charge/i.test(t)) || (/九巴月票|kmb\s*monthly\s*pass|月票拍卡|月票乘搭/i.test(t) && !/購買月票|續期月票|買月票/.test(t))) {
+    return { amount: 0, merchant: '月票／零收費拍卡', source: srcHint || '八達通', raw: t.slice(0, 600), ignore: true, ignoreReason: '九巴月票拍卡或沒有收費，唔逐程計開支。' };
   }
 
   // Internal wallet top-ups (左手交右手 — ignore ONLY when not also a real PayMe spending/transfer email)
@@ -1244,29 +1302,41 @@ async function liveLookupPlaces(placeQuery) {
   }
 }
 
+function buildOneCorpToolRegistry() {
+  return createToolRegistry({
+    readRuntimeJson,
+    writeRuntimeJson,
+    liveLookupBusEta,
+    fetchExtendedUsQuote,
+    fetchFinnhubCompanyNews,
+    fetchShortTermIndicatorsMap,
+    liveLookupPlaces,
+    computeBaZiChart,
+    dispatchWebPush,
+    scheduleOneShotPush,
+    parseHkPaymentText,
+    lookupUrlsInText,
+    fetchWeatherReport,
+    fetchMapReport,
+    searchWeb,
+    getUsMarketSession,
+    fetchImpl: fetch,
+  });
+}
+
 app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-  const reqRole = typeof body.role === 'string' && body.role.trim()
-    ? body.role.trim().slice(0, 80)
-    : '同事';
   const reqColleague = typeof body.colleague === 'string'
     ? body.colleague.trim().toLowerCase().slice(0, 40)
-    : '';
+    : 'claire';
   const memory = sanitizeMemory(body.memory);
   const rawAgentMem = Array.isArray(body.agentMemories) ? body.agentMemories : [];
-  const agentMemories = rawAgentMem
-    .filter((m) => m && typeof m.text === 'string' && m.text.trim())
-    .slice(0, 40)
-    .map((m) => {
-      const cat = String(m.category || '習慣').trim().slice(0, 12);
-      const txt = m.text.trim().slice(0, 140);
-      return `[${cat}] ${txt}`;
-    });
   const contextText =
     typeof body.context === 'string' && body.context.trim()
-      ? body.context.trim().slice(0, 2400)
+      ? body.context.trim().slice(0, 2600)
       : '';
+  const clientRequestId = typeof body.clientRequestId === 'string' ? body.clientRequestId.trim().slice(0, 80) : '';
 
   // Optional multimodal photo/screenshot attachment (base64 JPEG/PNG/WebP)
   let attachedImage = null;
@@ -1287,1323 +1357,134 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     return res.status(400).json({ error: '吩咐內容過長（上限 4000 字）。' });
   }
 
-  const ai = getGeminiClient();
-  if (!ai) {
-    return res.status(503).json({
-      error: '後端未設定 GEMINI_API_KEY，請喺 Google AI Studio 的 Settings > Secrets 檢查或附上 API key。',
-    });
-  }
-
-  const viaSophie = Boolean(body.viaSophie);
   const hkNow = new Date(Date.now() + 8 * 3600 * 1000);
   const todayIso = typeof body.todayIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.todayIso.trim())
     ? body.todayIso.trim()
     : hkNow.toISOString().slice(0, 10);
-  const yesterdayIso = hkDateShifted(todayIso, -1);
-  const tomorrowIso = hkDateShifted(todayIso, 1);
-  const hkTimeStr = new Date().toLocaleTimeString('zh-HK', {
-    timeZone: 'Asia/Hong_Kong',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  const hkHour = hkNow.getUTCHours();
 
-  const allowedCats = new Set(['習慣', '通勤', '喜好', '日程', '財務', '健康', '重要事項']);
-  const allowedColleagues = new Set(Object.keys(COLLEAGUE_PROFILES));
+  // Merge authoritative server state (reminders.json) with client tool snapshot
+  const remSnap = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+  const cState = body.clientState && typeof body.clientState === 'object' ? body.clientState : {};
+  const serverAlerts = Array.isArray(remSnap.commuteAlerts) && remSnap.commuteAlerts.length
+    ? remSnap.commuteAlerts
+    : (Array.isArray(body.commuteAlerts) ? body.commuteAlerts : []);
+  const serverEvents = Array.isArray(remSnap.events) && remSnap.events.length
+    ? remSnap.events
+    : (Array.isArray(body.calendarEvents) ? body.calendarEvents : []);
+  const mergedPaper = remSnap.paperPortfolio && typeof remSnap.paperPortfolio === 'object'
+    ? mergePaperPortfoliosSafe(sanitizePaperPortfolio(remSnap.paperPortfolio), cState.paperPortfolio ? sanitizePaperPortfolio(cState.paperPortfolio) : null, false).merged
+    : (cState.paperPortfolio ? sanitizePaperPortfolio(cState.paperPortfolio) : null);
 
-  const colleagueDirectory = Object.entries(COLLEAGUE_PROFILES)
-    .map(([id, info]) => `- ${id}（${info.name}・${info.role}）：${info.duty}`)
-    .join('\n');
+  const latestFbMatch = effectivePrompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
+  const latestTurnText = latestFbMatch ? latestFbMatch[1].trim() : effectivePrompt;
 
-  const memoryLines = [];
-  if (memory.avoid) memoryLines.push(`忌口／避開：${memory.avoid}`);
-  if (memory.budget) memoryLines.push(`預算：${memory.budget}`);
-  if (memory.style) memoryLines.push(`匯報喜好：${memory.style}`);
-
-  const baseSections = [];
-  if (memoryLines.length) baseSections.push(`公司固定偏好：\n${memoryLines.join('\n')}`);
-  if (agentMemories.length) baseSections.push(`OneCorp 全體 11 位同事共享嘅老闆長期記憶：\n- ${agentMemories.join('\n- ')}`);
-  if (contextText) baseSections.push(`跨部門實時公司近況（行事曆、收支預算、模擬投資、健康、八字、近期任務）：\n${contextText}`);
-  baseSections.push(`目前香港時間：${todayIso} ${hkTimeStr}（尋日：${yesterdayIso}｜聽日：${tomorrowIso}）`);
-  if (attachedImage) baseSections.push(`【老闆附上一張相片／截圖】：請仔細閱讀相中文字、銀碼、日期、商戶、書名、股票代號、數據或食物，準確辨識同處理。`);
-
-  const buildMultimodalInput = (textContent) =>
-    attachedImage
-      ? [
-          { type: 'image', mime_type: attachedImage.mimeType, data: attachedImage.data },
-          { type: 'text', text: textContent },
-        ]
-      : textContent;
-
-  /* ---- Stage 1: Smart Natural-Language Understanding, Routing & Live Tool Selection ---- */
-  const routerSchema = {
-    type: 'object',
-    properties: {
-      routedColleague: {
-        type: 'string',
-        enum: Object.keys(COLLEAGUE_PROFILES),
-      },
-      toolType: {
-        type: 'string',
-        enum: ['none', 'bus_eta', 'stock_intel', 'places_search', 'bazi_today'],
-      },
-      busRoute: { type: 'string' },
-      busStopKeyword: { type: 'string' },
-      busDirectionHint: { type: 'string' },
-      busWindowMinutes: { type: 'integer' },
-      stockSymbols: { type: 'array', items: { type: 'string' } },
-      placeQuery: { type: 'string' },
-      ledgerActions: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            kind: { type: 'string', enum: ['expense', 'income'] },
-            amount: { type: 'number' },
-            merchant: { type: 'string' },
-            date: { type: 'string' },
+  const stateCtx = {
+    todayIso,
+    userPrompt: latestTurnText,
+    contextText,
+    userLat: Number.isFinite(Number(body.userLat)) ? Number(body.userLat) : null,
+    userLng: Number.isFinite(Number(body.userLng)) ? Number(body.userLng) : null,
+    state: {
+      drafts: Array.isArray(cState.drafts) ? cState.drafts.slice(0, 200) : [],
+      expenses: Array.isArray(cState.expenses) ? cState.expenses.slice(0, 500) : [],
+      watch: Array.isArray(cState.watch) ? cState.watch.slice(0, 100) : [],
+      holdings: Array.isArray(cState.holdings) ? cState.holdings.slice(0, 100) : [],
+      paperPortfolio: mergedPaper,
+      budgetLimit: Number(cState.budgetLimit || remSnap.budgetStats?.budget || 0) || 0,
+      commuteAlerts: serverAlerts.slice(0, 20),
+      calendarEvents: serverEvents.slice(-200),
+      healthLogs: cState.healthLogs && typeof cState.healthLogs === 'object' ? { ...cState.healthLogs } : {},
+      fitness: cState.fitness && typeof cState.fitness === 'object' ? { ...cState.fitness } : {},
+      baziProfile: cState.baziProfile && typeof cState.baziProfile === 'object'
+        ? { ...cState.baziProfile }
+        : {
+            birthDate: typeof body.baziBirthDate === 'string' ? body.baziBirthDate : '',
+            birthHour: Number.isInteger(Number(body.baziBirthHour)) ? String(body.baziBirthHour) : '',
           },
-          required: ['kind', 'amount', 'merchant'],
-        },
-      },
-      calendarActions: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            date: { type: 'string' },
-            time: { type: 'string' },
-            title: { type: 'string' },
-            location: { type: 'string' },
-            remindBefore: { type: 'integer' },
-          },
-          required: ['date', 'time', 'title'],
-        },
-      },
-      ledgerUpdate: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['none', 'update', 'delete'] },
-          targetId: { type: 'string' },
-          matchMerchant: { type: 'string' },
-          amount: { type: 'number' },
-          merchant: { type: 'string' },
-          kind: { type: 'string', enum: ['', 'expense', 'income'] },
-          date: { type: 'string' },
-        },
-        required: ['action'],
-      },
-      watchAction: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['none', 'add', 'remove'] },
-          symbols: { type: 'array', items: { type: 'string' } },
-        },
-        required: ['action'],
-      },
-      holdingAction: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['none', 'add', 'delete'] },
-          symbol: { type: 'string' },
-          shares: { type: 'number' },
-          avgCost: { type: 'number' },
-          currency: { type: 'string' },
-          alertTarget: { type: 'number' },
-          alertStop: { type: 'number' },
-        },
-        required: ['action'],
-      },
-      paperAction: {
-        type: 'object',
-        properties: {
-          hasAction: { type: 'boolean' },
-          enabled: { type: 'boolean' },
-          extendedHours: { type: 'boolean' },
-          style: { type: 'string', enum: ['', '穩健', '平衡', '進取', '短線'] },
-          initialCash: { type: 'number' },
-          runNow: { type: 'boolean' },
-        },
-        required: ['hasAction'],
-      },
-      handoffColleagues: {
-        type: 'array',
-        items: { type: 'string', enum: Object.keys(COLLEAGUE_PROFILES) },
-      },
-      baziProfileAction: {
-        type: 'object',
-        properties: {
-          hasAction: { type: 'boolean' },
-          birthDate: { type: 'string' },
-          birthHour: { type: 'integer' },
-          gender: { type: 'string', enum: ['', '男', '女'] },
-        },
-        required: ['hasAction'],
-      },
-      episodeAction: {
-        type: 'object',
-        properties: {
-          create: { type: 'boolean' },
-          title: { type: 'string' },
-          logline: { type: 'string' },
-          style: { type: 'string' },
-          scenes: { type: 'string' },
-        },
-        required: ['create'],
-      },
-      prefAction: {
-        type: 'object',
-        properties: {
-          hasAction: { type: 'boolean' },
-          budget: { type: 'string' },
-          avoid: { type: 'string' },
-          style: { type: 'string' },
-          briefingEnabled: { type: 'boolean' },
-          briefingTime: { type: 'string' },
-          forgetMemoryKeyword: { type: 'string' },
-        },
-        required: ['hasAction'],
-      },
-      healthAction: {
-        type: 'object',
-        properties: {
-          hasAction: { type: 'boolean' },
-          done: { type: 'boolean' },
-          steps: { type: 'number' },
-          weightKg: { type: 'number' },
-          sleepHours: { type: 'number' },
-          workoutMinutes: { type: 'number' },
-          workoutType: { type: 'string' },
-          date: { type: 'string' },
-        },
-        required: ['hasAction'],
-      },
-      learnedMemories: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            category: { type: 'string' },
-            text: { type: 'string' },
-          },
-          required: ['category', 'text'],
-        },
-      },
-      busAlertAction: {
-        type: 'object',
-        properties: {
-          create: { type: 'boolean' },
-          route: { type: 'string' },
-          stopKeyword: { type: 'string' },
-          directionHint: { type: 'string' },
-          tripType: { type: 'string', enum: ['', 'morning', 'evening', 'custom'] },
-          startTime: { type: 'string' },
-          endTime: { type: 'string' },
-          onlyDate: { type: 'string' },
-          days: { type: 'array', items: { type: 'integer' } },
-          notifyGapMin: { type: 'integer' },
-          walkMinutes: { type: 'integer' },
-          label: { type: 'string' },
-        },
-        required: ['create'],
-      },
-      busAlertUpdate: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['none', 'update', 'delete'] },
-          targetId: { type: 'string' },
-          route: { type: 'string' },
-          matchTime: { type: 'string' },
-          tripType: { type: 'string', enum: ['', 'morning', 'evening', 'custom'] },
-          label: { type: 'string' },
-          stopKeyword: { type: 'string' },
-          directionHint: { type: 'string' },
-          startTime: { type: 'string' },
-          endTime: { type: 'string' },
-          windowMode: { type: 'string', enum: ['', 'after', 'before', 'around'] },
-          days: { type: 'array', items: { type: 'integer' } },
-          notifyGapMin: { type: 'integer' },
-          walkMinutes: { type: 'integer' },
-          enabled: { type: 'boolean' },
-        },
-        required: ['action'],
-      },
-      calendarUpdate: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['none', 'update', 'delete'] },
-          targetId: { type: 'string' },
-          matchTitle: { type: 'string' },
-          date: { type: 'string' },
-          time: { type: 'string' },
-          title: { type: 'string' },
-          location: { type: 'string' },
-          remindBefore: { type: 'integer' },
-        },
-        required: ['action'],
-      },
-      pushAction: {
-        type: 'object',
-        properties: {
-          send: { type: 'boolean' },
-          title: { type: 'string' },
-          body: { type: 'string' },
-          delayMinutes: { type: 'integer' },
-        },
-        required: ['send'],
-      },
-      needsApproval: { type: 'boolean' },
+      episodes: Array.isArray(cState.episodes) ? cState.episodes.slice(0, 40) : [],
+      memory,
+      agentMemories: rawAgentMem.filter((m) => m && typeof m.text === 'string').slice(0, 50),
+      pushPrefs: cState.pushPrefs && typeof cState.pushPrefs === 'object'
+        ? { ...cState.pushPrefs }
+        : { morningBriefing: remSnap.morningBriefing || { enabled: true, time: '08:00' } },
     },
-    required: ['routedColleague', 'toolType', 'needsApproval'],
+    statePatch: {},
+    receipts: [],
+    actions: [],
   };
 
-  const routerSystem =
-    `你係 OneCorp 嘅自然語言意圖分析器（NLU Router）。老闆 Alex 會用完全自然嘅香港廣東話日常口語、委婉問法、甚至錯別字或者夾雜英文嚟問嘢或下指令，唔會跟任何固定格式。\n` +
-    `請精準理解佢真正想做咩，再輸出結構化 JSON：\n${colleagueDirectory}\n\n${CANTONESE_GUIDE}\n\n` +
-    `核心判斷規則：\n` +
-    `1. routedColleague：${viaSophie ? '必須揀最啱幫老闆處理呢件事嘅專責同事 id（絕唔好亂交俾 claire 或 marcus）' : `目前老闆直接同 ${reqColleague || 'claire'} 傾緊計，除非老闆明確叫轉介其他同事，否則保留 ${allowedColleagues.has(reqColleague) ? reqColleague : 'claire'}`}。\n` +
-    `2. toolType（主動幫老闆實時查資料！）：\n` +
-    `   - 只要問香港巴士班次、幾時有車、搭邊班車、下班車、過海巴士、某車站到站時間，或叫設定巴士班次提醒 → toolType="bus_eta"，抽出 busRoute（例 "961"）、busStopKeyword（出發地標或站名，例 "中環交易廣場" / "兆麟"）、busDirectionHint（目的地，例 "返屯門" / "往灣仔"；出發地唔係目的地，千祈唔好將出發地填做方向）、busWindowMinutes（例 30，冇講就填 30），且 routedColleague="nathan"。例：「15:30喺中環交易廣場搭961返屯門提我班次」→ busRoute="961"、busStopKeyword="中環交易廣場"、busDirectionHint="返屯門"（15:30係時間唔係路線）。\n` +
-    `   - 只要問某隻股票升定跌、現價、最新新聞、美股表現 → toolType="stock_intel"，抽出 stockSymbols（美股代號如 ["NVDA","TSLA"]，中文名自動轉 ticker），且 routedColleague="evelyn"。\n` +
-    `   - 只要問搵餐廳、邊區有咩好食、Cafe、搵地點 → toolType="places_search"，抽出簡潔 placeQuery（例 "銅鑼灣 日本菜"），且 routedColleague="claire"。\n` +
-    `   - 只要問今日運程、算命、八字、流日吉凶、適合做咩 → toolType="bazi_today"，且 routedColleague="vance"。\n` +
-    `   - 其他一般對話／記帳／行程／打卡／傾心事／劇本／睇書／轉工 → toolType="none"。\n` +
-    `3. ledgerActions 與 ledgerUpdate（Marcus 帳本）：\n` +
-    `   - 講到任何消費、食飯、買嘢、夾錢、收錢、過數、回水、出糧、請客 → 填入 ledgerActions（YYYY-MM-DD，尋日=${yesterdayIso}，今日=${todayIso}）。PayMe/Alipay/八達通增值唔好入帳。\n` +
-    `   - 如果老闆要更正／修改／刪除已經入咗帳嘅紀錄（例「啱啱筆$76改做$68」、「刪咗筆麥當勞」）→ 設 ledgerUpdate.action="update" 或 "delete"，從公司近況 [id=...] 抽出 targetId 或填 matchMerchant，並填要改嘅欄位！\n` +
-    `3b. watchAction / holdingAction / paperAction（Evelyn 投資）：\n` +
-    `   - 要加入／移除關注股票（例「加 NVDA、TSLA 入關注名單」、「移除 AAPL」）→ 設 watchAction.action="add"/"remove" 同 symbols。\n` +
-    `   - 要新增／刪除真實持股解套追蹤（例「我買咗10股NVDA均價125，加落持股」）→ 設 holdingAction。\n` +
-    `   - 要開關模擬倉自動交易、改風格（穩健/平衡/進取/短線）、開關盤前盤後夜盤、設本金、或即刻執行模擬買賣 → 設 paperAction.hasAction=true 並填對應欄位！\n` +
-    `   - 如果老闆嘅問題明顯涉及跨部門協作（例：買股＋睇預算風險 → ["marcus"]；搵餐廳＋睇交通預算 → ["marcus","nathan"]；壓力失眠＋調整運動 → ["harrison"]；叫幾個同事一齊研究）→ 填入 handoffColleagues（最多 2 位其他同事 id，系統會真正喚醒佢哋接力分析！單純簡單查一件事就留空 []）。\n` +
-    `4. busAlertAction（Nathan 新增巴士提醒）：\n` +
-    `   - 只要老闆要求新增某個巴士路線定時自動推送 → 設 busAlertAction.create=true，填 route、stopKeyword、directionHint、tripType（朝早返工/出門="morning"，放工收工="evening"，其他="custom"）、startTime、endTime、notifyGapMin、walkMinutes、label、onlyDate/days。\n` +
-    `   - 一旦 busAlertAction.create=true，千祈唔好重覆加 calendarActions，亦唔好設 pushAction.send=true。\n` +
-    `4b. busAlertUpdate（Nathan 更正／修改／暫停／刪除現有巴士提醒）：\n` +
-    `   - 只要老闆喺對話更正、修改、開關或刪除已經存在嘅巴士提醒 → 設 busAlertUpdate.action="update"（或 "delete"），填 targetId（從 [id=...] 攞）或 route/matchTime 及要改嘅欄位；改上車站必須填 stopKeyword=新站名（例「利源東街」），淨改 label 唔算改站，系統會查官方站表真更新 stopId/stopName 先准講改咗，routedColleague="nathan"，needsApproval=false！\n` +
-    `5. calendarActions 與 calendarUpdate（Claire／全體行程）：新增非巴士行程入 calendarActions；更改或刪除現有行程設 calendarUpdate.action="update"/"delete" 並填 targetId 或 matchTitle，needsApproval=false！\n` +
-    `6. healthAction（Coach Ryan／Dr Harrison 健康）：做運動、跑步、gym、步數、體重、睡眠時數（sleepHours）、運動分鐘（workoutMinutes）及項目（workoutType）→ 設 hasAction=true。\n` +
-    `6b. baziProfileAction（Master Vance 八字）：如果老闆報出或更正自己嘅出生日期（YYYY-MM-DD）、出生時辰（0-23小時）或性別（男/女）→ 設 baziProfileAction.hasAction=true 並填欄位，且 toolType="bazi_today"、routedColleague="vance"！\n` +
-    `6c. episodeAction（Lucas 創意導演）：如果老闆叫 Lucas 開新短片題材、分鏡或劇本並記低 → 設 episodeAction.create=true，填 title、logline、style、scenes！\n` +
-    `6d. prefAction（公司設定／預算／忌口／晨早簡報／忘記記憶）：如果老闆改月預算（budget）、改忌口（avoid）、改匯報風格（style）、開關或改朝早簡報時間（briefingEnabled/briefingTime HH:MM）、或叫忘記某條記憶（forgetMemoryKeyword）→ 設 prefAction.hasAction=true！\n` +
-    `7. pushAction：只有當老闆要求「而家即刻推送／彈個通知過嚟／X分鐘後提我」（而且唔係設定或修改巴士／行事曆提醒）先設 send=true。\n` +
-    `8. 圖片／截圖智能辨識（如果老闆附咗相片）：\n` +
-    `   - 收據／單據／帳單／過數截圖 → routedColleague="marcus"，抽出銀碼、商戶、日期填入 ledgerActions！\n` +
-    `   - 書本封面／書頁／文章／筆記截圖 → routedColleague="alan"。\n` +
-    `   - 股票走勢圖／持倉截圖 → routedColleague="evelyn"（填 stockSymbols 同 toolType="stock_intel"）。\n` +
-    `   - 餐廳餐牌／美食相／旅遊地點截圖 → routedColleague="claire"。\n` +
-    `   - 巴士站牌／路線圖 → routedColleague="nathan"。\n` +
-    `   - 運動紀錄／體重磅／Apple Health 截圖 → routedColleague="ryan"，抽出步數／體重／睡眠填入 healthAction！\n` +
-    `9. learnedMemories：只有值得全公司同事長期記住嘅習慣/喜好/重要事項先填（最多 2 條）。\n` +
-    `10. needsApproval：只有真正涉及紅線操作（實際真錢股票買賣／大額轉帳／落實外部訂座訂車）先係 true，所有日常查班次、設／改／刪巴士提醒、帳本新增改刪、關注股／模擬倉／持股管理、八字設定、短片劇本、健康打卡、行程新增改刪、公司設定與記憶調整全部係 false！`;
+  const ai = getGeminiClient();
+  const toolRegistry = buildOneCorpToolRegistry();
+  const viaSophie = Boolean(body.viaSophie);
+  const explicitRelays = Array.isArray(body.relayColleagues) ? body.relayColleagues : [];
+  const primaryColleagueId = COLLEAGUE_PROFILES[reqColleague] ? reqColleague : 'claire';
 
-  const geminiReqStartMs = Date.now();
-  let plan = null;
   try {
-    const rInt = await runGeminiInteraction(ai, {
-      model: 'gemini-helium',
-      preferLite: true,
-      system_instruction: routerSystem,
-      input: buildMultimodalInput(`${baseSections.join('\n\n')}\n\n老闆原話：${effectivePrompt}`),
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: routerSchema,
-      },
-      generation_config: { thinking_level: 'minimal', max_output_tokens: 512 },
-      store: false,
-    }, 12000);
-    const rawJson = String(rInt?.output_text || '').trim();
-    if (rawJson) plan = parseGeminiJson(rawJson);
-  } catch (e) {
-    console.warn('Stage-1 NLU router fallback:', e?.message || e);
-  }
-
-  // Determine final colleague & actions safely
-  let targetColleagueId = allowedColleagues.has(reqColleague) ? reqColleague : 'claire';
-  if (viaSophie && plan?.routedColleague && allowedColleagues.has(plan.routedColleague)) {
-    targetColleagueId = plan.routedColleague;
-  } else if (!viaSophie && plan?.toolType === 'bus_eta' && !reqColleague) {
-    targetColleagueId = 'nathan';
-  }
-
-  const actions = [];
-  const learnedMemories = [];
-  const latestFbEarly = effectivePrompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
-  const latestTurnTextEarly = latestFbEarly ? latestFbEarly[1] : effectivePrompt;
-  const colloquialIntent = parseCantoneseTransportIntent(latestTurnTextEarly, sanitizeBusRoute);
-  const cantoneseIntent = parseCantoneseIntent(latestTurnTextEarly);
-  if (viaSophie && cantoneseIntent.colleague && allowedColleagues.has(cantoneseIntent.colleague)) targetColleagueId = cantoneseIntent.colleague;
-
-  if (plan) {
-    if (Array.isArray(plan.ledgerActions)) {
-      for (const la of plan.ledgerActions.slice(0, 5)) {
-        const amt = Number(la?.amount);
-        const merch = String(la?.merchant || '').trim().slice(0, 60);
-        if (Number.isFinite(amt) && amt > 0 && merch) {
-          actions.push({
-            type: 'ledger',
-            kind: la.kind === 'income' ? 'income' : 'expense',
-            amount: Math.round(amt * 100) / 100,
-            merchant: merch,
-            date: /^\d{4}-\d{2}-\d{2}$/.test(String(la.date || '')) ? String(la.date) : todayIso,
-          });
-        }
-      }
-    }
-    if (Array.isArray(plan.calendarActions)) {
-      for (const ca of plan.calendarActions.slice(0, 3)) {
-        const dt = String(ca?.date || '').trim();
-        const tm = String(ca?.time || '').trim();
-        const ttl = String(ca?.title || '').trim().slice(0, 60);
-        if (/^\d{4}-\d{2}-\d{2}$/.test(dt) && /^\d{1,2}:\d{2}$/.test(tm) && ttl) {
-          const [hh, mm] = tm.split(':');
-          const normTime = `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`;
-          const rawRem = Number(ca?.remindBefore);
-          const remindBefore = Number.isFinite(rawRem) && rawRem >= -1 && rawRem <= 1440 ? Math.round(rawRem) : 0;
-          actions.push({
-            type: 'calendar',
-            id: `ev-chat-${dt}-${normTime.replace(':', '')}-${Math.random().toString(36).slice(2, 6)}`,
-            date: dt,
-            time: normTime,
-            title: ttl,
-            location: String(ca?.location || '').trim().slice(0, 80),
-            remindBefore,
-          });
-        }
-      }
-    }
-    if (plan.ledgerUpdate && (plan.ledgerUpdate.action === 'update' || plan.ledgerUpdate.action === 'delete')) {
-      const lu = plan.ledgerUpdate;
-      const amtN = Number(lu.amount);
-      actions.push({
-        type: lu.action === 'delete' ? 'ledger_delete' : 'ledger_update',
-        targetId: String(lu.targetId || '').trim().slice(0, 40),
-        matchMerchant: String(lu.matchMerchant || '').trim().slice(0, 60),
-        ...(Number.isFinite(amtN) && amtN > 0 ? { amount: Math.round(amtN * 100) / 100 } : {}),
-        ...(lu.merchant && String(lu.merchant).trim() ? { merchant: String(lu.merchant).trim().slice(0, 60) } : {}),
-        ...(lu.kind === 'income' || lu.kind === 'expense' ? { kind: lu.kind } : {}),
-        ...(/^\d{4}-\d{2}-\d{2}$/.test(String(lu.date || '')) ? { date: String(lu.date) } : {}),
-      });
-    }
-    if (plan.watchAction && (plan.watchAction.action === 'add' || plan.watchAction.action === 'remove') && Array.isArray(plan.watchAction.symbols)) {
-      const syms = Array.from(new Set(plan.watchAction.symbols.map((s) => String(s || '').trim().toUpperCase()).filter((s) => /^[A-Z0-9.\-]{1,12}$/.test(s)))).slice(0, 8);
-      if (syms.length) {
-        actions.push({ type: plan.watchAction.action === 'remove' ? 'watch_remove' : 'watch_add', symbols: syms });
-      }
-    }
-    if (plan.holdingAction && (plan.holdingAction.action === 'add' || plan.holdingAction.action === 'delete')) {
-      const ha = plan.holdingAction;
-      const sym = String(ha.symbol || '').trim().toUpperCase();
-      if (/^[A-Z0-9.\-]{1,12}$/.test(sym)) {
-        actions.push({
-          type: ha.action === 'delete' ? 'holding_delete' : 'holding_add',
-          symbol: sym,
-          ...(Number(ha.shares) > 0 ? { shares: Math.round(Number(ha.shares) * 10000) / 10000 } : {}),
-          ...(Number(ha.avgCost) > 0 ? { avgCost: Math.round(Number(ha.avgCost) * 100) / 100 } : {}),
-          currency: String(ha.currency || 'USD').toUpperCase().slice(0, 6),
-          ...(Number(ha.alertTarget) > 0 ? { alertTarget: Number(ha.alertTarget) } : {}),
-          ...(Number(ha.alertStop) > 0 ? { alertStop: Number(ha.alertStop) } : {}),
-        });
-      }
-    }
-    if (plan.paperAction && plan.paperAction.hasAction) {
-      const pa = plan.paperAction;
-      const act = { type: 'paper_config' };
-      if (typeof pa.enabled === 'boolean') act.enabled = pa.enabled;
-      if (typeof pa.extendedHours === 'boolean') act.extendedHours = pa.extendedHours;
-      if (['穩健', '平衡', '進取', '短線'].includes(String(pa.style || ''))) act.style = String(pa.style);
-      if (Number(pa.initialCash) >= 100) act.initialCash = Math.round(Number(pa.initialCash) * 100) / 100;
-      if (pa.runNow) act.runNow = true;
-      if (Object.keys(act).length > 1) actions.push(act);
-    }
-    if (plan.baziProfileAction && plan.baziProfileAction.hasAction) {
-      const ba = plan.baziProfileAction;
-      const bd = String(ba.birthDate || '').trim();
-      const bh = Number(ba.birthHour);
-      const act = { type: 'bazi_profile_update' };
-      if (/^\d{4}-\d{2}-\d{2}$/.test(bd)) act.birthDate = bd;
-      if (Number.isInteger(bh) && bh >= 0 && bh <= 23) act.birthHour = bh;
-      if (ba.gender === '男' || ba.gender === '女') act.gender = ba.gender;
-      if (Object.keys(act).length > 1) actions.push(act);
-    }
-    if (plan.episodeAction && plan.episodeAction.create && String(plan.episodeAction.title || '').trim()) {
-      actions.push({
-        type: 'episode_create',
-        title: String(plan.episodeAction.title).trim().slice(0, 80),
-        logline: String(plan.episodeAction.logline || '').trim().slice(0, 260),
-        style: String(plan.episodeAction.style || '電影感').trim().slice(0, 40),
-        scenes: String(plan.episodeAction.scenes || '').trim().slice(0, 600),
-      });
-    }
-    if (plan.prefAction && plan.prefAction.hasAction) {
-      const pr = plan.prefAction;
-      const act = { type: 'pref_update' };
-      if (pr.budget && String(pr.budget).trim()) act.budget = String(pr.budget).trim().slice(0, 60);
-      if (pr.avoid && String(pr.avoid).trim()) act.avoid = String(pr.avoid).trim().slice(0, 100);
-      if (pr.style && String(pr.style).trim()) act.style = String(pr.style).trim().slice(0, 100);
-      if (typeof pr.briefingEnabled === 'boolean') act.briefingEnabled = pr.briefingEnabled;
-      if (/^\d{1,2}:\d{2}$/.test(String(pr.briefingTime || '').trim())) {
-        act.briefingTime = String(pr.briefingTime).trim().replace(/^(\d):/, '0$1:');
-      }
-      if (pr.forgetMemoryKeyword && String(pr.forgetMemoryKeyword).trim()) {
-        act.forgetMemoryKeyword = String(pr.forgetMemoryKeyword).trim().slice(0, 60);
-      }
-      if (Object.keys(act).length > 1) actions.push(act);
-    }
-    if (plan.healthAction && plan.healthAction.hasAction) {
-      const stepsN = Number(plan.healthAction.steps);
-      const wtN = Number(plan.healthAction.weightKg);
-      const slN = Number(plan.healthAction.sleepHours);
-      const wmN = Number(plan.healthAction.workoutMinutes);
-      const dt = String(plan.healthAction.date || '').trim();
-      actions.push({
-        type: 'health',
-        done: Boolean(plan.healthAction.done || (Number.isFinite(wmN) && wmN > 0)),
-        steps: Number.isFinite(stepsN) && stepsN > 0 ? Math.round(stepsN) : null,
-        weightKg: Number.isFinite(wtN) && wtN > 0 && wtN < 300 ? Math.round(wtN * 10) / 10 : null,
-        sleepHours: Number.isFinite(slN) && slN > 0 && slN <= 24 ? Math.round(slN * 10) / 10 : null,
-        workoutMinutes: Number.isFinite(wmN) && wmN > 0 && wmN <= 600 ? Math.round(wmN) : null,
-        workoutType: String(plan.healthAction.workoutType || '').trim().slice(0, 40),
-        date: /^\d{4}-\d{2}-\d{2}$/.test(dt) ? dt : todayIso,
-      });
-    }
-    if (Array.isArray(plan.learnedMemories)) {
-      for (const m of plan.learnedMemories.slice(0, 2)) {
-        const txt = String(m?.text || '').trim().slice(0, 120);
-        // Never learn unverified route/stop fact claims (e.g. 「961剩係得利源東街」).
-        if (txt && shouldLearnMemory(txt) && shouldLearnMemory(latestTurnTextEarly)) {
-          const cat = allowedCats.has(String(m?.category || '').trim()) ? String(m.category).trim() : '習慣';
-          learnedMemories.push({ category: cat, text: txt });
-        }
-      }
-    }
-  }
-
-  // Regex safety net for Hong Kong bus queries & scheduled bus ETA alerts if Stage 1 skipped or missed them
-  const latestFbMatchEarly = effectivePrompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
-  const latestTurnText = latestFbMatchEarly ? latestFbMatchEarly[1] : effectivePrompt;
-  let toolType = plan?.toolType || 'none';
-  let busRoute = sanitizeBusRoute(plan?.busRoute || plan?.busAlertAction?.route || '');
-  let busStopKeyword = String(plan?.busStopKeyword || plan?.busAlertAction?.stopKeyword || '').trim();
-  let busDirectionHint = String(plan?.busDirectionHint || plan?.busAlertAction?.directionHint || '').trim();
-  let busWindowMinutes = Number(plan?.busWindowMinutes) || 30;
-
-  // Detect scheduled bus alert from Stage 1 OR Cantonese regex fallback (e.g. "聽日07:15開始幫我彈通知提醒我961往灣仔班次...去到08:00，我喺兆麟站上車")
-  let busAlertSpec = plan?.busAlertAction && plan.busAlertAction.create ? { ...plan.busAlertAction } : null;
-  const hasBusWords = /巴士|班次|幾時有車|下一班|九巴|城巴|過海|到站|上巴士|搭\s*[A-Za-z]?\d{1,3}[A-Z]?/i.test(latestTurnText);
-  const timeMatches = Array.from(latestTurnText.matchAll(/(?<!\d)(\d{1,2})[:：](\d{2})(?!\d)/g)).map(
-    (m) => `${String(Math.min(23, Number(m[1]))).padStart(2, '0')}:${String(Math.min(59, Number(m[2]))).padStart(2, '0')}`
-  );
-  if (!busAlertSpec && hasBusWords && timeMatches.length >= 1 && /(?:提醒|提我|通知|推播|推送|報車|彈通知|push)/i.test(latestTurnText)) {
-    const fallbackRoute = sanitizeBusRoute(extractBusRouteFromText(latestTurnText) || busRoute);
-    if (fallbackRoute) {
-      const stopM = latestTurnText.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,14}?)(?:巴士站|總站|站|上車|上巴士|下班|放工|收工|附近|一帶)/);
-      const dirM = latestTurnText.match(/(?:往|去|過海往?|返(?!工|屋企|學))\s*([^\s，。,.？?！!班]{2,8})/);
-      const isRecurring = /每朝|每日|每天|逢星期|平日|返工日|放工日/.test(latestTurnText);
-      const onlyDate = isRecurring
-        ? ''
-        : (/聽日|聽朝|明天|明早/.test(latestTurnText) ? tomorrowIso : todayIso);
-      const gapM = latestTurnText.match(/每\s*(\d{1,2})\s*分鐘/);
-      const isEveningHint = /放工|收工|下班|返屋企/.test(latestTurnText) && !/(?:不是|唔係|並非)放工/.test(latestTurnText);
-      const isMorningHint = /上班|返工|出門|朝早|晨早/.test(latestTurnText);
-      busAlertSpec = {
-        create: true,
-        route: fallbackRoute,
-        stopKeyword: busStopKeyword || (stopM ? stopM[1] : ''),
-        directionHint: busDirectionHint || (dirM ? dirM[1] : ''),
-        tripType: isEveningHint ? 'evening' : (isMorningHint ? 'morning' : 'custom'),
-        startTime: timeMatches[0],
-        endTime: timeMatches[1] || '',
-        onlyDate,
-        days: /平日|一至五|返工/.test(latestTurnText) ? [1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6],
-        notifyGapMin: gapM ? Number(gapM[1]) : 5,
-        walkMinutes: 0,
-        label: `${fallbackRoute}${dirM ? ` 往${dirM[1]}` : ''}班次提醒`,
-      };
-      busRoute = fallbackRoute;
-      if (busAlertSpec.stopKeyword) busStopKeyword = busAlertSpec.stopKeyword;
-      if (busAlertSpec.directionHint) busDirectionHint = busAlertSpec.directionHint;
-    }
-  }
-
-  if (busAlertSpec && busAlertSpec.create) {
-    toolType = 'bus_eta';
-    busRoute = sanitizeBusRoute(busAlertSpec.route || busRoute);
-    busStopKeyword = String(busAlertSpec.stopKeyword || busStopKeyword || '').trim();
-    busDirectionHint = String(busAlertSpec.directionHint || busDirectionHint || '').trim();
-    if (viaSophie) targetColleagueId = 'nathan';
-  }
-
-  if (toolType === 'none' && /巴士|班次|幾時有車|下一班|九巴|城巴|過海|到站|上巴士|搭\s*[A-Za-z]?\d{1,3}[A-Za-z]?/.test(effectivePrompt)) {
-    const extractedRoute = extractBusRouteFromText(latestTurnText) || extractBusRouteFromText(effectivePrompt);
-    if (extractedRoute) {
-      toolType = 'bus_eta';
-      busRoute = extractedRoute;
-      if (viaSophie) targetColleagueId = 'nathan';
-      const stopM =
-        latestTurnText.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,14}?)(?:巴士站|總站|站|上車|上巴士|下班|放工|收工|附近|一帶)/) ||
-        effectivePrompt.match(/(?:喺|在|由|從)\s*([^\s，。,.？?！!]{2,14}?)(?:巴士站|總站|站|上車|上巴士|下班|放工|收工|附近|一帶)/);
-      if (stopM && !busStopKeyword) busStopKeyword = stopM[1];
-      const dirM =
-        latestTurnText.match(/(?:往|去|過海往?|返(?!工|屋企|學))\s*([^\s，。,.？?！!班]{2,8})/) ||
-        effectivePrompt.match(/(?:往|去|過海往?|返(?!工|屋企|學))\s*([^\s，。,.？?！!班]{2,8})/);
-      if (dirM && !busDirectionHint) busDirectionHint = dirM[1];
-      const winM = effectivePrompt.match(/(\d{1,2})\s*分鐘/);
-      if (winM) busWindowMinutes = Number(winM[1]) || 30;
-    }
-  }
-
-  // Cantonese colloquial deterministic override: trust the parsed intent
-  // over a confused router (1530 is a time, 根據定位 means GPS nearest,
-  // 應該邊個站上車 means find it ourselves from the official stop list).
-  if (colloquialIntent.isTransport) {
-    if (colloquialIntent.route) busRoute = colloquialIntent.route;
-    if (!busRoute) busRoute = extractBusRouteFromText(effectivePrompt);
-    if (colloquialIntent.originLandmark) busStopKeyword = colloquialIntent.originLandmark;
-    if (colloquialIntent.destination) busDirectionHint = colloquialIntent.directionHint;
-    if (busRoute) {
-      toolType = 'bus_eta';
-      if (viaSophie) targetColleagueId = 'nathan';
-    }
-  }
-  if (colloquialIntent.isAddressQuery) toolType = 'none';
-
-  /* ---- Execute Real Server-Side Live Tools ---- */
-  let liveToolReport = '';
-  let liveBusRes = null;
-  const weatherIntent = parseWeatherIntent(latestTurnText);
-  const mapIntent = parseMapIntent(latestTurnText);
-  if (viaSophie && weatherIntent.isWeather) targetColleagueId = 'claire';
-  if (viaSophie && mapIntent.isMap && !weatherIntent.isWeather) targetColleagueId = 'nathan';
-  try {
-    const webRes = await lookupUrlsInText(effectivePrompt, fetch, { contextText: `${contextText}\n${effectivePrompt}` }).catch(() => null);
-    if (webRes) liveToolReport = webRes.report;
-    else if (weatherIntent.isWeather && toolType !== 'bus_eta') {
-      liveToolReport = await fetchWeatherReport(weatherIntent, fetch, { userLat: body.userLat, userLng: body.userLng }).catch(() => '【天氣】Open-Meteo暫時查唔到，唔好虛構，請老闆稍後再問。');
-    } else if (mapIntent.isMap && toolType !== 'bus_eta') {
-      liveToolReport = await fetchMapReport(mapIntent, fetch, { userLat: body.userLat, userLng: body.userLng }).catch(() => '【地圖】OpenStreetMap暫時查唔到，唔好虛構地址。') || '';
-    }
-    else
-    if (toolType === 'bus_eta' && busRoute) {
-      const busRes = await liveLookupBusEta({
-        route: busRoute,
-        stopKeyword: busStopKeyword,
-        directionHint: busDirectionHint,
-        windowMinutes: busWindowMinutes,
-        fullPrompt: effectivePrompt,
-        userLat: body.userLat,
-        userLng: body.userLng,
-      });
-      if (busRes) {
-        liveBusRes = busRes;
-        liveToolReport = busRes.summary;
-        if (!busAlertSpec) {
-          actions.push({
-            type: 'bus_lookup',
-            route: busRes.route || busRoute,
-            stopKeyword: busRes.stopKeyword || busStopKeyword,
-          });
-        }
-      }
-    } else if (toolType === 'stock_intel' && Array.isArray(plan?.stockSymbols) && plan.stockSymbols.length) {
-      const stockRes = await liveLookupStocks(plan.stockSymbols);
-      if (stockRes) liveToolReport = stockRes;
-    } else if (toolType === 'places_search' && plan?.placeQuery) {
-      const placeRes = await liveLookupPlaces(plan.placeQuery);
-      if (placeRes) liveToolReport = placeRes;
-    } else if (toolType === 'bazi_today') {
-      const chart = computeBaZiChart(todayIso, hkHour);
-      const baziAct = actions.find((a) => a.type === 'bazi_profile_update');
-      const userBirth = baziAct?.birthDate || (typeof body.baziBirthDate === 'string' ? body.baziBirthDate : '');
-      const userHour = Number.isInteger(baziAct?.birthHour) ? baziAct.birthHour : (Number.isInteger(Number(body.baziBirthHour)) ? Number(body.baziBirthHour) : 12);
-      const natal = /^\d{4}-\d{2}-\d{2}$/.test(userBirth) ? computeBaZiChart(userBirth, userHour) : null;
-      if (chart) {
-        liveToolReport =
-          (natal
-            ? `【老闆 Alex 本命八字排盤（${userBirth} ${String(userHour).padStart(2, '0')}:00）】\n` +
-              `四柱：${natal.yearPillar}年 ${natal.monthPillar}月 ${natal.dayPillar}日 ${natal.hourPillar}時（日主 ${natal.dayPillar[0]}・生肖${natal.zodiac}）\n` +
-              `本命五行：金${natal.elements.金} 木${natal.elements.木} 水${natal.elements.水} 火${natal.elements.火} 土${natal.elements.土}\n\n`
-            : '') +
-          `【今日真實干支流日排盤（香港時間 ${todayIso} ${hkTimeStr}）】\n` +
-          `流年：${chart.yearPillar}（生肖${chart.zodiac}）｜流月：${chart.monthPillar}｜流日：${chart.dayPillar}｜流時：${chart.hourPillar}\n` +
-          `流日五行分布：金${chart.elements.金} 木${chart.elements.木} 水${chart.elements.水} 火${chart.elements.火} 土${chart.elements.土}`;
-      }
-    }
-  } catch (toolErr) {
-    console.warn('Live tool execution warning:', toolErr?.message || toolErr);
-  }
-
-  /* ---- Execute Real Scheduled Live Bus Alert (Nathan Commute Alert) ---- */
-  const activeProfile = COLLEAGUE_PROFILES[targetColleagueId] || { name: reqColleague || '同事', role: reqRole, duty: '' };
-  const autoExecutedSummary = [];
-  let createdBusAlert = null;
-  if (busAlertSpec && busAlertSpec.create && liveBusRes?.resolved) {
-    const r = liveBusRes.resolved;
-    const parseHM = (s) => {
-      const m = String(s || '').trim().match(/^(\d{1,2}):(\d{2})$/);
-      if (!m) return null;
-      const hh = Math.max(0, Math.min(23, parseInt(m[1], 10)));
-      const mm = Math.max(0, Math.min(59, parseInt(m[2], 10)));
-      return { hh, mm, str: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, total: hh * 60 + mm };
-    };
-    const st = parseHM(busAlertSpec.startTime) || parseHM(timeMatches[0]) || { hh: 7, mm: 15, str: '07:15', total: 435 };
-    const et = parseHM(busAlertSpec.endTime) || parseHM(timeMatches[1]) || null;
-    let durationMin = 45;
-    if (et) {
-      let diff = et.total - st.total;
-      if (diff <= 0) diff += 1440;
-      durationMin = Math.max(10, Math.min(120, diff));
-    }
-    const endTotal = (st.total + durationMin) % 1440;
-    const endStr = `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
-    const rawOnlyDate = String(busAlertSpec.onlyDate || '').trim();
-    const onlyDate = /^\d{4}-\d{2}-\d{2}$/.test(rawOnlyDate) ? rawOnlyDate : '';
-    const days = Array.isArray(busAlertSpec.days) && busAlertSpec.days.length
-      ? busAlertSpec.days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
-      : [0, 1, 2, 3, 4, 5, 6];
-    const notifyGapMin = Math.max(3, Math.min(30, Number(busAlertSpec.notifyGapMin) || 5));
-    const walkMinutes = Math.max(0, Math.min(45, Number(busAlertSpec.walkMinutes) || Number(r.walkMinutes) || 5));
-    const label = String(busAlertSpec.label || `${r.route} 往${r.destName || ''}班次提醒`).trim().slice(0, 50);
-
-    const inferredTripType = ['morning', 'evening', 'custom'].includes(String(busAlertSpec.tripType || ''))
-      ? String(busAlertSpec.tripType)
-      : (/上班|返工|出門|朝早|晨早/.test(latestTurnText) || st.hh < 12
-          ? 'morning'
-          : (/放工|收工|下班|返屋企/.test(latestTurnText) || st.hh >= 16 ? 'evening' : 'custom'));
-
-    createdBusAlert = {
-      id: `bus-chat-${r.company}-${r.route}-${r.stopId}-${st.str.replace(':', '')}${onlyDate ? `-${onlyDate}` : ''}`.slice(0, 64),
-      enabled: true,
-      label,
-      tripType: inferredTripType,
-      company: r.company,
-      route: r.route,
-      direction: r.direction,
-      serviceType: r.serviceType || '1',
-      destName: r.destName || '',
-      stopId: r.stopId,
-      stopSeq: r.stopSeq ?? null,
-      stopName: r.stopName,
-      offWorkTime: st.str,
-      windowMode: 'after',
-      windowBeforeMin: durationMin,
-      walkMinutes,
-      notifyGapMin,
-      onlyDate,
-      days,
-    };
-
-    // Persist immediately into server reminders.json so server scheduler picks it up right away
-    const remState = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
-    const prevAlerts = Array.isArray(remState.commuteAlerts) ? remState.commuteAlerts : [];
-    const filteredAlerts = prevAlerts.filter((a) => a && a.id !== createdBusAlert.id);
-    filteredAlerts.unshift(createdBusAlert);
-    writeRuntimeJson('reminders.json', {
-      ...remState,
-      commuteAlerts: filteredAlerts.slice(0, 20),
-      updatedAt: new Date().toISOString(),
+    const result = await runMultiAgentCollaboration({
+      ai,
+      prompt: latestTurnText,
+      primaryColleagueId,
+      viaSophie,
+      explicitRelays: body.enableHandoff === false ? [] : explicitRelays,
+      colleagueProfiles: COLLEAGUE_PROFILES,
+      toolRegistry,
+      stateCtx,
+      imageAttachment: attachedImage,
+      contextText,
+      clientRequestId,
+      budgetMs: 28000,
     });
 
-    // Remove redundant static calendar actions that duplicate this live bus alert
-    for (let i = actions.length - 1; i >= 0; i--) {
-      if (actions[i]?.type === 'calendar' && /巴士|班次|961|車|站/.test(String(actions[i].title || ''))) {
-        actions.splice(i, 1);
-      }
-    }
-
-    actions.push({ type: 'commute_alert', alert: createdBusAlert });
-
-    const pushDataChk = readRuntimeJson('push.json', { subscriptions: [] });
-    const hasSubsChk = Array.isArray(pushDataChk.subscriptions) && pushDataChk.subscriptions.length > 0;
-    const extCronAgeMs = remState.lastExternalCronAt ? Date.now() - Number(remState.lastExternalCronAt) : Infinity;
-    const extCronActive = extCronAgeMs <= 30 * 60 * 1000;
-    const dateDesc = onlyDate ? `${onlyDate}（單日）` : '重複日子';
-    const coLabel = r.company === 'CTB' ? '城巴' : '九巴';
-
-    autoExecutedSummary.push(
-      `已真正建立 Nathan 實時巴士自動推送提醒：${coLabel} ${r.route}（往 ${r.destName}）｜上車站：${r.stopName}｜時段：${dateDesc} ${st.str}–${endStr}｜每 ${notifyGapMin} 分鐘自動查官方 ETA 並推送剩餘分鐘數（可在「工具 → 巴士」隨時改時間、試推或刪除）。`
-    );
-    if (!hasSubsChk) {
-      actions.push({
-        type: 'push_setup_needed',
-        title: `Nathan 巴士：${r.route} 往${r.destName}`,
-        body: `已建立 ${dateDesc} ${st.str}–${endStr}（${r.stopName}）實時班次自動提醒`,
-        delayMinutes: 0,
-        url: '/?view=tools&tool=trip',
-      });
-      autoExecutedSummary.push(
-        `注意：呢部手機目前未配對 Web Push 訂閱（0 部裝置），必須先撳對話下面「開啟手機通知」按鈕配對，到時先收得到通知。`
-      );
-    } else if (!extCronActive) {
-      autoExecutedSummary.push(
-        `背景喚醒實況（必須如實告知老闆）：伺服器運作時會每分鐘自動檢查並推播；但如手機鎖屏過夜超過十幾分鐘，雲端伺服器可能會自動休眠。未偵測到 cron-job.org 外部喚醒紀錄，建議去「設定 → 手機通知中心推送」複製免費喚醒連結貼去 cron-job.org（每 5 分鐘一次），先可確保聽朝 100% 準時喚醒彈出通知。`
-      );
-    }
-  } else if (busAlertSpec && busAlertSpec.create && !liveBusRes?.resolved) {
-    autoExecutedSummary.push(
-      `未能自動鎖定精準上車站（路線：${busRoute || '未明'}，出發地標：${busStopKeyword || '未提供'}），所以暫未寫入背景自動提醒；唔好叫老闆手動揀站或俾系統id，只可請老闆講附近地標，Nathan再自己查官方站表。`
-    );
-  }
-
-  const clientCommuteAlerts = Array.isArray(body.commuteAlerts) ? body.commuteAlerts.filter((a) => a && a.id) : [];
-  const clientCalendarEvents = Array.isArray(body.calendarEvents) ? body.calendarEvents.filter((e) => e && e.id) : [];
-
-  /* ---- Execute Real Chat UPDATE / DELETE on Existing Bus Commute Alerts ---- */
-  let busUpdateSpec = plan?.busAlertUpdate && plan.busAlertUpdate.action && plan.busAlertUpdate.action !== 'none'
-    ? { ...plan.busAlertUpdate }
-    : null;
-  if (!busUpdateSpec && !createdBusAlert) {
-    const hasExplicitEditWord =
-      /(?:不是放工|唔係放工|改做|改為|改返|更正|修改|改時間|改站|轉站|上車站|暫停|停用|重新開啟|刪除|刪咗|移除|取消)/.test(latestTurnText);
-    const looksLikeBusCorrection =
-      hasExplicitEditWord &&
-      (timeMatches.length >= 1 || /巴士|班次|961|提醒|放工前後|上班出門/.test(latestTurnText));
-    if (looksLikeBusCorrection) {
-      const remChk = readRuntimeJson('reminders.json', { commuteAlerts: [] });
-      const curAlerts = (Array.isArray(remChk.commuteAlerts) && remChk.commuteAlerts.length) ? remChk.commuteAlerts : clientCommuteAlerts;
-      if (curAlerts.length) {
-        const isDelete = /(?:刪除|刪咗|移除|取消).*?(?:巴士|提醒|班次)/.test(latestTurnText);
-        const wantedTrip = /上班|返工|出門口|出門|朝早|晨早/.test(latestTurnText)
-          ? 'morning'
-          : (/放工|收工|下班|返屋企/.test(latestTurnText) && !/(?:不是|唔係|並非)放工/.test(latestTurnText) ? 'evening' : '');
-        const matchTime = timeMatches[0] || '';
-        const fallbackUpdRoute = extractBusRouteFromText(latestTurnText);
-        if (isDelete || wantedTrip || /暫停|停用|改做|改為|改返|修改|更正|改站|轉站|上車站/.test(latestTurnText)) {
-          busUpdateSpec = {
-            action: isDelete ? 'delete' : 'update',
-            route: fallbackUpdRoute,
-            matchTime,
-            tripType: wantedTrip,
-            enabled: /暫停|停用|關閉/.test(latestTurnText) ? false : (/開啟|啟用/.test(latestTurnText) ? true : undefined),
-          };
-        }
-      }
-    }
-  }
-
-  if (busUpdateSpec && (busUpdateSpec.action === 'update' || busUpdateSpec.action === 'delete')) {
-    const remStateUpd = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
-    const prevAlerts = (Array.isArray(remStateUpd.commuteAlerts) && remStateUpd.commuteAlerts.length)
-      ? remStateUpd.commuteAlerts
-      : clientCommuteAlerts;
-    const targetId = String(busUpdateSpec.targetId || '').trim();
-    const targetRoute = sanitizeBusRoute(busUpdateSpec.route || '');
-    const targetMatchTime = /^\d{1,2}:\d{2}$/.test(String(busUpdateSpec.matchTime || '').trim())
-      ? String(busUpdateSpec.matchTime).trim().replace(/^(\d):/, '0$1:')
-      : (timeMatches[0] || '');
-    const toMins = (hhmm) => {
-      const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
-      return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
-    };
-    const isTimeCompatible = (alert) => {
-      if (!targetMatchTime) return true;
-      const t1 = toMins(targetMatchTime);
-      const t2 = toMins(alert?.offWorkTime);
-      if (t1 === null || t2 === null) return true;
-      const diff = Math.abs(t1 - t2);
-      return Math.min(diff, 1440 - diff) <= 120;
-    };
-    const mentionedDir = (latestTurnText.match(/(?:往|去|過海往?|返(?!工|屋企|學))\s*([^\s，。,.？?！!班]{2,6})/) || [])[1] || '';
-    const isDirectionCompatible = (alert) => {
-      if (!mentionedDir || !alert?.destName) return true;
-      const hay = `${alert.destName} ${alert.label || ''} ${alert.stopName || ''}`;
-      if (hay.includes(mentionedDir)) return true;
-      // Avoid matching opposite direction (e.g., 屯門 vs 灣仔) when user didn't specify targetId
-      return false;
-    };
-
-    let matchIdx = -1;
-    if (targetId) matchIdx = prevAlerts.findIndex((a) => a && a.id === targetId);
-    if (matchIdx < 0 && targetRoute && targetMatchTime) {
-      matchIdx = prevAlerts.findIndex((a) => a && a.route === targetRoute && a.offWorkTime === targetMatchTime && isDirectionCompatible(a));
-    }
-    if (matchIdx < 0 && targetMatchTime) {
-      matchIdx = prevAlerts.findIndex((a) => a && a.offWorkTime === targetMatchTime && isDirectionCompatible(a));
-    }
-    if (matchIdx < 0 && targetRoute) {
-      matchIdx = prevAlerts.findIndex((a) => a && a.route === targetRoute && isTimeCompatible(a) && isDirectionCompatible(a));
-    }
-    if (matchIdx < 0 && prevAlerts.length === 1 && isTimeCompatible(prevAlerts[0]) && isDirectionCompatible(prevAlerts[0])) {
-      matchIdx = 0;
-    }
-
-    if (matchIdx >= 0) {
-      const target = prevAlerts[matchIdx];
-      if (busUpdateSpec.action === 'delete') {
-        const nextAlerts = prevAlerts.filter((_, i) => i !== matchIdx);
-        writeRuntimeJson('reminders.json', { ...remStateUpd, commuteAlerts: nextAlerts, updatedAt: new Date().toISOString() });
-        actions.push({ type: 'commute_alert_delete', id: target.id, label: target.label, route: target.route });
-        autoExecutedSummary.push(`已真正刪除巴士自動提醒：${target.route}（${target.stopName}｜${target.offWorkTime}）。`);
-      } else {
-        const parseHM2 = (s) => {
-          const m = String(s || '').trim().match(/^(\d{1,2}):(\d{2})$/);
-          if (!m) return null;
-          const hh = Math.max(0, Math.min(23, parseInt(m[1], 10)));
-          const mm = Math.max(0, Math.min(59, parseInt(m[2], 10)));
-          return { str: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, total: hh * 60 + mm };
-        };
-        const updated = { ...target };
-        if (['morning', 'evening', 'custom'].includes(String(busUpdateSpec.tripType || ''))) {
-          updated.tripType = String(busUpdateSpec.tripType);
-          if (updated.tripType === 'morning' && (!updated.label || /放工|收工|下班/.test(updated.label) || updated.label === `${updated.route} 往${updated.destName}班次提醒`)) {
-            updated.label = `上班出門・${updated.route} 往${updated.destName || ''}`.slice(0, 50);
-          } else if (updated.tripType === 'evening' && (!updated.label || /上班|返工/.test(updated.label))) {
-            updated.label = `放工・${updated.route} 往${updated.destName || ''}`.slice(0, 50);
-          }
-        }
-        if (busUpdateSpec.label && String(busUpdateSpec.label).trim()) {
-          updated.label = String(busUpdateSpec.label).trim().slice(0, 50);
-        }
-        const newSt = parseHM2(busUpdateSpec.startTime);
-        const newEt = parseHM2(busUpdateSpec.endTime);
-        if (newSt) {
-          updated.offWorkTime = newSt.str;
-          if (newEt) {
-            let diff = newEt.total - newSt.total;
-            if (diff <= 0) diff += 1440;
-            updated.windowBeforeMin = Math.max(10, Math.min(120, diff));
-          }
-        } else if (newEt) {
-          const curSt = parseHM2(updated.offWorkTime);
-          if (curSt) {
-            let diff = newEt.total - curSt.total;
-            if (diff <= 0) diff += 1440;
-            updated.windowBeforeMin = Math.max(10, Math.min(120, diff));
-          }
-        }
-        if (['after', 'before', 'around'].includes(String(busUpdateSpec.windowMode || ''))) {
-          updated.windowMode = String(busUpdateSpec.windowMode);
-        }
-        if (Array.isArray(busUpdateSpec.days) && busUpdateSpec.days.length) {
-          const cleanDays = busUpdateSpec.days.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
-          if (cleanDays.length) updated.days = cleanDays;
-        }
-        if (Number.isFinite(Number(busUpdateSpec.notifyGapMin)) && Number(busUpdateSpec.notifyGapMin) >= 3) {
-          updated.notifyGapMin = Math.max(3, Math.min(30, Number(busUpdateSpec.notifyGapMin)));
-        }
-        if (Number.isFinite(Number(busUpdateSpec.walkMinutes)) && Number(busUpdateSpec.walkMinutes) >= 0) {
-          updated.walkMinutes = Math.max(0, Math.min(45, Number(busUpdateSpec.walkMinutes)));
-        }
-        if (typeof busUpdateSpec.enabled === 'boolean') {
-          updated.enabled = busUpdateSpec.enabled;
-        }
-        // Stop change must really move stopId/stopSeq/stopName (ETA card meta),
-        // not just rename label (card title). Resolve against official stop list
-        // in the alert's existing direction; unverified = keep old stop, say so.
-        let stopChangeNote = '';
-        const wantStop = requestedStopKeyword(busUpdateSpec, latestTurnText, target);
-        if (wantStop && wantStop !== String(target.stopName || '').trim()) {
-          const res = await liveLookupBusEta({
-            route: target.route,
-            stopKeyword: wantStop,
-            directionHint: String(busUpdateSpec.directionHint || target.destName || ''),
-            fullPrompt: `往${target.destName || ''} ${wantStop}上車`,
-          }).catch(() => null);
-          if (res?.resolved?.stopId && res.resolved.stopName) {
-            Object.assign(updated, applyResolvedStop(updated, res.resolved));
-            stopChangeNote = `上車站已真更新：${target.stopName} → ${updated.stopName}（官方站表核實，ETA卡同步顯示${updated.stopName}）。`;
-          } else {
-            // Do not let label claim a stop the record does not have.
-            if (updated.label && updated.label.includes(wantStop) && target.stopName) {
-              updated.label = updated.label.split(wantStop).join(target.stopName);
-            }
-            stopChangeNote = `新上車站「${wantStop}」未能喺官方站表核實，唔敢亂改，上車站保留${target.stopName}，ETA卡顯示不變。`;
-          }
-        } else if (!isStopConsistent(updated)) {
-          // Label/stopName mismatch with no resolvable request: label follows record.
-          const lblStop = requestedStopKeyword({}, '', updated);
-          if (lblStop && updated.stopName) updated.label = updated.label.split(lblStop).join(updated.stopName);
-        }
-        const nextAlerts = prevAlerts.map((a, i) => (i === matchIdx ? updated : a));
-        writeRuntimeJson('reminders.json', { ...remStateUpd, commuteAlerts: nextAlerts, updatedAt: new Date().toISOString() });
-        actions.push({ type: 'commute_alert_update', alert: updated });
-        const tripLbl = updated.tripType === 'morning' ? '上班出門' : updated.tripType === 'evening' ? '放工返屋企' : '自訂時段';
-        autoExecutedSummary.push(
-          `已真正更新現有巴士自動提醒（已同步伺服器及 App「工具 → 巴士」）：${updated.label}（${updated.route} 往${updated.destName || ''}｜${updated.stopName}｜用途：${tripLbl}｜時間：${updated.offWorkTime} 起 ${updated.windowBeforeMin} 分鐘｜狀態：${updated.enabled !== false ? '自動推播中' : '已暫停'}）。${stopChangeNote}`
-        );
-      }
-    }
-  }
-
-  /* ---- Execute Real Chat UPDATE / DELETE on Existing Calendar Events ---- */
-  const calUpdateSpec = plan?.calendarUpdate && plan.calendarUpdate.action && plan.calendarUpdate.action !== 'none'
-    ? plan.calendarUpdate
-    : null;
-  if (calUpdateSpec && (calUpdateSpec.action === 'update' || calUpdateSpec.action === 'delete')) {
-    const remStateCalUpd = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
-    const prevEvs = (Array.isArray(remStateCalUpd.events) && remStateCalUpd.events.length)
-      ? remStateCalUpd.events
-      : clientCalendarEvents;
-    const targetId = String(calUpdateSpec.targetId || '').trim();
-    const matchTitle = String(calUpdateSpec.matchTitle || '').trim().toLowerCase();
-    let idx = targetId ? prevEvs.findIndex((e) => e && String(e.id) === targetId) : -1;
-    if (idx < 0 && matchTitle) {
-      idx = prevEvs.findIndex((e) => e && String(e.title || '').toLowerCase().includes(matchTitle));
-    }
-    if (idx >= 0) {
-      const target = prevEvs[idx];
-      if (calUpdateSpec.action === 'delete') {
-        const nextEvs = prevEvs.filter((_, i) => i !== idx);
-        writeRuntimeJson('reminders.json', { ...remStateCalUpd, events: nextEvs, updatedAt: new Date().toISOString() });
-        actions.push({ type: 'calendar_delete', id: target.id, title: target.title });
-        autoExecutedSummary.push(`已真正刪除行事曆行程：「${target.title}」（${target.date} ${target.time}）。`);
-      } else {
-        const updatedEv = {
-          ...target,
-          ...(/^\d{4}-\d{2}-\d{2}$/.test(String(calUpdateSpec.date || '')) ? { date: String(calUpdateSpec.date) } : {}),
-          ...(/^\d{1,2}:\d{2}$/.test(String(calUpdateSpec.time || '')) ? { time: String(calUpdateSpec.time).replace(/^(\d):/, '0$1:') } : {}),
-          ...(calUpdateSpec.title && String(calUpdateSpec.title).trim() ? { title: String(calUpdateSpec.title).trim().slice(0, 80) } : {}),
-          ...(typeof calUpdateSpec.location === 'string' && calUpdateSpec.location.trim() ? { location: calUpdateSpec.location.trim().slice(0, 120) } : {}),
-          ...(Number.isFinite(Number(calUpdateSpec.remindBefore)) && Number(calUpdateSpec.remindBefore) >= -1 ? { remindBefore: Math.round(Number(calUpdateSpec.remindBefore)) } : {}),
-        };
-        const nextEvs = prevEvs.map((e, i) => (i === idx ? updatedEv : e));
-        writeRuntimeJson('reminders.json', { ...remStateCalUpd, events: nextEvs, updatedAt: new Date().toISOString() });
-        actions.push({ type: 'calendar_update', event: updatedEv });
-        autoExecutedSummary.push(`已真正更新行事曆行程：${updatedEv.date} ${updatedEv.time}「${updatedEv.title}」。`);
-      }
-    }
-  }
-
-  // Persist any newly created calendar actions immediately into server reminders.json so server scheduler picks them up right away
-  const createdCalendarActions = actions.filter((a) => a && a.type === 'calendar' && a.date && a.time && a.title);
-  let hasFutureCalendarSchedule = false;
-  if (createdCalendarActions.length) {
-    const remStateCal = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
-    const prevEvs = Array.isArray(remStateCal.events) ? remStateCal.events : [];
-    const mergedEvs = [...prevEvs];
-    const nowMs = Date.now();
-    for (const act of createdCalendarActions) {
-      const evMs = Date.parse(`${act.date}T${act.time}:00+08:00`);
-      if (Number.isFinite(evMs) && evMs > nowMs + 60 * 1000) hasFutureCalendarSchedule = true;
-      const evRecord = {
-        id: String(act.id || `ev-chat-${Date.now()}`).slice(0, 64),
-        title: String(act.title).slice(0, 80),
-        date: act.date,
-        time: act.time,
-        location: String(act.location || '').slice(0, 120),
-        remindBefore: Number.isFinite(Number(act.remindBefore)) ? Number(act.remindBefore) : 0,
-      };
-      const idx = mergedEvs.findIndex((x) => x && x.id === evRecord.id);
-      if (idx >= 0) mergedEvs[idx] = evRecord;
-      else mergedEvs.push(evRecord);
-    }
-    writeRuntimeJson('reminders.json', {
-      ...remStateCal,
-      events: mergedEvs.slice(-200),
-      updatedAt: new Date().toISOString(),
-    });
-    if (hasFutureCalendarSchedule && !createdBusAlert) {
-      const pushDataCal = readRuntimeJson('push.json', { subscriptions: [] });
-      const hasSubsCal = Array.isArray(pushDataCal.subscriptions) && pushDataCal.subscriptions.length > 0;
-      const extAgeCal = remStateCal.lastExternalCronAt ? Date.now() - Number(remStateCal.lastExternalCronAt) : Infinity;
-      const extActiveCal = extAgeCal <= 30 * 60 * 1000;
-      if (!hasSubsCal) {
-        const firstEv = createdCalendarActions[0];
-        actions.push({
-          type: 'push_setup_needed',
-          title: `行事曆已排程：${firstEv.title}`,
-          body: `將於 ${firstEv.date} ${firstEv.time}${firstEv.remindBefore > 0 ? `（提前 ${firstEv.remindBefore} 分鐘）` : '（準時）'}提醒你`,
-          delayMinutes: 0,
-          url: '/?view=tools&tool=calendar',
-        });
-        autoExecutedSummary.push(
-          `注意：呢部手機目前未配對 Web Push 訂閱（0 部裝置），必須先撳對話下面「開啟手機通知」按鈕配對，到時先收得到行程提醒。`
-        );
-      } else if (!extActiveCal) {
-        autoExecutedSummary.push(
-          `背景喚醒提示（如實告知）：伺服器運作時會每分鐘自動檢查並推播；但過夜鎖屏時雲端可能休眠，建議喺「設定 → 手機通知中心推送」接好免費 cron-job.org 喚醒連結，確保準時彈出。`
-        );
-      }
-    }
-  }
-
-  for (const act of actions) {
-    if (act.type === 'ledger') {
-      autoExecutedSummary.push(`已自動記帳：${act.kind === 'income' ? '收入 +' : '開支 -'}HK$${act.amount}「${act.merchant}」（${act.date}）`);
-    } else if (act.type === 'ledger_update') {
-      autoExecutedSummary.push(`已送出帳本修改指令（${act.matchMerchant || act.targetId || '最近一筆'} → ${act.amount ? `HK$${act.amount} ` : ''}${act.merchant || ''}）`);
-    } else if (act.type === 'ledger_delete') {
-      autoExecutedSummary.push(`已送出刪除帳目指令（${act.matchMerchant || act.targetId || '指定帳目'}）`);
-    } else if (act.type === 'watch_add') {
-      autoExecutedSummary.push(`已加入關注股票名單：${act.symbols.join('、')}`);
-    } else if (act.type === 'watch_remove') {
-      autoExecutedSummary.push(`已從關注名單移除：${act.symbols.join('、')}`);
-    } else if (act.type === 'holding_add') {
-      autoExecutedSummary.push(`已更新真實持股／解套追蹤：${act.symbol}${act.shares ? ` ${act.shares}股` : ''}${act.avgCost ? ` 均價${act.avgCost}` : ''}`);
-    } else if (act.type === 'holding_delete') {
-      autoExecutedSummary.push(`已從解套追蹤移除持股：${act.symbol}`);
-    } else if (act.type === 'paper_config') {
-      const bits = [];
-      if (typeof act.enabled === 'boolean') bits.push(act.enabled ? '開啟全自動交易' : '暫停自動交易');
-      if (typeof act.extendedHours === 'boolean') bits.push(act.extendedHours ? '開啟24/5盤前盤後夜盤' : '只限美股正盤');
-      if (act.style) bits.push(`風格改為${act.style}`);
-      if (act.initialCash) bits.push(`本金設為US$${act.initialCash}`);
-      if (act.runNow) bits.push('即時觸發一次模擬評估');
-      autoExecutedSummary.push(`已更新 Evelyn 模擬倉設定：${bits.join('、')}`);
-    } else if (act.type === 'bazi_profile_update') {
-      autoExecutedSummary.push(`已更新 Master Vance 八字個人檔案：${act.birthDate || ''} ${Number.isInteger(act.birthHour) ? `${act.birthHour}時` : ''} ${act.gender || ''}`);
-    } else if (act.type === 'episode_create') {
-      autoExecutedSummary.push(`已建立並儲存 Lucas 短片劇本至分鏡庫：「${act.title}」`);
-    } else if (act.type === 'pref_update') {
-      const bits = [];
-      if (act.budget) bits.push(`預算=${act.budget}`);
-      if (act.avoid) bits.push(`忌口=${act.avoid}`);
-      if (act.style) bits.push(`匯報風格=${act.style}`);
-      if (typeof act.briefingEnabled === 'boolean') bits.push(act.briefingEnabled ? '開啟晨早簡報' : '暫停晨早簡報');
-      if (act.briefingTime) bits.push(`晨早簡報時間=${act.briefingTime}`);
-      if (act.forgetMemoryKeyword) bits.push(`忘記記憶「${act.forgetMemoryKeyword}」`);
-      autoExecutedSummary.push(`已更新公司設定：${bits.join('、')}`);
-    } else if (act.type === 'calendar') {
-      const remTxt = act.remindBefore === 0 ? '準時推播提醒' : act.remindBefore > 0 ? `提前 ${act.remindBefore} 分鐘推播提醒` : '無推送';
-      autoExecutedSummary.push(`已自動加入行事曆並同步後台：${act.date} ${act.time}「${act.title}」${act.location ? `（${act.location}）` : ''}｜${remTxt}`);
-    } else if (act.type === 'health') {
-      autoExecutedSummary.push(`已自動更新健康紀錄（${act.date}）${act.done ? '：運動已打卡' : ''}${act.steps ? `，步數 ${act.steps}` : ''}${act.weightKg ? `，體重 ${act.weightKg}kg` : ''}${act.sleepHours ? `，睡眠 ${act.sleepHours}小時` : ''}${act.workoutMinutes ? `，運動 ${act.workoutMinutes}分鐘` : ''}`);
-    }
-  }
-
-  /* Detect immediate/delayed one-shot push request — NEVER fire immediate push when a future busAlertSpec or future calendar reminder was created unless user explicitly asks to test/push NOW */
-  const wantsImmediateTest = /(?:即刻推|而家推|立刻推|馬上推|測試推|試推)/.test(latestTurnText);
-  const wantsPushByRegex =
-    !/(?:唔使|不用|唔好|不要|取消)(?:幫我)?(?:推送|推播|通知|提醒)/.test(latestTurnText) &&
-    /(?:推送|推播|通知我|彈通知|push\b|到站前.*提|分鐘後.*提|提醒我)/i.test(latestTurnText);
-  const hasFutureSchedule = Boolean((busAlertSpec && busAlertSpec.create) || hasFutureCalendarSchedule);
-  const shouldPush = hasFutureSchedule
-    ? wantsImmediateTest
-    : Boolean((plan?.pushAction && plan.pushAction.send) || wantsPushByRegex);
-
-  if (shouldPush) {
-    let delayMins = Number(plan?.pushAction?.delayMinutes) || 0;
-    if (!delayMins) {
-      const dm = latestTurnText.match(/(\d{1,3})\s*分鐘(?:後|之後|再)/);
-      if (dm) delayMins = Number(dm[1]) || 0;
-    }
-    let pushTitle = String(plan?.pushAction?.title || '').trim().slice(0, 72)
-      || `OneCorp · ${activeProfile.name} 提醒`;
-    let pushBody = String(plan?.pushAction?.body || '').trim().slice(0, 200);
-    if (liveBusRes?.pushPreview) {
-      pushTitle = liveBusRes.pushPreview.title;
-      pushBody = liveBusRes.pushPreview.body;
-    } else if (liveToolReport) {
-      const compactLive = liveToolReport
-        .split('\n')
-        .map((l) => l.replace(/^[【\-•*]+\s*/, '').trim())
-        .filter((l) => l && !l.startsWith('【') && !l.includes('官方實時巴士到站數據'))
-        .slice(0, 3)
-        .join('｜')
-        .slice(0, 180);
-      if (compactLive) pushBody = compactLive;
-    }
-    if (!pushBody) {
-      const prevReportM = prompt.match(/上次匯報：「([\s\S]*?)」/);
-      const prevSnippet = prevReportM
-        ? prevReportM[1].replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 150)
-        : latestTurnText.slice(0, 150);
-      pushBody = `${activeProfile.name}：${prevSnippet}`;
-    }
-
-    const pushData = readRuntimeJson('push.json', { subscriptions: [] });
-    const hasSubs = Array.isArray(pushData.subscriptions) && pushData.subscriptions.length > 0;
-    const pushUrl = liveBusRes?.resolved ? '/?view=tools&tool=trip' : `/?view=people&colleague=${encodeURIComponent(targetColleagueId)}`;
-
-    if (!hasSubs) {
-      actions.push({
-        type: 'push_setup_needed',
-        title: pushTitle,
-        body: pushBody,
-        delayMinutes: delayMins,
-        url: pushUrl,
-      });
-      autoExecutedSummary.push(
-        `手機推送狀態：OneCorp 具備真實手機通知中心推送功能，但呢部手機未配對 Web Push 訂閱（0 部裝置），系統已準備好一鍵「開啟手機通知並即刻推送」按鈕直接顯示喺對話下面。`
-      );
-    } else if (delayMins > 0) {
-      const sched = scheduleOneShotPush({ title: pushTitle, body: pushBody, url: pushUrl, delayMinutes: delayMins });
-      actions.push({
-        type: 'push_scheduled',
-        title: pushTitle,
-        body: pushBody,
-        delayMinutes: sched.mins,
-        hkDueStr: sched.hkDueStr,
-      });
-      autoExecutedSummary.push(`已預約真實手機推送通知：將於 ${sched.mins} 分鐘後（約 ${sched.hkDueStr}）推送「${pushTitle} — ${pushBody}」`);
-    } else {
-      const pushRes = await dispatchWebPush({ title: pushTitle, body: pushBody, url: pushUrl }).catch((e) => ({
-        sent: 0,
-        total: 0,
-        lastError: e?.message || '推送失敗',
-      }));
-      if (pushRes.sent > 0) {
-        actions.push({
-          type: 'push_sent',
-          title: pushTitle,
-          body: pushBody,
-          sent: pushRes.sent,
-        });
-        autoExecutedSummary.push(`已即時發出真實手機推送通知（送達 ${pushRes.sent} 部裝置）：「${pushTitle} — ${pushBody}」`);
-      } else {
-        actions.push({
-          type: 'push_setup_needed',
-          title: pushTitle,
-          body: pushBody,
-          delayMinutes: 0,
-          url: pushUrl,
-        });
-        autoExecutedSummary.push(
-          `手機推送未送達（${pushRes.lastError || '訂閱已過期'}），系統已喺對話下面附上「開啟手機通知並即刻推送」按鈕讓老闆一撳重新配對並即發。`
-        );
-      }
-    }
-  }
-
-  /* ---- Stage 2: Natural Hong Kong Cantonese Colleague Response ---- */
-  const responseSystem =
-    (viaSophie && targetColleagueId !== 'sophie'
-      ? `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），由秘書 Sophie 轉交老闆 Alex 嘅吩咐俾你即時處理。\n`
-      : `你係 OneCorp 嘅 ${activeProfile.name}（${activeProfile.role}），用自然、醒目、極簡潔嘅香港廣東話（繁體中文）直接回覆老闆 Alex。\n`) +
-    '核心要求（極重要）：\n' +
-    '1. 第一行必須「結論先行：…」一句直接俾答案或已辦妥結果，全篇盡量控制喺 2–5 句短點內，絕唔好長篇大論！\n' +
-    '2. 如果下面提供了【官方實時數據／搜尋結果】或【系統已自動執行動作】，直接引用當中真實站名、分鐘數、時間、價錢或操作結果，唔好推返俾老闆自己查。\n' +
-    '3. 嚴格誠實且唔好靠估：只可引用下面提供嘅真實站名、數據同已執行項目；絕唔准自己作假車站名（例如 961 冇停嘅站），亦絕唔准問老闆要系統內部 id（例如 bus-chat-...）。\n' +
-    '4. 嚴禁無關廢話：除非老闆明確問起其他部門、或者有真正緊急異常（例如本月預算已用 >=80%、今日行程撞期），否則絕對唔好主動寫【跨部門跟進提醒】、唔好硬塞 Evelyn 模擬倉、Marcus 開支或 Master Vance 運程！\n' +
-    '5. 排版：嚴禁使用 Markdown 星號（** / * / ###）同 Emoji；只用簡短「• 」短點，必要時先加 1 個【小標題】，唔好為湊字數開三四個大框。唔好輸出任何 [[...]] 標記。\n' +
-    '6. 醒目覆核（全體員工通用）：答之前先分清楚老闆講嘅係出發地定目的地、日期定時間、數字定路線號碼；方向、日期、金額、班次時間要同下面提供嘅官方數據逐項對得上先好講。對唔上或者冇數據就直講「未能核實」，唔好用估計填補、唔好將出發地當目的地、唔好推介出發時間之前已經開出嘅班次。\n' +
-    '7. 交通專則（Nathan）：只可推介啱方向站表入面嘅站，要講明往邊度、由出發地向邊個方向行幾多分鐘到站、邊班車喺出發時間之後、幾點前要離開去等車；方向未核實就問清楚往邊度，唔好亂指。\n' +
-    '8. 記住老闆喜好同已確認事實（見公司近況／記憶），唔好重覆問已經講過嘅嘢；跨部門接力只喺真係需要另一位同事覆核或補資料時先用，唔好為熱鬧而接力。\n' +
-    '9. 廣東話口語要聽得明：放工／收工／返屋企、搭X返Y、根據定位、咩站最近、剩幾多分鐘、應該邊個站上車都係直接指令，唔好反問格式。嚴禁問系統id、嚴禁叫老闆手動揀站或去工具頁自己揀——自己查官方站表方向感知搵最近站。簡單問題（例如「你能查地址嗎？」）一句答完，嚴禁跨部門無關提醒。\n' +
-    '11. ' + CANTONESE_GUIDE + (cantoneseIntent.needsClarify ? ' 今次聽唔明老闆想做咩，只可用一句廣東話問清楚最關鍵一點，唔好俾一堆選項、唔好塞跨部門提醒。' : '') + '\n' +
-    '12. 嚴禁假跟進（全體員工）：唔准承諾「X分鐘內覆你／稍後報上／正全力查緊」扮做緊嘢，唔准講轉交邊位同事除非系統真係建立咗對方任務。有【真上網查連結結果】或【真上網關鍵字搜尋結果】就即刻根據真內容答晒（邊度有得買要講店名/地址）；嚴禁反問已答問題、嚴禁叫老闆再俾截圖/英文名/產品名，佢已經俾咗就用嗰啲資料查。\n' +
-    '13. 防敷衍（全體員工）：聲稱已改/已設定/已完成/已同步/已轉交/已查到，必須有【系統已自動執行動作】或真查核結果做證據，並附實際結果（改咗邊個欄位新值/查到咩店名地址數據）；冇證據就直講未做到+原因，唔准口講做咗。系統會後處理攔截無證據完成聲稱。\n' +
-    '10. 老闆講嘅事實（例如「961剩係得利源東街」）唔好照單全收、唔好寫入記憶當事實：同下面官方數據核對，唔啱就禮貌更正（例：961往屯門喺中環仲停中銀大廈、永吉街、文華里、皇后街，利源東街只係其中一站），啱先確認。';
-
-  const isSimpleQuery = colloquialIntent.isTransport || colloquialIntent.isAddressQuery || Boolean(cantoneseIntent.colleague) || cantoneseIntent.needsClarify;
-  const stage2Sections = isSimpleQuery
-    ? baseSections.filter((sec) => !sec.startsWith('跨部門實時公司近況'))
-    : [...baseSections];
-  if (liveToolReport) stage2Sections.push(liveToolReport);
-  if (autoExecutedSummary.length) {
-    stage2Sections.push(`【系統已自動執行動作】\n- ${autoExecutedSummary.join('\n- ')}`);
-  }
-  stage2Sections.push(`老闆 Alex 嘅說話：${effectivePrompt}`);
-
-  try {
-    const interaction = await runGeminiInteraction(ai, {
-      model: 'gemini-helium',
-      system_instruction: responseSystem,
-      input: buildMultimodalInput(stage2Sections.join('\n\n')),
-      generation_config: { thinking_level: 'minimal', max_output_tokens: 900 },
-      store: false,
-    }, 20000);
-
-    const rawText = String(interaction?.output_text || '').trim();
-    if (!rawText) {
-      return res.status(502).json({ error: 'Gemini 未有回傳文字內容，請稍後再試。' });
-    }
-    const cleanText = rawText
-      .split('\n')
-      .filter((line) => !/^\s*\[\[[A-Z_]+:/.test(line))
-      .join('\n')
-      .trim();
-
-    let finalText = sanitizeFakeFollowup(cleanText || rawText, { hasRealHandoff: false }) || (cleanText || rawText);
-    // 防敷衍：無真證據嘅完成聲稱攔截改寫，有證據附實際結果
-    finalText = guardCompletionClaims(finalText, { executed: autoExecutedSummary, actions: actions.map((a) => a && a.type).filter(Boolean), liveReport: liveToolReport || '' }).text;
-    // Boss already gave link+screenshot+answer: a counter-question is a
-    // failure, replace it with the deterministic answer from search lines.
-    if (liveToolReport && isCounterQuestionOnly(finalText)) {
-      const fb = buildFallbackAnswer(liveToolReport);
-      if (fb) finalText = fb;
-    }
-    let handoffLog = [];
+    // Record cross-colleague collaboration activity when multi-step relay actually ran
     let handoffActivity = null;
-    const requestedRelays = Array.isArray(body.relayColleagues)
-      ? body.relayColleagues
-      : (Array.isArray(plan?.handoffColleagues) ? plan.handoffColleagues : []);
-    const cleanRelays = Array.from(new Set(
-      requestedRelays
-        .map((id) => String(id || '').trim().toLowerCase())
-        .filter((id) => id && id !== targetColleagueId && AGENT_SPECS[id])
-    )).slice(0, 2);
-
-    if (body.enableHandoff !== false && cleanRelays.length && Date.now() - geminiReqStartMs < 13000) {
-      const remSnap = readRuntimeJson('reminders.json', {});
-      const hRes = await runMultiAgentHandoff({
-        ai,
-        leadId: targetColleagueId,
-        leadReport: finalText,
-        relayIds: cleanRelays,
-        userPrompt: effectivePrompt,
-        snapshot: {
-          events: remSnap.events || [],
-          budgetStats: remSnap.budgetStats || null,
-          paperPortfolio: remSnap.paperPortfolio || null,
-          watchSymbols: remSnap.watchSymbols || [],
-          agentMemories: rawAgentMem,
-          contextText,
-        },
+    if (Array.isArray(result.collaborationTrace) && result.collaborationTrace.length > 1) {
+      const firstStep = result.collaborationTrace[0];
+      const names = result.collaborationTrace.map((t) => t.colleagueName);
+      handoffActivity = {
+        id: `ho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        colleague: firstStep.colleagueId,
+        colleagueName: firstStep.colleagueName,
+        role: names.join(' → '),
+        kind: 'handoff',
+        title: `跨部門工具協作：${latestTurnText.slice(0, 36)}`,
+        summary: stripEmojis(result.text.split('\n').find(Boolean) || '').slice(0, 120),
+        handoffChain: names,
+        at: Date.now(),
         hkDate: todayIso,
-      }).catch(() => ({ handoffLog: [], combinedAppendix: '' }));
-      if (Array.isArray(hRes.handoffLog) && hRes.handoffLog.length) {
-        handoffLog = hRes.handoffLog;
-        finalText = `${finalText}${hRes.combinedAppendix}`;
-        handoffActivity = {
-          id: `ho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          colleague: targetColleagueId,
-          colleagueName: activeProfile.name,
-          role: `${activeProfile.name} → ${handoffLog.map((h) => h.name).join(' → ')}`,
-          kind: 'handoff',
-          title: `跨部門接力：${effectivePrompt.slice(0, 36)}`,
-          summary: (finalText.split('\n').find(Boolean) || '').replace(/^結論先行[：:]\s*/, '').slice(0, 110),
-          handoffChain: [activeProfile.name, ...handoffLog.map((h) => h.name)],
-          at: Date.now(),
-          hkDate: todayIso,
-          hkTime: hkTimeStr,
-        };
-        recordAutonomousOutput({ activity: handoffActivity });
-      }
+        hkTime: new Date().toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', minute: '2-digit', hour12: false }),
+      };
+      recordAutonomousOutput({ activity: handoffActivity });
     }
 
-    const hasDirectExecutedAction = actions.some((a) =>
-      a && [
-        'commute_alert', 'commute_alert_update', 'commute_alert_delete',
-        'calendar', 'calendar_update', 'calendar_delete',
-        'ledger', 'ledger_update', 'ledger_delete',
-        'watch_add', 'watch_remove', 'holding_add', 'holding_delete', 'paper_config',
-        'bazi_profile_update', 'episode_create', 'pref_update',
-        'health', 'bus_lookup',
-      ].includes(a.type)
-    );
+    // Extract any newly learned safe memories added through the tool registry
+    const learnedMemories = (result.receipts || [])
+      .filter((r) => r && r.tool === 'memory_and_prefs_manage' && r.ok && r.changed && /^已記住/.test(r.after || ''))
+      .map((r) => ({ category: '習慣', text: r.after.replace(/^已記住\s*(\[[^\]]+\]\s*)?/, '') }));
+
     return res.json({
-      text: finalText,
+      text: stripEmojis(result.text),
+      receipts: result.receipts || [],
+      statePatch: stateCtx.statePatch || {},
+      collaborationTrace: result.collaborationTrace || [],
+      taskState: result.taskState || 'done',
       learnedMemories,
-      routedColleague: viaSophie ? targetColleagueId : null,
-      needsApproval: hasDirectExecutedAction ? false : (typeof plan?.needsApproval === 'boolean' ? plan.needsApproval : false),
-      actions,
-      handoffLog,
+      routedColleague: result.routedColleague,
+      needsApproval: Boolean(result.needsApproval),
+      actions: stateCtx.actions || [],
+      handoffLog: result.handoffLog || [],
       ...(handoffActivity ? { handoffActivity } : {}),
     });
   } catch (err) {
     const status = Number(err?.status || err?.statusCode) || 502;
     const msg = String(err?.message || '');
-    if (status === 403 || (status === 400 && msg.includes('API_KEY'))) {
-      return res.status(502).json({
-        error: 'Gemini API key 無效或權限不足，請喺 Google AI Studio 的 Settings > Secrets 檢查。',
-      });
-    }
-    if (status === 429) {
-      return res.status(429).json({
-        error: 'Gemini API 暫時達到配額上限，請稍後再試。',
-      });
-    }
     console.error('Gemini backend error:', status, msg);
-    // Never dead-end with 「逾時請重試」 when we already fetched real data:
-    // answer deterministically from the web/search report.
-    const fbAnswer = liveToolReport ? buildFallbackAnswer(liveToolReport) : '';
-    if (fbAnswer) {
-      return res.json({ text: fbAnswer, learnedMemories, routedColleague: viaSophie ? targetColleagueId : null, needsApproval: false, actions, handoffLog: [] });
+    if (status === 429) {
+      return res.status(429).json({ error: 'Gemini API 暫時達到配額上限，請稍後再試。' });
     }
-    return res.status(502).json({ error: '呼叫 Gemini 後端失敗，請稍後再試。' });
+    if (!ai) {
+      return res.status(503).json({ error: '後端未設定 GEMINI_API_KEY，未能執行 AI 對話。' });
+    }
+    return res.status(502).json({ error: '呼叫後端 AI 失敗，未有改動資料庫，請稍後再試。' });
   }
 });
 
@@ -4379,6 +3260,16 @@ app.get('/api/push/status', requireFirebaseAuth, (req, res) => {
   });
 });
 
+app.get('/api/push/logs', requireFirebaseAuth, (req, res) => {
+  const logs = readRuntimeJson('push_logs.json', { items: [] });
+  const pending = readRuntimeJson('pending.json', { missedPushes: [] });
+  return res.json({
+    ok: true,
+    items: Array.isArray(logs.items) ? logs.items.slice(0, 40) : [],
+    missedPushes: Array.isArray(pending.missedPushes) ? pending.missedPushes.slice(0, 20) : [],
+  });
+});
+
 /* ---- 5a. Autonomous Agent Engine, Live Activity Feed, Boardroom & Evelyn Short-Term Scanner ---- */
 const agentInFlightLocks = new Set();
 
@@ -4569,26 +3460,23 @@ app.post('/api/evelyn/short-term-scan', requireFirebaseAuth, async (req, res) =>
   const portfolio = body.portfolio && typeof body.portfolio === 'object'
     ? sanitizePaperPortfolio(body.portfolio)
     : (state.paperPortfolio ? sanitizePaperPortfolio(state.paperPortfolio) : null);
-  const symsSet = new Set();
-  for (const pos of (portfolio?.positions || [])) symsSet.add(pos.symbol);
-  for (const s of (Array.isArray(body.symbols) ? body.symbols : (Array.isArray(state.watchSymbols) ? state.watchSymbols : []))) {
-    const clean = String(s || '').trim().toUpperCase();
-    if (/^[A-Z0-9.\-]{1,12}$/.test(clean)) symsSet.add(clean);
-  }
-  for (const s of EVELYN_CORE_UNIVERSE) {
-    if (symsSet.size >= 8) break;
-    symsSet.add(s);
-  }
-  const symbols = Array.from(symsSet).slice(0, 8);
+  const symbols = pickRotatingScanBatch({
+    positions: portfolio?.positions || [],
+    watchSymbols: Array.isArray(body.symbols) ? body.symbols : (Array.isArray(state.watchSymbols) ? state.watchSymbols : []),
+    batchSize: 12,
+    seedNum: portfolio?.scanCursor || 0,
+  });
   try {
     const indicators = await fetchShortTermIndicatorsMap(symbols);
     const signals = generateFollowSignals(indicators, 6);
     const stats = computeTradingStats(portfolio);
+    const scanReport = buildLastScanReport({ indicatorsMap: indicators, symbolsScanned: symbols, executedTrades: [], circuitBreakerActive: false });
     return res.json({
       ok: true,
-      scannedAt: new Date().toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false }),
+      scannedAt: scanReport.scannedAt,
       symbols,
       indicators,
+      scanReport,
       signals,
       stats,
     });
@@ -4598,7 +3486,7 @@ app.post('/api/evelyn/short-term-scan', requireFirebaseAuth, async (req, res) =>
   }
 });
 
-function buildMorningBriefingPayload(state, hkDate) {
+function buildMorningBriefingPayload(state, hkDate, extra = {}) {
   const events = Array.isArray(state?.events) ? state.events : [];
   const todayEvs = events
     .filter((e) => e && e.date === hkDate)
@@ -4615,11 +3503,22 @@ function buildMorningBriefingPayload(state, hkDate) {
     parts.push('日程：今日暫無排程');
   }
 
-  const chart = computeBaZiChart(hkDate, 8);
-  if (chart && chart.dayPillar) {
-    const elemCounts = Object.entries(chart.elements || {}).sort((a, b) => b[1] - a[1]);
-    const topElem = elemCounts[0]?.[0] || '';
-    parts.push(`運勢：${chart.dayPillar}日${topElem ? `（${topElem}旺・宜穩中求進）` : ''}`);
+  if (extra.weatherLine) {
+    parts.push(`天氣：${extra.weatherLine}`);
+  }
+
+  const bs = state?.budgetStats;
+  const curMonth = hkDate.slice(0, 7);
+  const pendingDrafts = Number(extra.pendingDrafts ?? state?.agentSnapshot?.draftsCount ?? 0);
+  if (bs && (!bs.month || bs.month === curMonth) && (bs.spend > 0 || bs.budget > 0)) {
+    if (bs.budget > 0) {
+      const pct = Math.round((bs.spend / bs.budget) * 100);
+      parts.push(`開支：HK$${Math.round(bs.spend).toLocaleString()}（${pct}%${pendingDrafts > 0 ? `・待審${pendingDrafts}筆` : ''}）`);
+    } else {
+      parts.push(`開支：HK$${Math.round(bs.spend).toLocaleString()}${pendingDrafts > 0 ? `（待審${pendingDrafts}筆）` : ''}`);
+    }
+  } else if (pendingDrafts > 0) {
+    parts.push(`待確認草稿：${pendingDrafts}筆`);
   }
 
   const pp = state?.paperPortfolio && Number(state.paperPortfolio.initialCash) > 0
@@ -4632,27 +3531,49 @@ function buildMorningBriefingPayload(state, hkDate) {
     );
     const eq = Math.round((Number(pp.cash || 0) + posVal) * 100) / 100;
     const pct = pp.initialCash > 0 ? (((eq - pp.initialCash) / pp.initialCash) * 100).toFixed(1) : '0.0';
-    parts.push(`模擬倉：${Number(pct) >= 0 ? '+' : ''}${pct}%（US$${eq.toFixed(0)}）`);
+    const bigMover = (pp.positions || [])
+      .filter((x) => Math.abs(Number(x.dayChangePct) || 0) >= 2.5)
+      .sort((a, b) => Math.abs(Number(b.dayChangePct) || 0) - Math.abs(Number(a.dayChangePct) || 0))[0];
+    parts.push(
+      `模擬倉：${Number(pct) >= 0 ? '+' : ''}${pct}%（US$${eq.toFixed(0)}）` +
+      (bigMover ? `｜異動 ${bigMover.symbol} ${Number(bigMover.dayChangePct) >= 0 ? '+' : ''}${Number(bigMover.dayChangePct).toFixed(1)}%` : '')
+    );
   }
 
-  const bs = state?.budgetStats;
-  const curMonth = hkDate.slice(0, 7);
-  if (bs && (!bs.month || bs.month === curMonth) && (bs.spend > 0 || bs.budget > 0)) {
-    if (bs.budget > 0) {
-      const pct = Math.round((bs.spend / bs.budget) * 100);
-      parts.push(`本月開支：HK$${Math.round(bs.spend).toLocaleString()}（佔預算${pct}%）`);
-    } else {
-      parts.push(`本月開支：HK$${Math.round(bs.spend).toLocaleString()}`);
-    }
+  const chart = computeBaZiChart(hkDate, 8);
+  if (chart && chart.dayPillar) {
+    const elemCounts = Object.entries(chart.elements || {}).sort((a, b) => b[1] - a[1]);
+    const topElem = elemCounts[0]?.[0] || '';
+    parts.push(`運程：${chart.dayPillar}日${topElem ? `（${topElem}旺・娛樂參考）` : ''}`);
   }
 
   const mmdd = `${Number(hkDate.slice(5, 7))}/${Number(hkDate.slice(8, 10))}`;
   return {
-    title: `早晨 Alex・OneCorp 晨早簡報（${mmdd}）`,
-    body: parts.join('｜').slice(0, 220),
+    title: stripEmojis(`早晨 Alex・Claire 晨早簡報（${mmdd}）`),
+    body: stripEmojis(parts.join('｜')).slice(0, 260),
     url: '/?view=office',
     sections: parts,
   };
+}
+
+async function buildMorningBriefingPayloadAsync(state, hkDate, weatherFetcher = fetch) {
+  let weatherLine = '';
+  try {
+    const rawW = await fetchWeatherReport({ isWeather: true, place: '香港', dayOffset: 0 }, weatherFetcher, {});
+    const todayLn = String(rawW || '').split('\n').find((l) => l.startsWith('今日'));
+    if (todayLn) {
+      const mCond = todayLn.match(/：\s*([^，,]+)/);
+      const mTemp = todayLn.match(/([\d.]+–[\d.]+°C)/);
+      const mRain = todayLn.match(/降雨機率最高\s*(\d+%)/);
+      const rainPct = mRain ? parseInt(mRain[1], 10) : 0;
+      weatherLine = `${mCond?.[1] || ''}${mTemp ? ` ${mTemp[1]}` : ''}${rainPct >= 40 ? ` 降雨${rainPct}%記住帶遮` : (rainPct ? ` 降雨${rainPct}%` : '')}`.trim();
+    }
+  } catch {
+    weatherLine = '暫時查唔到天氣';
+  }
+  const pending = readRuntimeJson('pending.json', { drafts: [] });
+  const pendingDrafts = Math.max(Array.isArray(pending.drafts) ? pending.drafts.length : 0, Number(state?.agentSnapshot?.draftsCount || 0));
+  return buildMorningBriefingPayload(state, hkDate, { weatherLine, pendingDrafts });
 }
 
 app.post('/api/morning-briefing/push', requireFirebaseAuth, async (req, res) => {
@@ -4666,7 +3587,7 @@ app.post('/api/morning-briefing/push', requireFirebaseAuth, async (req, res) => 
     ...(body.paperPortfolio && typeof body.paperPortfolio === 'object' ? { paperPortfolio: body.paperPortfolio } : {}),
     ...(body.budgetStats && typeof body.budgetStats === 'object' ? { budgetStats: body.budgetStats } : {}),
   };
-  const briefing = buildMorningBriefingPayload(mergedState, hkDate);
+  const briefing = await buildMorningBriefingPayloadAsync(mergedState, hkDate);
   const pushRes = await dispatchWebPush({
     title: briefing.title,
     body: briefing.body,
@@ -4744,7 +3665,7 @@ async function runCronChecks({ source = 'external' } = {}) {
         const mbDiff = hkMinOfDay - mbTargetMin;
         const mbKey = `morning:${hkDate}`;
         if (mbDiff >= 0 && mbDiff <= 60 && !sentMap[mbKey]) {
-          const briefing = buildMorningBriefingPayload(state, hkDate);
+          const briefing = await buildMorningBriefingPayloadAsync(state, hkDate);
           const r = await dispatchWebPush({
             title: briefing.title,
             body: briefing.body,
@@ -4755,6 +3676,25 @@ async function runCronChecks({ source = 'external' } = {}) {
             sentMap[mbKey] = nowUtcMs;
           }
         }
+      }
+    }
+
+    // 2a) Marcus daily pending-drafts backlog check (deduped once/day, zero LLM cost)
+    const pendingStoreChk = readRuntimeJson('pending.json', { drafts: [] });
+    const totalPendingDrafts = Math.max(
+      Array.isArray(pendingStoreChk.drafts) ? pendingStoreChk.drafts.length : 0,
+      Number(state?.agentSnapshot?.draftsCount || 0)
+    );
+    const draftAlertKey = `marcus:drafts:${hkDate}`;
+    if (totalPendingDrafts >= 3 && hkMinOfDay >= 20 * 60 && hkMinOfDay <= 22 * 60 && !sentMap[draftAlertKey]) {
+      const r = await dispatchWebPush({
+        title: `Marcus 記帳提醒：有 ${totalPendingDrafts} 筆草稿待確認`,
+        body: '開返「工具 → 記帳」確認或忽略，先會正式計入本月開支。',
+        url: '/?view=tools&tool=money',
+      });
+      if (r.sent > 0) {
+        sentCount += r.sent;
+        sentMap[draftAlertKey] = nowUtcMs;
       }
     }
 
@@ -5027,6 +3967,23 @@ async function runCronChecks({ source = 'external' } = {}) {
             });
             if (r.sent > 0) sentCount += r.sent;
           }
+          // Deduplicated push for significant open-position intraday swings (|chg| >= 3.5%)
+          for (const pos of (updatedPaper.positions || [])) {
+            const chg = Number(pos?.dayChangePct) || 0;
+            if (Math.abs(chg) < 3.5) continue;
+            const swingKey = `swing:${pos.symbol}:${hkDate}:${chg >= 0 ? 'up' : 'dn'}`;
+            if (sentMap[swingKey]) continue;
+            const upnl = Math.round(((Number(pos.lastPrice) || 0) - (Number(pos.avgCost) || 0)) * (Number(pos.shares) || 0) * 100) / 100;
+            const r = await dispatchWebPush({
+              title: `Evelyn 持倉異動：${pos.symbol} ${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%（${usSession.label}）`,
+              body: `現價 US$${Number(pos.lastPrice).toFixed(2)}（${pos.priceSource || '實價'}）｜未實現盈虧 ${upnl >= 0 ? '+' : ''}US$${upnl.toFixed(2)}`,
+              url: '/?view=tools&tool=watch',
+            });
+            if (r.sent > 0) {
+              sentCount += r.sent;
+              sentMap[swingKey] = nowUtcMs;
+            }
+          }
         }
       } catch (err) {
         console.warn('Cron Evelyn mark-to-market warning:', err?.message || err);
@@ -5148,7 +4105,6 @@ app.get('/api/cron/run', requireCronToken, handleCronWake);
 app.post('/api/cron/run', requireCronToken, handleCronWake);
 
 /* ---- 5b. Evelyn Paper-Trading Simulator & Watched Stock News Alerts ---- */
-const EVELYN_CORE_UNIVERSE = ['NVDA', 'AAPL', 'MSFT', 'AMZN', 'GOOGL', 'META', 'QQQ', 'SPY'];
 
 function getUsMarketSession(nowMs = Date.now()) {
   const dt = new Date(nowMs);
@@ -5274,6 +4230,8 @@ function sanitizePaperPortfolio(raw) {
     circuitBreakerDate: String(src.circuitBreakerDate || '').slice(0, 10),
     dayDrawdownPct: Number.isFinite(Number(src.dayDrawdownPct)) ? Math.round(Number(src.dayDrawdownPct) * 100) / 100 : 0,
     lastSignals: Array.isArray(src.lastSignals) ? src.lastSignals.slice(0, 6) : [],
+    scanCursor: Math.max(0, Math.floor(Number(src.scanCursor) || 0)),
+    lastScanReport: src.lastScanReport && typeof src.lastScanReport === 'object' ? src.lastScanReport : null,
   };
 }
 
@@ -5547,17 +4505,13 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
   const p = sanitizePaperPortfolio(portfolio);
   if (!(p.initialCash > 0)) throw new Error('請先設定虛擬起動資金（例如 US$10,000）。');
 
-  const candidateSet = new Set();
-  for (const pos of p.positions) candidateSet.add(pos.symbol);
-  for (const s of (Array.isArray(watchSymbols) ? watchSymbols : [])) {
-    const clean = String(s || '').trim().toUpperCase();
-    if (/^[A-Z]{1,6}$/.test(clean)) candidateSet.add(clean);
-  }
-  for (const s of EVELYN_CORE_UNIVERSE) {
-    if (candidateSet.size >= 8) break;
-    candidateSet.add(s);
-  }
-  const symbols = Array.from(candidateSet).slice(0, 8);
+  const symbols = pickRotatingScanBatch({
+    positions: p.positions,
+    watchSymbols,
+    batchSize: 12,
+    seedNum: p.scanCursor || 0,
+  });
+  p.scanCursor = ((p.scanCursor || 0) + 6) % EVELYN_SCAN_UNIVERSE.length;
 
   const quotes = {};
   const quoteResults = await Promise.allSettled(symbols.map((s) => fetchExtendedUsQuote(s, fhKey, activeSession)));
@@ -5796,6 +4750,15 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
 
   const followSignals = generateFollowSignals(indicatorsMap, 5);
   const stats = computeTradingStats(p);
+  const scanReport = buildLastScanReport({
+    indicatorsMap,
+    symbolsScanned: symbols,
+    executedTrades,
+    circuitBreakerActive,
+    noTradeReason: !executedTrades.some((t) => t.side === 'BUY') && decision.summary ? String(decision.summary).slice(0, 140) : '',
+    checkedAt: nowHkTime,
+  });
+  p.lastScanReport = scanReport;
   p.lastSignals = followSignals;
   p.trades = p.trades.slice(0, 120);
   const holdingsValue = Math.round(p.positions.reduce((s, x) => s + x.shares * x.lastPrice, 0) * 100) / 100;
@@ -5807,13 +4770,13 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInf
   p.quotesUpdatedMs = p.lastRunMs;
   p.lastSession = activeSession.label;
   p.lastSessionKey = `${activeSession.usDate}:${activeSession.session}`;
-  p.lastSummary = String(decision.summary || (executedTrades.length ? `已完成${activeSession.label}${isShort ? '短線' : ''}模擬買賣調整。` : `${activeSession.label}觀望，維持現有倉位。`)).slice(0, 500);
+  p.lastSummary = stripEmojis(String(decision.summary || (executedTrades.length ? `已完成${activeSession.label}${isShort ? '短線' : ''}模擬買賣調整。` : `${activeSession.label}觀望（掃描 ${scanReport.scannedCount} 隻）：${scanReport.noTradeReason}`))).slice(0, 500);
   const histIdx = p.dailyHistory.findIndex((h) => h.date === hkDate);
   if (histIdx >= 0) p.dailyHistory[histIdx].equity = totalEquity;
   else p.dailyHistory.push({ date: hkDate, equity: totalEquity });
   p.dailyHistory = p.dailyHistory.slice(-90);
 
-  return { portfolio: p, executedTrades, totalEquity, holdingsValue, session: activeSession, signals: followSignals, stats };
+  return { portfolio: p, executedTrades, totalEquity, holdingsValue, session: activeSession, signals: followSignals, stats, scanReport };
 }
 
 app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {

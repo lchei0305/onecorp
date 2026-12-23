@@ -2883,3 +2883,19 @@ nav{
 }
 .gmail-sync-note{color:#99f6e4}
 
+/* ---- 已執行回執標籤與跨同事工具協作軌跡（只加喺現有對話氣泡內，唔改版面）---- */
+.receipt-list{display:flex;flex-direction:column;gap:5px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(148,163,184,.18)}
+.receipt-pill{display:flex;align-items:flex-start;gap:6px;padding:6px 8px;border-radius:8px;font-size:12px;line-height:1.4;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.22);color:#cbd5e1}
+.receipt-pill.ok{border-color:rgba(52,211,153,.35);background:rgba(16,185,129,.1);color:#a7f3d0}
+.receipt-pill.read{border-color:rgba(94,234,212,.25);background:rgba(45,212,191,.07);color:#99f6e4}
+.receipt-pill.fail{border-color:rgba(251,113,133,.38);background:rgba(244,63,94,.1);color:#fecdd3}
+.receipt-pill .ui-ic{flex:0 0 14px;width:14px;height:14px;margin-top:2px}
+.receipt-pill b{font-weight:700;margin-right:4px}
+.collab-trace-box{margin-top:8px;padding:7px 9px;border-radius:8px;background:rgba(15,23,42,.48);border:1px solid rgba(94,234,212,.22);font-size:11.5px;line-height:1.45;color:#cbd5e1}
+.collab-trace-head{display:flex;align-items:center;gap:5px;color:#5eead4;font-weight:700;margin-bottom:4px}
+.collab-trace-step{margin-top:3px;color:#cbd5e1}
+html{touch-action:manipulation}
+.chat-scroll-bottom-btn{position:fixed;right:18px;bottom:calc(168px + env(safe-area-inset-bottom));z-index:65;width:44px;height:44px;border-radius:50%;padding:0;display:grid;place-items:center;background:rgba(20,24,32,.92);border:1px solid rgba(52,224,200,.55);color:#34e0c8;font-size:20px;font-weight:900;box-shadow:0 6px 18px rgba(0,0,0,.45)}
+.chat-scroll-bottom-btn[hidden]{display:none!important}
+
+

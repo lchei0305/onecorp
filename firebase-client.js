@@ -457,6 +457,23 @@ async function bootFirebase() {
   };
 
   window.__onecorpFirestoreSync = (key, value) => scheduleFirestoreSync(key, value);
+  window.__onecorpFlushFirestoreSync = async (key, value) => {
+    const user = auth?.currentUser;
+    const uid = user?.uid;
+    if (!uid || !user?.emailVerified || !isAllowedEmail(user?.email) || !ALLOWED_KEYS.has(key)) {
+      return { ok: false, skipped: true, error: '未登入雲端或鍵名無效' };
+    }
+    if (pendingTimers.has(key)) {
+      clearTimeout(pendingTimers.get(key));
+      pendingTimers.delete(key);
+    }
+    try {
+      await writeKeyToFirestore(uid, key, value);
+      return { ok: true, key };
+    } catch (err) {
+      return { ok: false, key, error: err instanceof Error ? err.message : String(err) };
+    }
+  };
 
   async function activateVerifiedUser(user) {
     if (!user || !user.emailVerified || !isAllowedEmail(user.email)) return;

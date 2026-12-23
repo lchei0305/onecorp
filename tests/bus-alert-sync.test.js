@@ -33,9 +33,10 @@ assert.ok(!JSON.stringify(fixed).includes('文華里'), 'no stale 文華里 anyw
 // Server wiring guards: schema has stop field, handler resolves + repairs
 const fs = require('fs');
 const server = fs.readFileSync(__dirname + '/../server.js', 'utf8');
-assert.ok((server.match(/stopKeyword: \{ type: 'string' \}/g) || []).length >= 2, 'busAlertUpdate schema stopKeyword');
-assert.ok(server.includes('applyResolvedStop(updated, res.resolved)'));
-assert.ok(server.includes('未能喺官方站表核實'), 'unverified stop must not be claimed');
+const backend = server + '\n' + fs.readFileSync(__dirname + '/../lib/tool-registry.js', 'utf8');
+assert.ok((backend.match(/stopKeyword:\s*\{\s*type:\s*'string'[,}\s]/g) || []).length >= 2, 'busAlertUpdate schema stopKeyword');
+assert.ok(backend.includes('applyResolvedStop(updated, res.resolved)'));
+assert.ok(backend.includes('未能喺官方站表核實'), 'unverified stop must not be claimed');
 assert.ok(server.includes('commuteAlerts,\n    watchSymbolsCount') || server.includes('commuteAlertsCount: commuteAlerts.length,\n    commuteAlerts,'));
 const features = fs.readFileSync(__dirname + '/../features.js', 'utf8');
 assert.ok(features.includes('__onecorpSetCommuteAlerts(resp.commuteAlerts)'), 'frontend applies repaired alerts');
