@@ -73,5 +73,42 @@ assert.ok(payDetails.note.includes("晚飯夾錢"), `Expected 晚飯夾錢 in no
 assert.ok(payDetails.raw.includes("發件人：PayMe") && payDetails.raw.includes("晚飯夾錢"), payDetails.raw);
 console.log("PASS [PayMe remark & raw]:", payDetails.note);
 
-console.log("ALL parser tests PASSED (7/7)");
+// 4. English word boundary: "Notification: Transfer HKD 1,000.00 to HKD 1,000.00" must NOT parse "ion" or "HKD 1"
+const notifTxn = "HSBC Notification: Transfer HKD 1,000.00 to HKD 1,000.00";
+const parsedNotif = parseHkPaymentText(notifTxn, "Gmail 付款");
+assert.ok(parsedNotif && parsedNotif.amount === 1000, "Expected 1000 from Notification transfer");
+assert.ok(!/^ion$/i.test(parsedNotif.merchant) && !/^HKD\s*1$/i.test(parsedNotif.merchant), `Bad merchant: ${parsedNotif.merchant}`);
+console.log("PASS [English word boundary]:", parsedNotif.merchant);
+
+// 5. Masked account numbers rejected while masked recipient names preserved
+assert.strictEqual(cleanHkMerchant("HKD ***-***-833", "HSBC 轉賬"), "HSBC 轉賬");
+assert.strictEqual(cleanHkMerchant("LAM, C*** H**", "轉數快付款"), "LAM, C*** H**");
+console.log("PASS [masked account vs name]: HKD ***-***-833 rejected, LAM, C*** H** preserved");
+
+// 6. Multi-line HTML table remark label extracts next-line value
+const htmlTableBody = "轉數快通知\n給受款人的訊息\n晚飯夾錢\n金額：HKD 88.00";
+const multiDetails = extractGmailPaymentDetails({ from: '"HSBC" <alert@hsbc.com.hk>', subject: "轉數快通知", bodyText: htmlTableBody, snippet: "" });
+assert.strictEqual(multiDetails.note, "晚飯夾錢", `Expected 晚飯夾錢, got ${multiDetails.note}`);
+assert.strictEqual(multiDetails.emailSummary, "晚飯夾錢");
+console.log("PASS [multi-line remark]:", multiDetails.note);
+
+// 7. Plain FPS email with boilerplate header and NO remark leaves note empty, gives honest summary, prioritizes txn lines in raw
+const plainNoRemark = "View in browser\n請勿回覆此電郵\n你已向 LAM, C*** H** 過數 HK$88.00\n交易金額：HKD 88.00";
+const noRemDetails = extractGmailPaymentDetails({ from: '"HSBC" <alert@hsbc.com.hk>', subject: "轉數快通知", bodyText: plainNoRemark, snippet: "" });
+assert.strictEqual(noRemDetails.note, "", `Expected empty note when no remark, got ${noRemDetails.note}`);
+assert.ok(noRemDetails.emailSummary.includes("電郵未寫用途"), `Expected honest summary, got ${noRemDetails.emailSummary}`);
+assert.ok(!noRemDetails.raw.toLowerCase().includes("view in browser"), `Boilerplate should be stripped from raw: ${noRemDetails.raw}`);
+assert.ok(noRemDetails.raw.indexOf("你已向") >= 0 && noRemDetails.raw.indexOf("內容：") < noRemDetails.raw.indexOf("你已向"), noRemDetails.raw);
+console.log("PASS [no-remark summary & clean raw]:", noRemDetails.emailSummary);
+
+// 8. Frontend deriveSummaryFromRaw handles old "subject｜snippet" drafts cleanly
+const dsStart = src.indexOf("function deriveSummaryFromRaw(");
+const dsEnd = src.indexOf("let gmailSyncBusy=", dsStart);
+assert.ok(dsStart > 0 && dsEnd > dsStart, "deriveSummaryFromRaw missing in app.js");
+eval(src.slice(dsStart, dsEnd));
+const oldSum = deriveSummaryFromRaw("轉數快通知｜你已向 LAM, C*** H** 過數 HK$88.00", "LAM, C*** H**");
+assert.ok(oldSum && oldSum.includes("轉數快通知"), `Expected non-empty readable summary, got ${oldSum}`);
+console.log("PASS [deriveSummaryFromRaw]:", oldSum);
+
+console.log("ALL parser tests PASSED (12/12)");
 process.exit(0);
