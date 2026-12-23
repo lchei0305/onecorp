@@ -2451,21 +2451,22 @@
     let stepsHtml = "";
     if (scGuideTab === "octopus") {
       stepsHtml = `
+        <p class="hint" style="margin:6px 0"><b>方式 A：用 iPhone Apple Wallet 嘟八達通（100% 全自動背景）</b></p>
         <ol>
-          <li>開 iPhone「捷徑」App → 底部「自動化」→「＋」→ 建立<b>八達通交易</b>自動化並開啟「自動化」（立即執行）</li>
-          <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b>，唔使填標頭！</li>
-          <li>方式揀 <b>POST</b>，要求內文揀 <b>JSON</b></li>
-          <li>加欄位：<code>amount</code>（揀變數「數量／金額」）、<code>merchant</code>（揀變數「商戶」）、<code>source</code>（打 <code>八達通</code>）</li>
-          <li>完成！以後一嘟八達通／Apple Pay，背景 1 秒自動送去 Marcus 起草稿，完全唔使彈開網頁！</li>
-        </ol>`;
+          <li>開 iPhone「捷徑」App → 底部「自動化」→「＋」→ 建立<b>交易（Transaction）</b>自動化 → 揀八達通卡 → 開啟<b>「立即執行」</b></li>
+          <li>加入動作<b>「取得 URL 內容」</b>→ 貼上上面<b>完整 URL（已含 Token）</b>，方式揀 <b>POST</b>，要求內文揀 <b>JSON</b></li>
+          <li>加欄位：<code>amount</code>（揀變數「數量／金額」）、<code>merchant</code>（揀變數「商戶」）、<code>source</code>（打 <code>八達通</code>）。月票零元同增值會自動略過！</li>
+        </ol>
+        <p class="hint" style="margin:8px 0 4px"><b>方式 B：用實體卡／八達通 App 通知（iOS 系統限制說明）</b></p>
+        <p class="hint" style="margin:0 0 6px">Apple iOS <b>唔允許</b>任何捷徑自動讀取第三方 App 通知，所以實體卡嘅八達通 App 通知冇法全自動攔截。替代方案：喺 iPhone「設定 → 輔助使用 → 觸控 → 背面輕點 → 點兩下」綁定一條截圖捷徑（<b>拍攝截圖 → Base64 編碼 → 取得 URL 內容 POST JSON</b> 傳 <code>imageBase64</code> 同 <code>source</code>=<code>八達通截圖</code>），或者直接喺 Marcus 頁揀截圖 AI 識別。</p>`;
     } else if (scGuideTab === "sms") {
       stepsHtml = `
         <ol>
-          <li>開 iPhone「捷徑」App →「自動化」→「＋」→ 觸發揀<b>「訊息（Message）」</b></li>
-          <li>「訊息包含」填 <code>PayMe</code>、<code>AlipayHK</code> 或 <code>轉數快</code> → 開啟「立即執行」</li>
+          <li>開 iPhone「捷徑」App → 底部「自動化」→「＋」→ 觸發揀<b>「訊息（Message）」</b></li>
+          <li>「訊息包含」填 <code>AlipayHK</code>（PayMe 或銀行可另加一條自動化，填 <code>PayMe</code>／<code>轉數快</code>）→ 開啟<b>「立即執行」</b></li>
           <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b> → 方式揀 <b>POST</b></li>
           <li>要求內文揀 <b>JSON</b> → Key 填 <code>text</code>，Value 揀變數<b>「捷徑輸入」</b></li>
-          <li>支援 PayMe、AlipayHK、轉數快及香港各銀行短訊，並自動跨 SMS／Gmail 防重複！</li>
+          <li>支援 AlipayHK「成功支付／元／港元」、PayMe、轉數快及香港銀行短訊，自動過濾驗證碼短訊並防重複！</li>
         </ol>`;
     } else {
       stepsHtml = `
@@ -2484,16 +2485,18 @@
         ${
           token
             ? `<p><small>完整捷徑 URL（已含 Token，直接貼入捷徑即可）：</small><br><code id="scIntakeUrl">${esc(fullEndpoint)}</code></p>
-               <div class="btn-grid-2" style="margin-bottom:10px">
+               <div class="btn-grid-2" style="margin-bottom:8px">
                  <button type="button" class="primary" id="copyScUrlBtn">複製完整 URL</button>
                  <button type="button" id="copyScTokBtn">淨複製 Token</button>
                </div>`
             : `<p><small>POST 連結：</small><br><code id="scIntakeUrl">${esc(endpoint)}</code></p>
-               <button type="button" class="primary" id="loadScTokBtn" style="width:100%;margin-bottom:10px">顯示並複製完整 URL（需登入）</button>`
+               <button type="button" class="primary" id="loadScTokBtn" style="width:100%;margin-bottom:8px">顯示並複製完整 URL（需登入）</button>`
         }
+        <button type="button" id="testScIntakeBtn" style="width:100%;margin-bottom:4px">實測背景記帳通道（唔寫入正式草稿）</button>
+        <p class="hint" id="scTestStatus" style="margin:4px 0 8px"></p>
         <div class="chip-row">
           <button type="button" class="chip ${scGuideTab === "octopus" ? "on" : ""}" data-sc-tab="octopus">八達通／Apple Pay</button>
-          <button type="button" class="chip ${scGuideTab === "sms" ? "on" : ""}" data-sc-tab="sms">銀行 SMS／AlipayHK</button>
+          <button type="button" class="chip ${scGuideTab === "sms" ? "on" : ""}" data-sc-tab="sms">AlipayHK SMS／銀行</button>
           <button type="button" class="chip ${scGuideTab === "mail" ? "on" : ""}" data-sc-tab="mail">PayMe／銀行郵件</button>
         </div>
         ${stepsHtml}
@@ -2530,6 +2533,38 @@
     document.getElementById("copyScTokBtn")?.addEventListener("click", (e) => {
       if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);
     });
+    const testBtn = document.getElementById("testScIntakeBtn");
+    if (testBtn) {
+      testBtn.onclick = async () => {
+        const st = document.getElementById("scTestStatus");
+        testBtn.disabled = true;
+        if (st) st.textContent = "正在測試 /api/shortcut/intake 通道與解析器…";
+        try {
+          if (!pushUi.tokens?.shortcutToken) {
+            pushUi.tokens = await apiJson("/api/shortcut/token");
+          }
+          const tok = pushUi.tokens?.shortcutToken || "";
+          const res = await fetch(`/api/shortcut/intake?token=${encodeURIComponent(tok)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              dryRun: true,
+              text: "[AlipayHK] 您已於 7-Eleven 成功支付 HK$32.50。",
+              source: "通道測試",
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          const p = data.parsed || {};
+          const cloudTxt = data.firestoreQueueReady ? "已接通" : "本機模式";
+          if (st) st.textContent = `通道正常（已核實 Token）｜解析測試：${p.merchant || "—"} HK$${Number(p.amount || 0).toFixed(2)}（未寫入正式草稿）｜Firestore 雲端佇列：${cloudTxt}`;
+        } catch (err) {
+          if (st) st.textContent = `通道測試失敗：${err?.message || "請確認已登入雲端帳號後再試。"}`;
+        } finally {
+          if (testBtn.isConnected) testBtn.disabled = false;
+        }
+      };
+    }
     bindPullPendingButton("pullPendingBtn");
     document.querySelectorAll("[data-sc-tab]").forEach((b) => {
       b.onclick = () => {

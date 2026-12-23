@@ -387,7 +387,33 @@ const PROFILES = {
   assert.strictEqual(savedAlerts[0].onlyDate, '2026-12-23', '今日 must create single-day onlyDate');
   console.log('PASS [Alex screenshot regression]: 17:30-18:00 single-day 2026-12-23 961 created');
 
-  console.log('ALL tool-registry-and-loop tests PASSED (11/11)');
+  // 12. Real assets tracking via Marcus tools (ignores pre-calibration & unconfirmed drafts)
+  const ctxRa = makeCtx({ todayIso: '2026-12-23' });
+  const setRa = await reg.execute('memory_and_prefs_manage', {
+    action: 'update_prefs',
+    realAssetsBankCash: 50000,
+    realAssetsEWallet: 500,
+    realAssetsSavingsOther: 0,
+  }, ctxRa);
+  assert.strictEqual(setRa.ok, true);
+  assert.strictEqual(setRa.changed, true);
+  const asOf = ctxRa.state.pushPrefs.realAssets.asOfTs;
+  assert.strictEqual(ctxRa.state.pushPrefs.realAssets.baseTotal, 50500);
+  ctxRa.state.expenses = [
+    { id: 'old', amount: 900, merchant: '舊開支', kind: 'expense', at: asOf - 60000 },
+    { id: 'newExp', amount: 120, merchant: '午餐', kind: 'expense', at: asOf + 1000 },
+    { id: 'newInc', amount: 300, merchant: '朋友回水', kind: 'income', at: asOf + 2000 },
+  ];
+  ctxRa.state.drafts = [{ id: 'd1', amount: 500, merchant: '未確認草稿', kind: 'expense', at: asOf + 3000 }];
+  ctxRa.userPrompt = '我真實資產仲剩幾多';
+  const sumRa = await reg.execute('ledger_budget_summary', { month: '2026-12' }, ctxRa);
+  assert.strictEqual(sumRa.facts.realAssets.configured, true);
+  assert.strictEqual(sumRa.facts.realAssets.current, 50680, `Expected 50500 - 120 + 300 = 50680, got ${sumRa.facts.realAssets.current}`);
+  assert.strictEqual(sumRa.facts.realAssets.delta, 180);
+  assert.ok(sumRa.after.includes('50680'), `Summary should mention remaining real assets: ${sumRa.after}`);
+  console.log('PASS [Real Assets tracking]: base=50500, old ignored, draft excluded, current=50680');
+
+  console.log('ALL tool-registry-and-loop tests PASSED (12/12)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

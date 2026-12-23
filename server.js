@@ -35,9 +35,12 @@ const {
   fetchVerifiedQuotesBatch,
 } = require('./lib/market-data');
 const {
+  isFirestorePersistenceReady,
   getPersistenceStatus,
   hydrateEvelynState,
   persistEvelynState,
+  hydratePendingDrafts,
+  persistPendingDrafts,
   claimTickIdempotency,
   hasSignalBeenProcessed,
   markSignalProcessed,
@@ -566,27 +569,33 @@ function cleanHkMerchant(raw, fallback) {
 function extractHkAmount(t, opts) {
   const allowLooseDollar = Boolean(opts && opts.allowLooseDollar);
   // 1) Explicit labeled transaction amount (highest priority)
-  const labeled = t.match(/(?:轉賬金額|轉帳金額|交易金額|付款金額|扣款金額|扣賬金額|入帳金額|收款金額|消費金額|實付金額|總金額|金額|Amount|Total\s*Amount|Total|Transferred|Debited|Paid(?:\s+amount)?)(?:[：:\s]|為){0,6}(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i);
+  const labeled = t.match(/(?:轉賬金額|轉帳金額|交易金額|付款金額|扣款金額|扣賬金額|入帳金額|收款金額|消費金額|實付金額|總金額|金額|Amount|Total\s*Amount|Total|Transferred|Debited|Paid(?:\s+amount)?)(?:[：:\s]|為){0,6}(?:HKD|HK\$|港幣|港元|\$)\s*([\d,]+\.?\d*)/i);
   if (labeled) {
     const val = Number(labeled[1].replace(/,/g, ''));
     if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: true };
   }
-  // 2) Transaction verb right before currency amount (e.g. "轉賬 HKD60.00 至..." or "過數 - 港幣 76.00")
-  const verbAmt = t.match(/(?:已轉賬|轉賬|轉帳|已過數|過數|已付款|付款|支付|扣除|扣賬|簽帳|消費|存入|收到)[\s\-—–:：]{0,4}(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i)
-    || t.match(/(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)\s*(?:至|予|給)/i);
+  // 2) Transaction verb right before currency amount (e.g. "轉賬 HKD60.00 至...", "支付 48.00元", "-HK$15.50")
+  const verbAmt = t.match(/(?:已轉賬|轉賬|轉帳|已過數|過數|已付款|付款|支付|扣除|扣賬|簽帳|消費|存入|收到)[\s\-—–:：]{0,4}(?:HKD|HK\$|港幣|港元|\$)\s*([\d,]+\.?\d*)/i)
+    || t.match(/(?:已轉賬|轉賬|轉帳|已過數|過數|已付款|付款|支付|扣除|扣賬|簽帳|消費|存入|收到)[\s\-—–:：]{0,4}([\d,]+\.?\d*)\s*(?:元|港元|港幣)/i)
+    || t.match(/-\s*(?:HKD|HK\$|港幣|港元|\$)\s*([\d,]+\.?\d*)/i)
+    || t.match(/(?:HKD|HK\$|港幣|港元|\$)\s*([\d,]+\.?\d*)\s*(?:至|予|給)/i);
   if (verbAmt) {
     const val = Number(verbAmt[1].replace(/,/g, ''));
     if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: true };
   }
-  // 3) First currency match on a non-promo line (skipping rewards/cashback/referral/benefits banners)
+  // 3) First currency match on a non-promo line (stripping remaining-balance clauses so Octopus balance never looks like spend)
   const promoLineRe = /優惠|推薦|回贈|禮券|賺取|現金券|最高|高達|可獲|送您|迎新|獎賞|權益|保額|保障|信用額|新增.{0,6}權益|升級.{0,6}權益|promo|reward|cashback|rebate|referral|up\s*to|credit\s*limit|coverage/i;
   const currencyRe = allowLooseDollar
-    ? /(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i
-    : /(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i;
+    ? /(?:HKD|HK\$|港幣|港元|\$)\s*([\d,]+\.?\d*)/i
+    : /(?:HKD|HK\$|港幣|港元)\s*([\d,]+\.?\d*)/i;
   const lines = t.split('\n');
   for (const line of lines) {
     if (!line.trim() || promoLineRe.test(line)) continue;
-    const m = line.match(currencyRe) || (!allowLooseDollar && line.match(/\$\s*([\d,]+\.\d{2})/));
+    const noBal = line
+      .replace(/(?:現時|最新|可用|剩餘|新)?餘額(?:為|係|[:：\s])*(?:HKD|HK\$|港幣|港元|\$)?\s*[\d,.]+/gi, '')
+      .replace(/(?:remaining|new|current)\s+balance[:\s]*(?:HKD|HK\$|\$)?\s*[\d,.]+/gi, '');
+    if (!noBal.trim()) continue;
+    const m = noBal.match(currencyRe) || (!allowLooseDollar && noBal.match(/\$\s*([\d,]+\.\d{2})/));
     if (m) {
       const val = Number(m[1].replace(/,/g, ''));
       if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: false };
@@ -599,6 +608,10 @@ function parseHkPaymentText(rawText, explicitSource) {
   const t = normalizePaymentText(rawText);
   if (!t) return null;
   const srcHint = String(explicitSource || '').trim().slice(0, 40);
+
+  if (/驗證碼|一次性密碼|登入密碼|verification\s*code|\bOTP\b/i.test(t) && !/已支付|已付款|已過數|已轉賬|已轉帳|you\s+paid/i.test(t)) {
+    return { amount: 0, merchant: '驗證碼短訊', source: srcHint || '系統短訊', raw: t.slice(0, 600), ignore: true, ignoreReason: '驗證碼／一次性密碼短訊，唔計開支。' };
+  }
 
   if (/退款|退回|refund/i.test(t)) {
     const amt = extractHkAmount(t, { allowLooseDollar: true });
@@ -670,8 +683,9 @@ function parseHkPaymentText(rawText, explicitSource) {
     const amt = extractHkAmount(t, { allowLooseDollar: true });
     if (amt) {
       const merch =
-        (t.match(/(?:於|在|商戶[：:\s]*|at\s+)([^\n,，。()]{2,40})/i) || [])[1] ||
-        '八達通消費';
+        (t.match(/(?:於|在|商戶[：:\s]*|\bat\s+)\s*([^\n,，。()$￥]{2,36}?)(?=\s*(?:付款|消費|扣除|支付|HKD|HK\$|港幣|港元|\$|-\s*(?:HKD|HK\$|港幣|港元|\$)|，|,|。|$))/i)
+          || t.match(/(?:於|在|商戶[：:\s]*|\bat\s+)([^\n,，。()]{2,40})/i)
+          || [])[1] || '八達通消費';
       return {
         amount: amt.amount,
         amountExplicit: amt.explicit,
@@ -687,13 +701,14 @@ function parseHkPaymentText(rawText, explicitSource) {
   if (/AlipayHK|支付寶香港/i.test(t)) {
     const amt = extractHkAmount(t, { allowLooseDollar: true });
     if (amt) {
-      const merch =
+      const rawMerch =
         (t.match(/通過\s*([^\n,，。()]{2,40}?)\s*授權/)
-          || t.match(/向\s*([^\n,，。()]{2,40}?)\s*(?:支付|付款)/)
-          || t.match(/(?:於|在)\s*([^\n,，。()]{2,40}?)\s*(?:消費|付款|支付)/)
+          || t.match(/向\s*([^\n,，。()]{2,40}?)\s*(?:成功)?(?:支付|付款)/)
+          || t.match(/(?:於|在)(?!\s*(?:\d{1,2}月|\d{4}[-/年]))\s*([^\n,，。()]{2,40}?)\s*(?:成功)?(?:消費|付款|支付)/)
           || t.match(/商戶[名稱]*[：:\s]+([^\n,，。()]{2,40})/)
-          || t.match(/(?:at|to)\s+([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,40})/i)
+          || t.match(/\b(?:at|to)\s+([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,40})/i)
           || [])[1] || 'AlipayHK 消費';
+      const merch = String(rawMerch).replace(/\s*(?:成功|完成)\s*$/, '').trim();
       return {
         amount: amt.amount,
         amountExplicit: amt.explicit,
@@ -2141,6 +2156,19 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
   if (parsed.ignore) {
     return res.json({ ok: true, ignored: true, message: parsed.ignoreReason || '內部轉帳或沒有收費，已略過。' });
   }
+  if (Boolean(body.dryRun)) {
+    return res.json({
+      ok: true,
+      dryRun: true,
+      parsed: {
+        amount: parsed.amount,
+        merchant: parsed.merchant,
+        source: parsed.source,
+        kind: parsed.kind || (parsed.refund ? 'refund' : 'expense'),
+      },
+      firestoreQueueReady: isFirestorePersistenceReady(),
+    });
+  }
 
   const pending = readRuntimeJson('pending.json', { drafts: [], health: {}, recentFingerprints: [] });
   if (!Array.isArray(pending.drafts)) pending.drafts = [];
@@ -2179,6 +2207,7 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
     if (isGenericMerchant(existingDraft.merchant) && !isGenericMerchant(parsed.merchant)) {
       existingDraft.merchant = parsed.merchant;
       writeRuntimeJson('pending.json', pending);
+      persistPendingDrafts(pending.drafts, pending.recentFingerprints).catch(() => null);
     }
     return res.json({
       ok: true,
@@ -2226,6 +2255,7 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
   });
   pending.recentFingerprints = pending.recentFingerprints.slice(0, 100);
   writeRuntimeJson('pending.json', pending);
+  persistPendingDrafts(pending.drafts, pending.recentFingerprints).catch(() => null);
 
   // Best-effort notification to iPhone Notification Center
   dispatchWebPush({
@@ -2322,7 +2352,13 @@ app.post('/api/health/sync', requireShortcutToken, (req, res) => {
   return res.json({ ok: true, date: dateStr, entry: pending.health[dateStr] });
 });
 
-app.get('/api/shortcut/pending', requireFirebaseAuth, (req, res) => {
+let pendingDraftsHydratedOnce = false;
+
+app.get('/api/shortcut/pending', requireFirebaseAuth, async (req, res) => {
+  if (!pendingDraftsHydratedOnce) {
+    await hydratePendingDrafts(readRuntimeJson, writeRuntimeJson).catch(() => null);
+    pendingDraftsHydratedOnce = true;
+  }
   const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
   const actStore = readRuntimeJson('agent_activity.json', { items: [], lastHeartbeatAt: null });
   return res.json({
@@ -2336,7 +2372,7 @@ app.get('/api/shortcut/pending', requireFirebaseAuth, (req, res) => {
   });
 });
 
-app.post('/api/shortcut/ack', requireFirebaseAuth, (req, res) => {
+app.post('/api/shortcut/ack', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const draftIds = new Set(Array.isArray(body.draftIds) ? body.draftIds.map(String) : []);
   const healthDates = new Set(Array.isArray(body.healthDates) ? body.healthDates.map(String) : []);
@@ -2362,6 +2398,9 @@ app.post('/api/shortcut/ack', requireFirebaseAuth, (req, res) => {
     pending.activityFeed = pending.activityFeed.filter((a) => !activityIds.has(String(a.id)));
   }
   writeRuntimeJson('pending.json', pending);
+  if (draftIds.size) {
+    await persistPendingDrafts(pending.drafts || [], pending.recentFingerprints || []).catch(() => null);
+  }
   return res.json({ ok: true });
 });
 

@@ -110,5 +110,30 @@ const oldSum = deriveSummaryFromRaw("轉數快通知｜你已向 LAM, C*** H** �
 assert.ok(oldSum && oldSum.includes("轉數快通知"), `Expected non-empty readable summary, got ${oldSum}`);
 console.log("PASS [deriveSummaryFromRaw]:", oldSum);
 
-console.log("ALL parser tests PASSED (12/12)");
+// 9. AlipayHK SMS & Octopus remaining-balance safety
+const ali1 = parseHkPaymentText("【AlipayHK】您已於 7-Eleven 成功支付 HK$32.50。");
+assert.strictEqual(ali1.amount, 32.5, `Expected 32.5, got ${ali1?.amount}`);
+assert.strictEqual(ali1.merchant, "7-Eleven", `Expected 7-Eleven, got ${ali1?.merchant}`);
+assert.strictEqual(ali1.source, "AlipayHK");
+console.log("PASS [AlipayHK SMS]:", ali1.merchant, ali1.amount);
+
+const ali2 = parseHkPaymentText("[AlipayHK] 於 12月23日 19:00 在 大家樂 成功支付 48.00元");
+assert.strictEqual(ali2.amount, 48, `Expected 48, got ${ali2?.amount}`);
+assert.strictEqual(ali2.merchant, "大家樂", `Expected 大家樂, got ${ali2?.merchant}`);
+console.log("PASS [AlipayHK SMS date+元]:", ali2.merchant, ali2.amount);
+
+const aliOtp = parseHkPaymentText("【AlipayHK】驗證碼 123456，切勿洩露給他人");
+assert.strictEqual(aliOtp.ignore, true, "OTP SMS must be ignored");
+console.log("PASS [AlipayHK OTP ignored]:", aliOtp.ignoreReason);
+
+const octSpend = parseHkPaymentText("八達通：於 7-Eleven -HK$15.50，現時餘額 HK$128.00");
+assert.strictEqual(octSpend.amount, 15.5, `Expected 15.5 (not balance 128), got ${octSpend?.amount}`);
+assert.strictEqual(octSpend.merchant, "7-Eleven", `Expected 7-Eleven, got ${octSpend?.merchant}`);
+console.log("PASS [Octopus spend vs balance]:", octSpend.merchant, octSpend.amount);
+
+const octBalOnly = parseHkPaymentText("八達通現時餘額 HK$128.00");
+assert.strictEqual(octBalOnly, null, `Balance-only Octopus notice must not parse as expense, got ${JSON.stringify(octBalOnly)}`);
+console.log("PASS [Octopus balance-only ignored]: null");
+
+console.log("ALL parser tests PASSED (17/17)");
 process.exit(0);
