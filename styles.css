@@ -2934,3 +2934,22 @@ details.conv summary{word-break:keep-all;overflow-wrap:break-word;line-height:1.
 .ev-signal-card{padding:8px 10px;margin-top:6px;border-radius:10px;background:rgba(15,23,42,.55);border:1px solid var(--border)}
 .ev-signal-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .ev-signal-meta{font-size:12px;color:#94a3b8;margin-top:4px;line-height:1.4;word-break:keep-all}
+
+/* ---- Nathan 附近巴士即到面板（只影響 .bus-card 內）---- */
+.bus-nearby-box{margin-top:10px;padding:10px;border-radius:12px;background:rgba(15,23,42,.55);border:1px solid rgba(94,234,212,.25)}
+.bus-nearby-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.bus-nearby-head b{font-size:13.5px;color:#5eead4;white-space:nowrap}
+.bus-nearby-actions{display:flex;gap:6px;flex:0 0 auto}
+.bus-nearby-actions button{padding:5px 9px;font-size:12px;border-radius:8px;min-height:0;white-space:nowrap}
+.bus-nearby-stop{margin-top:8px;padding-top:8px;border-top:1px solid rgba(148,163,184,.18)}
+.bus-nearby-stop:first-of-type{margin-top:4px;padding-top:4px;border-top:0}
+.bus-nearby-stop-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:5px;flex-wrap:wrap}
+.bus-nearby-stop-title b{font-size:13.5px;color:var(--text);word-break:keep-all}
+.bus-nearby-stop-title small{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.bus-nearby-route{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 0;border-bottom:1px dashed rgba(148,163,184,.14);flex-wrap:wrap}
+.bus-nearby-route:last-child{border-bottom:0;padding-bottom:0}
+.bus-nearby-rinfo{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 130px;flex-wrap:wrap}
+.bus-nearby-rinfo .bus-co-badge{font-size:11.5px;padding:2px 6px;white-space:nowrap}
+.bus-nearby-dest{font-size:12.5px;color:#e2e8f0;word-break:keep-all}
+.bus-nearby-times{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.bus-nearby-times .bus-eta-pill{font-size:11.5px;padding:3px 6px;white-space:nowrap}

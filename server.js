@@ -52,6 +52,7 @@ const {
   MAX_CONCURRENT_POSITIONS,
   SESSION_PROFILES,
   getSessionProfile,
+  getRecommendedScanIntervalMin,
   EVELYN_SCAN_UNIVERSE,
   pickRotatingScanBatch,
   buildLastScanReport,
@@ -64,6 +65,7 @@ const {
   generateFollowSignals,
   formatIndicatorsForPrompt,
 } = require('./lib/short-term-trader');
+const { lookupNearbyBuses } = require('./lib/nearby-bus');
 const { createToolRegistry } = require('./lib/tool-registry');
 const { runMultiAgentCollaboration } = require('./lib/multi-agent-orchestrator');
 const {
@@ -1364,11 +1366,20 @@ async function liveLookupPlaces(placeQuery) {
   }
 }
 
+async function liveLookupNearbyBuses(opts = {}) {
+  return lookupNearbyBuses({
+    ...opts,
+    getKmbStopMap,
+    fetchStopEta: (stopId) => fetchJsonSafe(`${KMB_BASE}/stop-eta/${encodeURIComponent(stopId)}`, 7000),
+  });
+}
+
 function buildOneCorpToolRegistry() {
   return createToolRegistry({
     readRuntimeJson,
     writeRuntimeJson,
     liveLookupBusEta,
+    liveLookupNearbyBuses,
     fetchExtendedUsQuote,
     fetchFinnhubCompanyNews,
     fetchShortTermIndicatorsMap,
@@ -1439,13 +1450,15 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
   const latestFbMatch = effectivePrompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
   const latestTurnText = latestFbMatch ? latestFbMatch[1].trim() : effectivePrompt;
+  const rawLat = body.userLat !== undefined && body.userLat !== null && body.userLat !== '' ? Number(body.userLat) : NaN;
+  const rawLng = body.userLng !== undefined && body.userLng !== null && body.userLng !== '' ? Number(body.userLng) : NaN;
 
   const stateCtx = {
     todayIso,
     userPrompt: latestTurnText,
     contextText,
-    userLat: Number.isFinite(Number(body.userLat)) ? Number(body.userLat) : null,
-    userLng: Number.isFinite(Number(body.userLng)) ? Number(body.userLng) : null,
+    userLat: Number.isFinite(rawLat) ? rawLat : null,
+    userLng: Number.isFinite(rawLng) ? rawLng : null,
     state: {
       drafts: Array.isArray(cState.drafts) ? cState.drafts.slice(0, 200) : [],
       expenses: Array.isArray(cState.expenses) ? cState.expenses.slice(0, 500) : [],
@@ -3350,6 +3363,32 @@ app.get('/api/bus/eta', requireFirebaseAuth, async (req, res) => {
   }
 });
 
+app.get('/api/bus/nearby', requireFirebaseAuth, async (req, res) => {
+  const rawLat = req.query.lat !== undefined && req.query.lat !== null && String(req.query.lat).trim() !== '' ? Number(req.query.lat) : NaN;
+  const rawLng = req.query.lng !== undefined && req.query.lng !== null && String(req.query.lng).trim() !== '' ? Number(req.query.lng) : NaN;
+  if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng)) {
+    return res.status(400).json({ ok: false, error: '請先提供有效手機 GPS 座標（lat/lng）。' });
+  }
+  const radiusRaw = Number(req.query.radius);
+  const radiusMeters = Number.isFinite(radiusRaw) ? Math.max(150, Math.min(1200, Math.round(radiusRaw))) : 450;
+  try {
+    const data = await liveLookupNearbyBuses({
+      lat: rawLat,
+      lng: rawLng,
+      radiusMeters,
+      routeFilter: sanitizeBusRoute(req.query.route),
+      destHint: String(req.query.dest || '').trim().slice(0, 30),
+    });
+    if (!data || data.ok === false) {
+      return res.status(400).json(data || { ok: false, error: '暫時查唔到附近巴士班次。' });
+    }
+    return res.json(data);
+  } catch (err) {
+    console.error('Nearby bus lookup error:', err?.message || err);
+    return res.status(502).json({ ok: false, error: '連線九巴／龍運官方 API 失敗，請稍後再試。' });
+  }
+});
+
 app.post('/api/bus/test-push', requireFirebaseAuth, async (req, res) => {
   const alert = req.body && typeof req.body === 'object' ? req.body : {};
   try {
@@ -4329,21 +4368,27 @@ async function runCronChecks({ source = 'external' } = {}) {
       }
     }
 
-    // 5) Evelyn 23/5 deterministic short-term virtual trading (ZERO LLM per scan; full US screener + 5-min/15-min schedule + Firestore persistence + Trio push)
+    // 5) Evelyn 23/5 deterministic short-term virtual trading (ZERO LLM per scan; 1m REGULAR / 5m PRE-AFTER with Alpaca; Firestore persistence + Trio push)
     let paperRan = false;
+    let tradesExecutedCount = 0;
     let updatedPaper = paperState;
     const usSession = getUsMarketSession(nowUtcMs);
     if (fhKey && usSession.isTradeable) {
       syncFinnhubHolidaysOnce(fhKey).catch(() => null);
     }
-    const tickBucket = Math.floor(nowUtcMs / (5 * 60 * 1000));
+    const alpacaOn = isAlpacaConfigured();
+    const scanIntervalMin = getRecommendedScanIntervalMin(usSession.session, alpacaOn);
+    const tickBucket = Math.floor(nowUtcMs / (scanIntervalMin * 60 * 1000));
+    const tickTtlMs = Math.max(40000, Math.round(scanIntervalMin * 60 * 1000 * 0.8));
     const tickKey = `evelyn:${usSession.tradingDate}:${usSession.session}:${tickBucket}`;
-    const tickClaimed = claimTickIdempotency(tickKey, 4 * 60 * 1000, nowUtcMs);
+    const tickClaimed = claimTickIdempotency(tickKey, tickTtlMs, nowUtcMs);
 
-    // Check open positions & risk exits every tradeable 5-min tick (never on PAUSE / WEEKEND / HOLIDAY / HOLIDAY_EVE)
+    // Check open positions & risk exits every tradeable tick (never on PAUSE / WEEKEND / HOLIDAY / HOLIDAY_EVE)
     if (tickClaimed && usSession.isTradeable && updatedPaper && updatedPaper.initialCash > 0 && updatedPaper.positions.length) {
       try {
-        const liveMark = await markPortfolioLiveQuotes(updatedPaper, [], usSession);
+        const liveMark = await markPortfolioLiveQuotes(updatedPaper, [], usSession, {
+          maxFinnhubQuotes: source === 'internal' && alpacaOn ? 0 : 8,
+        });
         if (liveMark && liveMark.portfolio) {
           const riskRes = evaluateHardRiskExits(
             liveMark.portfolio,
@@ -4354,6 +4399,7 @@ async function runCronChecks({ source = 'external' } = {}) {
           updatedPaper = riskRes.portfolio;
           if (riskRes.executedTrades.length) {
             paperRan = true;
+            tradesExecutedCount += riskRes.executedTrades.length;
             const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
             pending.paperPortfolio = updatedPaper;
             writeRuntimeJson('pending.json', pending);
@@ -4413,8 +4459,8 @@ async function runCronChecks({ source = 'external' } = {}) {
     );
     const sessKey = `${usSession.tradingDate}:${usSession.session}`;
     const lastDeepMs = getLastDeepScanMs(sessKey);
-    const deepIntervalMin = usSession.session === 'REGULAR' ? 4.5 : 14.5;
-    const isDeepScanDue = usSession.session === 'REGULAR' || hasUrgentMover || (nowUtcMs - lastDeepMs >= deepIntervalMin * 60 * 1000);
+    const deepIntervalMin = Math.max(0.8, scanIntervalMin - 0.15);
+    const isDeepScanDue = (usSession.session === 'REGULAR' && !alpacaOn) || hasUrgentMover || (nowUtcMs - lastDeepMs >= deepIntervalMin * 60 * 1000);
     const allowExt = updatedPaper?.extendedHours !== false;
     const shouldRunScan = Boolean(
       tickClaimed &&
@@ -4437,11 +4483,14 @@ async function runCronChecks({ source = 'external' } = {}) {
           hkDate,
           sessionInfo: usSession,
           nowMs: nowUtcMs,
+          fastMode: source === 'internal' && alpacaOn,
+          nextScanMinutes: scanIntervalMin,
         });
         if (cycle && cycle.portfolio) {
           evelynErrorBackoffUntilMs = 0;
           paperRan = true;
           updatedPaper = cycle.portfolio;
+          tradesExecutedCount += Array.isArray(cycle.executedTrades) ? cycle.executedTrades.length : 0;
           const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
           pending.paperPortfolio = updatedPaper;
           writeRuntimeJson('pending.json', pending);
@@ -4505,8 +4554,9 @@ async function runCronChecks({ source = 'external' } = {}) {
       ...(source === 'external' ? { lastExternalCronAt: nowUtcMs } : { lastInternalTickAt: nowUtcMs }),
     };
     writeRuntimeJson('reminders.json', nextState);
-    if (paperRan || source === 'external') {
-      await persistEvelynState(finalPaper, readRuntimeJson, writeRuntimeJson).catch(() => null);
+    if (tradesExecutedCount > 0 || source === 'external' || (paperRan && nowUtcMs - lastEvelynCloudPersistMs >= 4.5 * 60 * 1000)) {
+      const persisted = await persistEvelynState(finalPaper, readRuntimeJson, writeRuntimeJson).catch(() => null);
+      if (persisted !== null) lastEvelynCloudPersistMs = nowUtcMs;
     }
     return {
       ok: true,
@@ -4664,6 +4714,91 @@ function sanitizePaperPortfolio(raw) {
 }
 
 let evelynPaperRunning = false;
+let evelynFastGuardRunning = false;
+let lastEvelynCloudPersistMs = 0;
+
+async function runEvelynFastRiskGuard() {
+  if (evelynFastGuardRunning || evelynPaperRunning || cronChecksRunning || !isAlpacaConfigured()) {
+    return { skipped: 'busy_or_unconfigured' };
+  }
+  const nowUtcMs = Date.now();
+  const usSession = getUsMarketSession(nowUtcMs);
+  if (!usSession.isTradeable) return { skipped: 'closed' };
+
+  const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
+  const paperState = state.paperPortfolio && typeof state.paperPortfolio === 'object'
+    ? sanitizePaperPortfolio(state.paperPortfolio)
+    : null;
+  if (!paperState || !(paperState.initialCash > 0) || !paperState.positions.length) {
+    return { skipped: 'no_positions' };
+  }
+
+  evelynFastGuardRunning = true;
+  try {
+    const liveMark = await markPortfolioLiveQuotes(paperState, [], usSession, { maxFinnhubQuotes: 0 });
+    if (!liveMark || !liveMark.portfolio) return { skipped: 'no_quotes' };
+
+    const riskRes = evaluateHardRiskExits(
+      liveMark.portfolio,
+      liveMark.quotes,
+      { ...usSession, applyFriction: true },
+      nowUtcMs
+    );
+    const updatedPaper = riskRes.portfolio;
+    const latestState = readRuntimeJson('reminders.json', state);
+    const latestPaper = latestState.paperPortfolio && typeof latestState.paperPortfolio === 'object'
+      ? sanitizePaperPortfolio(latestState.paperPortfolio)
+      : null;
+    const mergedPaper = mergePaperPortfoliosSafe(updatedPaper, latestPaper, false).merged;
+    const sentMap = latestState.sent && typeof latestState.sent === 'object' ? { ...latestState.sent } : {};
+    const hkTimeStr = new Date(nowUtcMs + 8 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+    const hkDate = hkTimeStr.slice(0, 10);
+
+    if (riskRes.executedTrades.length) {
+      const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+      pending.paperPortfolio = mergedPaper;
+      writeRuntimeJson('pending.json', pending);
+
+      for (const tr of riskRes.executedTrades) {
+        const pushKey = `trdpush:${tr.id}`;
+        if (sentMap[pushKey]) continue;
+        const notice = buildTrioTradeNoticeSafe(tr, mergedPaper, usSession, null);
+        recordAutonomousOutput({
+          activity: {
+            id: `fast-risk-${nowUtcMs}-${tr.symbol}`,
+            colleague: 'evelyn',
+            colleagueName: 'Evelyn',
+            role: '投資長·30秒風控',
+            kind: 'trade',
+            title: notice.title,
+            summary: `${tr.symbol} @ $${tr.price.toFixed(2)}（${tr.pnl >= 0 ? '+' : ''}$${tr.pnl.toFixed(2)}${tr.gapThroughStop ? '・跳空' : ''}｜${tr.exitType}）`.slice(0, 120),
+            at: nowUtcMs,
+            hkDate,
+            hkTime: hkTimeStr.slice(11, 16),
+          },
+        });
+        await dispatchWebPush({
+          title: notice.title,
+          body: notice.body,
+          url: '/?view=tools&tool=watch',
+        }).catch(() => null);
+        sentMap[pushKey] = nowUtcMs;
+      }
+
+      writeRuntimeJson('reminders.json', { ...latestState, paperPortfolio: mergedPaper, sent: sentMap });
+      const persisted = await persistEvelynState(mergedPaper, readRuntimeJson, writeRuntimeJson).catch(() => null);
+      if (persisted !== null) lastEvelynCloudPersistMs = nowUtcMs;
+    } else {
+      const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+      pending.paperPortfolio = mergedPaper;
+      writeRuntimeJson('pending.json', pending);
+      writeRuntimeJson('reminders.json', { ...latestState, paperPortfolio: mergedPaper });
+    }
+    return { ok: true, trades: riskRes.executedTrades.length };
+  } finally {
+    evelynFastGuardRunning = false;
+  }
+}
 
 function mergePaperPortfoliosSafe(serverPaper, clientPaper, forceReset = false) {
   if (forceReset && clientPaper) {
@@ -4750,7 +4885,7 @@ function shouldEvelynAutoTrade(paperState, usSession, nowUtcMs = Date.now()) {
   return { shouldRun: false, reason: isShort ? '短線硬性止蝕每 5 分鐘守護中，等待下輪技術掃描' : '監察中，未到下輪調倉條件' };
 }
 
-async function markPortfolioLiveQuotes(portfolio, extraSymbols = [], sessionInfo = null) {
+async function markPortfolioLiveQuotes(portfolio, extraSymbols = [], sessionInfo = null, opts = {}) {
   const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
   const activeSession = sessionInfo || getUsMarketSession(Date.now());
   const p = sanitizePaperPortfolio(portfolio);
@@ -4761,8 +4896,9 @@ async function markPortfolioLiveQuotes(portfolio, extraSymbols = [], sessionInfo
     if (/^[A-Z0-9.\-]{1,12}$/.test(clean)) symSet.add(clean);
   }
   const symbols = Array.from(symSet).slice(0, 14);
+  const maxFh = Number.isFinite(Number(opts?.maxFinnhubQuotes)) ? Number(opts.maxFinnhubQuotes) : 8;
   const quotes = symbols.length
-    ? await fetchVerifiedQuotesBatch(symbols, activeSession, { fhKey, maxFinnhubQuotes: 8 })
+    ? await fetchVerifiedQuotesBatch(symbols, activeSession, { fhKey, maxFinnhubQuotes: maxFh })
     : {};
   const nowMs = Date.now();
   const nowHk = new Date(nowMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false });
@@ -4835,7 +4971,7 @@ async function fetchFinnhubCompanyNews(symbol, apiKey, daysBack = 5) {
   return fetchFinnhubNewsCached(symbol, apiKey, daysBack);
 }
 
-async function runEvelynPaperCycle({ portfolio, watchSymbols, sessionInfo, nowMs = Date.now() }) {
+async function runEvelynPaperCycle({ portfolio, watchSymbols, sessionInfo, nowMs = Date.now(), fastMode = false, nextScanMinutes = 0 }) {
   const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
   const activeSession = sessionInfo || getUsMarketSession(nowMs);
   const prof = getSessionProfile(activeSession.session);
@@ -4847,7 +4983,9 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, sessionInfo, nowMs
     sessionInfo: activeSession,
     positions: p.positions,
     watchSymbols,
-    maxFinalists: activeSession.session === 'REGULAR' ? 14 : 10,
+    maxFinalists: fastMode
+      ? (activeSession.session === 'REGULAR' ? 10 : 8)
+      : (activeSession.session === 'REGULAR' ? 14 : 10),
     profile: prof,
   });
   const symbols = screener.finalists.length
@@ -4855,19 +4993,20 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, sessionInfo, nowMs
     : pickRotatingScanBatch({ positions: p.positions, watchSymbols, batchSize: 10, seedNum: p.scanCursor || 0 });
   p.scanCursor = ((p.scanCursor || 0) + 6) % EVELYN_SCAN_UNIVERSE.length;
 
-  // 2) Verified session-aware quotes + session-separated 5m candles + cached news (for top candidates only)
+  // 2) Verified session-aware quotes + session-separated candles (1m Alpaca in fast REGULAR mode) + cached news (external ticks)
+  const preferOneMin = Boolean(fastMode && activeSession.session === 'REGULAR');
   const [quotes, barResults] = await Promise.all([
     fetchVerifiedQuotesBatch(symbols, activeSession, {
       fhKey,
       screenerMeta: screener.metaBySym,
-      maxFinnhubQuotes: activeSession.session === 'REGULAR' ? 8 : 0,
+      maxFinnhubQuotes: !fastMode && activeSession.session === 'REGULAR' ? 8 : 0,
       nowMs,
     }),
-    Promise.allSettled(symbols.map((s) => fetchSessionCandles(s, activeSession))),
+    Promise.allSettled(symbols.map((s) => fetchSessionCandles(s, activeSession, { preferOneMin }))),
   ]);
 
   const newsBySym = {};
-  if (fhKey) {
+  if (fhKey && !fastMode) {
     const newsTargets = symbols.slice(0, 4);
     const newsRes = await Promise.allSettled(newsTargets.map((s) => fetchFinnhubNewsCached(s, fhKey, 3)));
     newsRes.forEach((r, i) => {
@@ -4894,6 +5033,7 @@ async function runEvelynPaperCycle({ portfolio, watchSymbols, sessionInfo, nowMs
     sessionInfo: activeSession,
     hasSignalFn: (k, ttlMs = 12 * 3600 * 1000) => hasSignalBeenProcessed(k, ttlMs, nowMs),
     markSignalFn: (k, ts) => markSignalProcessed(k, ts),
+    nextScanMinutes,
     nowMs,
   });
 
@@ -5672,4 +5812,8 @@ app.listen(PORT, HOST, () => {
   setInterval(() => {
     runCronChecks({ source: 'internal' }).catch((e) => console.warn('Internal cron tick error:', e?.message || e));
   }, 60000).unref?.();
+  // Fast 30-second live open-position risk guard (free Alpaca batch snapshot, zero Finnhub calls, zero Firestore writes unless a trade exits)
+  setInterval(() => {
+    runEvelynFastRiskGuard().catch((e) => console.warn('Fast risk guard error:', e?.message || e));
+  }, 30000).unref?.();
 });

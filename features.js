@@ -508,6 +508,11 @@
     pushingId: "",
     quickPushing: false,
     pendingAutoSearch: false,
+    nearbyLoading: false,
+    nearbyData: null,
+    nearbyError: "",
+    nearbyFilter: "",
+    nearbyExpanded: false,
   };
 
   function getCommuteAlerts() {
@@ -888,23 +893,181 @@
         </div>`
       : "";
 
+    const nearbyFilterQ = String(busUi.nearbyFilter || "").trim().toLowerCase();
+    const nearbyData = busUi.nearbyData && typeof busUi.nearbyData === "object" ? busUi.nearbyData : null;
+    const rawNearbyStops = Array.isArray(nearbyData?.stops) ? nearbyData.stops : [];
+    const filteredNearbyStops = nearbyFilterQ
+      ? rawNearbyStops
+          .map((s) => ({
+            ...s,
+            routes: (Array.isArray(s.routes) ? s.routes : []).filter(
+              (r) =>
+                String(r.route || "").toLowerCase().includes(nearbyFilterQ) ||
+                String(r.destTc || "").toLowerCase().includes(nearbyFilterQ) ||
+                String(r.destEn || "").toLowerCase().includes(nearbyFilterQ)
+            ),
+          }))
+          .filter((s) => s.routes.length > 0)
+      : rawNearbyStops;
+
+    const nearbyBoxHtml = busUi.nearbyExpanded
+      ? `
+        <div class="bus-nearby-box" id="busNearbyBox">
+          <div class="bus-nearby-head">
+            <b>附近巴士即到${nearbyData?.checkedAt ? `（${esc(nearbyData.checkedAt)}）` : ""}</b>
+            <div class="bus-nearby-actions">
+              <button type="button" id="busNearbyRefreshBtn" ${busUi.nearbyLoading ? "disabled" : ""}>${busUi.nearbyLoading ? "定位中…" : "重新定位"}</button>
+              <button type="button" id="busNearbyCloseBtn">收起</button>
+            </div>
+          </div>
+          ${busUi.nearbyLoading && !nearbyData ? `<p class="hint" style="margin:4px 0">正在讀取手機定位及查詢附近九巴／龍運實時到站…</p>` : ""}
+          ${busUi.nearbyError ? `<p class="bad" style="margin:4px 0">${esc(busUi.nearbyError)}</p>` : ""}
+          ${
+            rawNearbyStops.length
+              ? `<input id="busNearbyFilter" placeholder="篩選路線號或目的地（例：961、灣仔、屯門）" value="${esc(busUi.nearbyFilter)}" style="margin:4px 0 6px">`
+              : ""
+          }
+          ${
+            filteredNearbyStops.length
+              ? filteredNearbyStops
+                  .map(
+                    (s) => `
+                  <div class="bus-nearby-stop">
+                    <div class="bus-nearby-stop-title">
+                      <b>${esc(s.nameTc)}</b>
+                      <small>${s.distMeters} 米 · 行約 ${s.walkMinutes} 分鐘</small>
+                    </div>
+                    ${
+                      (Array.isArray(s.routes) ? s.routes : []).length
+                        ? s.routes
+                            .slice(0, 8)
+                            .map((r) => {
+                              const pills = (Array.isArray(r.arrivals) ? r.arrivals : [])
+                                .slice(0, 3)
+                                .map((a) => {
+                                  const catchable = a.mins >= s.walkMinutes;
+                                  return `<span class="bus-eta-pill ${catchable ? "ok" : "tight"}">${a.mins <= 0 ? "即將到站" : `${a.mins} 分`}</span>`;
+                                })
+                                .join("");
+                              return `
+                                <div class="bus-nearby-route">
+                                  <div class="bus-nearby-rinfo">
+                                    <span class="bus-co-badge kmb">${esc(r.companyLabel || "九巴")} ${esc(r.route)}</span>
+                                    <span class="bus-nearby-dest">往 ${esc(r.destTc)}</span>
+                                  </div>
+                                  <div class="bus-nearby-times">${pills}</div>
+                                </div>`;
+                            })
+                            .join("")
+                        : `<small class="hint">${esc(s.fetchFailed ? "呢個站暫時連唔到官方 API" : "未來 60 分鐘暫無實時班次")}</small>`
+                    }
+                  </div>`
+                  )
+                  .join("")
+              : nearbyData && !busUi.nearbyLoading
+                ? `<p class="hint" style="margin:4px 0">${esc(nearbyFilterQ ? `附近車站搵唔到符合「${busUi.nearbyFilter}」嘅即到路線。` : nearbyData.emptyNote || "附近巴士站暫未有實時班次。")}</p>`
+                : ""
+          }
+          ${nearbyData?.expandedRadius ? `<p class="hint" style="margin:6px 0 0">方圓 450 米內無車站，已自動擴大至 ${nearbyData.radiusMeters} 米。</p>` : ""}
+          ${nearbyData?.coverageNote ? `<p class="hint" style="margin:6px 0 0">${esc(nearbyData.coverageNote)}</p>` : ""}
+        </div>`
+      : "";
+
     return `
       <div class="card bus-card">
         <div class="gmp-sec-head">
           <h3>Nathan 香港巴士實時 ETA</h3>
           <span class="be-role-tag claire">免費官方實時</span>
         </div>
-        <p class="hint">出街臨時查車直接搜尋即睇（唔會記線）；常搭返工／放工路線先按需要記住並設自動推播。</p>
+        <p class="hint">出街一撳定位睇附近巴士即到，或直接搜指定路線（唔會自動記線）；常搭路線先儲存並設自動推播。</p>
         ${savedHtml}
-        <button type="button" class="primary" id="busToggleWizardBtn" style="width:100%;margin-top:10px">${busUi.formOpen ? "收起查車面板" : "即查巴士班次／新增常搭提醒"}</button>
+        <div class="btn-grid-2" style="margin-top:10px">
+          <button type="button" class="primary" id="busNearbyBtn" ${busUi.nearbyLoading ? "disabled" : ""}>${busUi.nearbyLoading ? "定位查詢緊…" : "附近巴士即到"}</button>
+          <button type="button" id="busToggleWizardBtn">${busUi.formOpen ? "收起查車面板" : "搜路線／設提醒"}</button>
+        </div>
         ${!pushUi.subscribed ? `<button type="button" id="busGoPushBtn" style="width:100%;margin-top:8px">去開手機通知中心提醒</button>` : ""}
         ${busUi.error ? `<p class="bad" style="margin-top:8px">${esc(busUi.error)}</p>` : ""}
         ${busUi.status ? `<p class="ok" style="margin-top:8px">${esc(busUi.status)}</p>` : ""}
+        ${nearbyBoxHtml}
         ${formHtml}
       </div>`;
   }
 
   function bindNathanCommuteBus(refresh) {
+    const fetchNearbyBuses = async () => {
+      busUi.nearbyExpanded = true;
+      busUi.nearbyLoading = true;
+      busUi.nearbyError = "";
+      refresh();
+      if (!navigator?.geolocation?.getCurrentPosition) {
+        busUi.nearbyLoading = false;
+        busUi.nearbyError = "呢個瀏覽器未支援定位，請直接用「搜路線／設提醒」。";
+        refresh();
+        return;
+      }
+      let coords = null;
+      try {
+        coords = await new Promise((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+            (err) => reject(err),
+            { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+          );
+        });
+      } catch (err) {
+        busUi.nearbyLoading = false;
+        if (err && err.code === 1) {
+          busUi.nearbyError = "定位權限未開啟，請喺 iPhone「設定 → 私隱 → 定位服務」允許取用位置。";
+        } else if (err && err.code === 3) {
+          busUi.nearbyError = "讀取 GPS 定位超時，請移到室外或再撳一次「重新定位」。";
+        } else {
+          busUi.nearbyError = "暫時讀取唔到手機定位，請再試或直接搜路線。";
+        }
+        refresh();
+        return;
+      }
+      try {
+        const q = new URLSearchParams({
+          lat: String(coords.lat),
+          lng: String(coords.lng),
+          radius: "450",
+        });
+        const data = await apiJson(`/api/bus/nearby?${q.toString()}`);
+        busUi.nearbyData = data;
+      } catch (err) {
+        busUi.nearbyError = err?.message || "查詢附近巴士實時班次失敗。";
+      } finally {
+        busUi.nearbyLoading = false;
+        refresh();
+      }
+    };
+
+    const nearbyBtn = document.getElementById("busNearbyBtn");
+    if (nearbyBtn) nearbyBtn.onclick = fetchNearbyBuses;
+    const nearbyRefreshBtn = document.getElementById("busNearbyRefreshBtn");
+    if (nearbyRefreshBtn) nearbyRefreshBtn.onclick = fetchNearbyBuses;
+    const nearbyCloseBtn = document.getElementById("busNearbyCloseBtn");
+    if (nearbyCloseBtn) {
+      nearbyCloseBtn.onclick = () => {
+        busUi.nearbyExpanded = false;
+        busUi.nearbyError = "";
+        refresh();
+      };
+    }
+    const nearbyFilterEl = document.getElementById("busNearbyFilter");
+    if (nearbyFilterEl) {
+      nearbyFilterEl.oninput = () => {
+        busUi.nearbyFilter = nearbyFilterEl.value;
+        const pos = nearbyFilterEl.selectionStart;
+        refresh();
+        const nextEl = document.getElementById("busNearbyFilter");
+        if (nextEl) {
+          nextEl.focus();
+          if (typeof pos === "number") nextEl.setSelectionRange(pos, pos);
+        }
+      };
+    }
+
     const fetchQuickStopEta = async () => {
       const dir = busUi.selectedDir;
       const stopObj = busUi.stops.find((s) => s.stopId === busUi.selectedStopId);
