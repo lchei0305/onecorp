@@ -1,4 +1,4 @@
-const CACHE = "onecorp-v104";
+const CACHE = "onecorp-v105";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -27,6 +27,7 @@ self.addEventListener("fetch", (e) => {
   if (
     u.origin !== location.origin ||
     u.pathname.startsWith("/api/") ||
+    u.pathname === "/gmail-oauth-callback.html" ||
     u.pathname === "/firebase-applet-config.json"
   ) {
     return;

@@ -6,9 +6,6 @@ import {
   createUserWithEmailAndPassword,
   sendEmailVerification,
   signOut,
-  GoogleAuthProvider,
-  signInWithPopup,
-  reauthenticateWithPopup,
 } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
 import {
   getFirestore,
@@ -96,26 +93,17 @@ const existingCloudKeys = new Set();
 const lastSyncedJson = new Map();
 const pendingTimers = new Map();
 
-// Google Workspace Gmail read-only scope (strictly in-memory token cache — never stored in localStorage/sessionStorage)
-const GMAIL_SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'];
+// Standalone Gmail read-only OAuth cache (strictly in-memory RAM — never stored in localStorage/sessionStorage)
+const GMAIL_READONLY_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+let loadedOAuthClientId = '';
 let cachedGmailAccessToken = null;
+let cachedGmailEmail = '';
 let cachedGmailTokenExpMs = 0;
 
 function clearCachedGmailToken() {
   cachedGmailAccessToken = null;
+  cachedGmailEmail = '';
   cachedGmailTokenExpMs = 0;
-}
-
-function buildGoogleGmailProvider(loginHintEmail) {
-  const provider = new GoogleAuthProvider();
-  for (const scope of GMAIL_SCOPES) {
-    provider.addScope(scope);
-  }
-  const params = { prompt: 'consent' };
-  const hint = String(loginHintEmail || '').trim();
-  if (hint) params.login_hint = hint;
-  provider.setCustomParameters(params);
-  return provider;
 }
 
 function stripUndefined(val) {
@@ -432,6 +420,7 @@ async function bootFirebase() {
   if (!cfg?.projectId || !cfg?.apiKey) {
     throw new Error('Firebase 設定未完成');
   }
+  loadedOAuthClientId = String(cfg.oAuthClientId || '').trim();
 
   firebaseApp = getApps().length ? getApp() : initializeApp(cfg);
   auth = getAuth(firebaseApp);
@@ -514,63 +503,154 @@ async function bootFirebase() {
     }
     return cachedGmailAccessToken;
   };
+  window.__onecorpGmailEmail = () => (window.__onecorpGmailToken() ? cachedGmailEmail : '');
   window.__onecorpGmailConnected = () => Boolean(window.__onecorpGmailToken());
+  window.__onecorpPendingGmailAuthUrl = '';
   window.__onecorpDisconnectGmail = () => {
     clearCachedGmailToken();
+    window.__onecorpPendingGmailAuthUrl = '';
     window.dispatchEvent(new CustomEvent('onecorp-gmail-changed', { detail: { connected: false } }));
   };
-  window.__onecorpConnectGmail = async () => {
+  window.__onecorpConnectGmail = () => {
     const curUser = auth?.currentUser || null;
-    const provider = buildGoogleGmailProvider(curUser?.email || 'alexlamchei@gmail.com');
-    let result = null;
+    if (!curUser || !curUser.emailVerified || !isAllowedEmail(curUser.email)) {
+      return Promise.reject(new Error('請先撳右上角「設定」登入 OneCorp 帳號，再連接記帳 Gmail。'));
+    }
+    if (!loadedOAuthClientId) {
+      return Promise.reject(new Error('未設定 Google OAuth Client ID。'));
+    }
+
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const state = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+    const params = new URLSearchParams({
+      client_id: loadedOAuthClientId,
+      redirect_uri: `${location.origin}/gmail-oauth-callback.html`,
+      response_type: 'token',
+      scope: GMAIL_READONLY_SCOPE,
+      prompt: 'select_account consent',
+      include_granted_scopes: 'false',
+      state,
+    });
+    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    window.__onecorpPendingGmailAuthUrl = authUrl;
+
+    // Open synchronously inside the click gesture so iOS Safari / standalone PWA does not block the popup
     try {
-      const hasGoogleProvider = Boolean(
-        curUser && Array.isArray(curUser.providerData) && curUser.providerData.some((p) => p.providerId === 'google.com')
-      );
-      if (curUser && hasGoogleProvider) {
-        try {
-          result = await reauthenticateWithPopup(curUser, provider);
-        } catch (reErr) {
-          if (reErr?.code === 'auth/popup-closed-by-user' || reErr?.code === 'auth/cancelled-popup-request') {
-            throw reErr;
-          }
-          result = await signInWithPopup(auth, provider);
+      window.open(authUrl, '_blank', 'width=520,height=680');
+    } catch {
+      // User can tap the rendered fallback link
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let pollTimer = null;
+      let timeoutTimer = null;
+
+      const cleanup = () => {
+        if (pollTimer) clearInterval(pollTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        window.removeEventListener('message', onMsg);
+        window.__onecorpPendingGmailAuthUrl = '';
+      };
+
+      const finishOk = (accessToken, expiresIn, email) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        cachedGmailAccessToken = String(accessToken || '').trim();
+        cachedGmailEmail = String(email || '').trim();
+        const ttlSec = Math.max(300, Math.min(3600, Number(expiresIn) || 3600));
+        // Subtract 2 minutes margin to avoid near-expiry calls
+        cachedGmailTokenExpMs = Date.now() + Math.max(60, ttlSec - 120) * 1000;
+        window.dispatchEvent(new CustomEvent('onecorp-gmail-changed', { detail: { connected: true, email: cachedGmailEmail } }));
+        resolve({ connected: true, email: cachedGmailEmail });
+      };
+
+      const finishErr = (msg) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(msg || '未能連接 Gmail，請再試一次。'));
+      };
+
+      const onMsg = (ev) => {
+        if (ev.origin !== location.origin) return;
+        const d = ev.data;
+        if (!d || d.type !== 'onecorp-gmail-oauth' || d.state !== state) return;
+        if (d.ok && d.accessToken) {
+          finishOk(d.accessToken, d.expiresIn, d.email);
+        } else {
+          finishErr(d.error || '未能完成 Gmail 授權。');
         }
-      } else {
-        result = await signInWithPopup(auth, provider);
-      }
-    } catch (err) {
-      const code = err?.code || '';
-      if (code === 'auth/popup-blocked') {
-        throw new Error('瀏覽器攔截咗 Google 登入彈窗，請允許彈出視窗再試一次。');
-      }
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        throw new Error('已取消 Google 授權視窗。');
-      }
-      throw new Error(formatAuthError(err));
-    }
+      };
+      window.addEventListener('message', onMsg);
 
-    const signedUser = result?.user || auth?.currentUser;
-    if (!signedUser || !isAllowedEmail(signedUser.email)) {
-      clearCachedGmailToken();
-      await signOut(auth).catch(() => {});
-      throw new Error('此網站只限授權擁有人帳號（alexlamchei@gmail.com）連接 Gmail。');
-    }
+      const registerAndPoll = async () => {
+        let idTok = '';
+        try {
+          idTok = await curUser.getIdToken(false);
+        } catch {
+          finishErr('未能讀取登入憑證，請重新登入 OneCorp 再試。');
+          return;
+        }
+        let started = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const sr = await fetch('/api/gmail/oauth/start', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idTok}`,
+              },
+              body: JSON.stringify({ state }),
+            });
+            if (sr.ok) {
+              started = true;
+              break;
+            }
+          } catch {
+            // Retry once
+          }
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        if (!started && !settled) {
+          finishErr('未能向後端登記 Gmail 授權請求，請檢查網絡再試。');
+          return;
+        }
 
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    const accessToken = credential?.accessToken || '';
-    if (!accessToken) {
-      throw new Error('未能取得 Gmail 存取權杖，請再試一次並勾選唯讀檢視 Gmail 權限。');
-    }
+        pollTimer = setInterval(async () => {
+          if (settled) return;
+          try {
+            const freshTok = await curUser.getIdToken(false).catch(() => idTok);
+            const pr = await fetch(`/api/gmail/oauth/poll?state=${encodeURIComponent(state)}`, {
+              headers: { Authorization: `Bearer ${freshTok}` },
+              cache: 'no-store',
+            });
+            if (pr.status === 404) {
+              finishErr('授權等待逾時，請重新撳連接 Gmail。');
+              return;
+            }
+            if (!pr.ok) return;
+            const pd = await pr.json().catch(() => ({}));
+            if (pd.status === 'done' && pd.accessToken) {
+              finishOk(pd.accessToken, pd.expiresIn, pd.email);
+            } else if (pd.status === 'error') {
+              finishErr(pd.error || 'Gmail 授權未能完成。');
+            }
+          } catch {
+            // Ignore transient poll errors while user is in Google auth screen
+          }
+        }, 1200);
+      };
 
-    cachedGmailAccessToken = accessToken;
-    cachedGmailTokenExpMs = Date.now() + 50 * 60 * 1000;
-    await activateVerifiedUser(signedUser);
-    window.dispatchEvent(new CustomEvent('onecorp-gmail-changed', { detail: { connected: true, email: signedUser.email || '' } }));
-    return {
-      connected: true,
-      email: signedUser.email || '',
-    };
+      timeoutTimer = setTimeout(() => {
+        finishErr('等待 Google 授權逾時（超過 2 分半鐘），請再試一次。');
+      }, 150000);
+
+      registerAndPoll();
+    });
   };
 
   window.__onecorpAuth = async (kind, email, password) => {
