@@ -11,6 +11,9 @@ const {
 } = require('../lib/us-market-calendar');
 const {
   createFinnhubLimiter,
+  clearMarketDataCaches,
+  fetchVerifiedQuotesBatch,
+  getMarketDataDiagnostics,
 } = require('../lib/market-data');
 const {
   hydrateEvelynState,
@@ -512,7 +515,99 @@ async function runTests() {
     return `limiter blocked #46 + cooled 65s on 429; PRE 0-vol VWAP=null, maxPos=${MAX_CONCURRENT_POSITIONS}`;
   });
 
-  console.log(`\nALL evelyn-short-term tests PASSED (${passed}/16)`);
+  // 17. Reset clears old 6/3 positions & stale PRE Alpaca falls back honestly to Yahoo
+  await check('Reset clears old 6/3 positions & stale PRE Alpaca fallback', async () => {
+    const srv = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    const start = srv.indexOf('function mergePaperPortfoliosSafe(');
+    const end = srv.indexOf('function shouldEvelynAutoTrade(');
+    assert(start > 0 && end > start, 'mergePaperPortfoliosSafe block located');
+    const sandbox = {};
+    vm.runInNewContext(srv.slice(start, end), sandbox);
+
+    const oldRunMs = Date.now() - 60000;
+    const old6PosServer = {
+      enabled: true,
+      style: '平衡',
+      initialCash: 30000,
+      cash: 5000,
+      positions: ['QQQ', 'GOOGL', 'MSFT', 'NVDA', 'AAPL', 'META'].map((sym) => ({ symbol: sym, shares: 5, avgCost: 100, lastPrice: 100 })),
+      trades: [{ id: 'old1', side: 'BUY', symbol: 'QQQ' }],
+      lastRunMs: oldRunMs,
+    };
+    const reset0PosClient = {
+      enabled: true,
+      style: '短線',
+      initialCash: 10000,
+      cash: 10000,
+      positions: [],
+      trades: [],
+      lastRunMs: oldRunMs - 1000, // Even if client clock lagged, forceReset must win and stamp >= Date.now()
+    };
+    const resetRes = sandbox.mergePaperPortfoliosSafe(old6PosServer, reset0PosClient, true);
+    assert.strictEqual(resetRes.serverNewer, false);
+    assert.strictEqual(resetRes.merged.positions.length, 0);
+    assert(resetRes.merged.lastRunMs > oldRunMs, 'lastRunMs bumped strictly newer than old server snapshot');
+
+    // Follow-up non-reset sync must NOT resurrect old 6 positions
+    const followUp = sandbox.mergePaperPortfoliosSafe(resetRes.merged, resetRes.merged, false);
+    assert.strictEqual(followUp.merged.positions.length, 0);
+
+    // Stale yesterday Alpaca trade in PRE (06:25 EST) falls back to fresh Yahoo pre-market bar
+    const prevKey = process.env.ALPACA_API_KEY;
+    const prevSecret = process.env.ALPACA_SECRET_KEY;
+    clearMarketDataCaches();
+    try {
+      process.env.ALPACA_API_KEY = 'PK_TEST_KEY';
+      process.env.ALPACA_SECRET_KEY = 'TEST_SECRET';
+      const nowMs = Date.parse('2026-12-23T11:25:00Z'); // 06:25 EST (PRE)
+      const preSess = getUsMarketSession(nowMs);
+      assert.strictEqual(preSess.session, 'PRE');
+      const staleTradeIso = new Date(nowMs - 14 * 3600 * 1000).toISOString();
+      const freshBarSec = Math.floor((nowMs - 60 * 1000) / 1000);
+      const mockFetch = async (url) => {
+        if (String(url).includes('data.alpaca.markets')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              QQQ: {
+                latestTrade: { p: 681.34, t: staleTradeIso, s: 10 },
+                latestQuote: { bp: 681.0, ap: 681.8, t: staleTradeIso },
+                prevDailyBar: { c: 681.34 },
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            chart: {
+              result: [{
+                meta: { previousClose: 681.34, chartPreviousClose: 681.34 },
+                timestamp: [freshBarSec],
+                indicators: { quote: [{ open: [669.5], high: [669.8], low: [669.4], close: [669.64], volume: [0] }] },
+              }],
+            },
+          }),
+        };
+      };
+      const quotes = await fetchVerifiedQuotesBatch(['QQQ'], preSess, { fetchImpl: mockFetch, nowMs });
+      assert.strictEqual(quotes.QQQ.price, 669.64);
+      assert.strictEqual(quotes.QQQ.indicativeOnly, true);
+      assert.strictEqual(quotes.QQQ.stale, false);
+      assert.strictEqual(getMarketDataDiagnostics().alpacaLastStatus, 'stale_prev_day');
+      return `reset 6->0 (lastRunMs>${oldRunMs}), PRE QQQ=$${quotes.QQQ.price} indicativeOnly=true alpacaLastStatus=stale_prev_day`;
+    } finally {
+      if (prevKey === undefined) delete process.env.ALPACA_API_KEY;
+      else process.env.ALPACA_API_KEY = prevKey;
+      if (prevSecret === undefined) delete process.env.ALPACA_SECRET_KEY;
+      else process.env.ALPACA_SECRET_KEY = prevSecret;
+      clearMarketDataCaches();
+    }
+  });
+
+  console.log(`\nALL evelyn-short-term tests PASSED (${passed}/17)`);
 }
 
 runTests().catch((err) => {

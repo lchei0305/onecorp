@@ -984,19 +984,22 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
       actionType=actionType||"watch";
       const prev=paperPortfolio||defaultPaperPortfolio();
       let forceReset=false;
+      const resetNow=Date.now();
       if(Number(act.initialCash)>=100&&!(Number(prev.initialCash)>0)){
-        paperPortfolio={...defaultPaperPortfolio(),enabled:act.enabled!==false,extendedHours:act.extendedHours!==false,style:act.style||prev.style||"平衡",initialCash:act.initialCash,cash:act.initialCash,dailyHistory:[{date:todayKey(),equity:act.initialCash}]};
+        paperPortfolio={...defaultPaperPortfolio(),enabled:act.enabled!==false,extendedHours:act.extendedHours!==false,style:act.style||prev.style||"短線",initialCash:act.initialCash,cash:act.initialCash,dailyHistory:[{date:todayKey(),equity:act.initialCash}],lastRunDate:todayKey(),lastRunAt:new Date(resetNow).toLocaleString("zh-HK"),lastRunMs:resetNow};
         forceReset=true;
       }else{
+        const isCashReset=Number(act.initialCash)>=100&&act.initialCash!==prev.initialCash;
         paperPortfolio={
           ...prev,
           ...(typeof act.enabled==="boolean"?{enabled:act.enabled}:{}),
           ...(typeof act.extendedHours==="boolean"?{extendedHours:act.extendedHours}:{}),
           ...(act.style?{style:act.style}:{}),
-          ...(Number(act.initialCash)>=100&&act.initialCash!==prev.initialCash?{initialCash:act.initialCash,cash:act.initialCash,positions:[],trades:[],dailyHistory:[{date:todayKey(),equity:act.initialCash}]}:{}),
+          ...(isCashReset?{initialCash:act.initialCash,cash:act.initialCash,positions:[],trades:[],dailyHistory:[{date:todayKey(),equity:act.initialCash}],lastRunDate:todayKey(),lastRunAt:new Date(resetNow).toLocaleString("zh-HK"),lastRunMs:resetNow}:{}),
         };
-        if(Number(act.initialCash)>=100&&act.initialCash!==prev.initialCash)forceReset=true;
+        if(isCashReset)forceReset=true;
       }
+      if(forceReset)evResetEpoch++;
       store.set("paperPortfolio",paperPortfolio);
       window.OneCorpFeatures?.syncRemindersToServer?.({forceResetPaper:forceReset}).catch(()=>{});
       syncEvelynLive({autoTradeIfDue:Boolean(paperPortfolio.enabled||act.runNow),forceRunNow:Boolean(act.runNow),forceResetPaper:forceReset,silent:!act.runNow}).catch(()=>{});
@@ -2588,7 +2591,7 @@ function calcPaperMetrics(p){
   const dayRetPct=prevEq>0?Math.round((dayPnl/prevEq)*10000)/100:0;
   return{init,cash,holdVal:Math.round(holdVal*100)/100,equity,pnl,retPct,dayPnl,dayRetPct,hasPrev};
 }
-let evLiveTimer=null,evLiveBusy=false,evAutoTradeBanner="",evLiveFollowTimer=null,evWatchRefreshFn=null,evPanelSub="positions",evDiagnostics=null,moneyShowAll=false;
+let evLiveTimer=null,evLiveBusy=false,evSkipNextPollSync=false,evResetEpoch=0,evAutoTradeBanner="",evLiveFollowTimer=null,evWatchRefreshFn=null,evPanelSub="positions",evDiagnostics=null,moneyShowAll=false;
 const CLIENT_US_HOLIDAYS=new Set(["2026-01-01","2026-01-19","2026-02-16","2026-04-03","2026-05-25","2026-06-19","2026-07-03","2026-09-07","2026-11-26","2026-12-25","2027-01-01","2027-01-18","2027-02-15","2027-03-26","2027-05-31","2027-06-18","2027-07-05","2027-09-06","2027-11-25","2027-12-24"]);
 const CLIENT_US_EARLY_CLOSES=new Set(["2026-11-27","2026-12-24","2027-07-02","2027-11-26"]);
 function addIsoDaysClient(iso,delta){
@@ -2716,6 +2719,19 @@ function paperWatchTabHtml(trackedSyms,newsItems){
   }).join(""):`<p class="hint">未有關注股票，喺下面輸入代號（例 NVDA、AAPL）。</p>`}
   <div class="row"><input id="stockCode" placeholder="股票代號 例 NVDA、AAPL"><button class="primary" id="addStock">加入關注</button></div>`;
 }
+function shortPriceSource(src){
+  const s=String(src||"").trim();
+  if(!s)return"實價";
+  if(s.includes("Yahoo 盤前"))return"Yahoo 盤前";
+  if(s.includes("Yahoo 盤後"))return"Yahoo 盤後";
+  if(s.includes("Yahoo 夜盤"))return"Yahoo 夜盤";
+  if(s.includes("Alpaca")&&s.includes("Finnhub"))return"Alpaca+FH";
+  if(s.includes("Alpaca Overnight"))return"Alpaca 夜盤";
+  if(s.includes("Alpaca"))return"Alpaca IEX";
+  if(s.includes("Yahoo"))return"Yahoo 5m";
+  if(s.includes("Finnhub"))return"Finnhub";
+  return s.replace(/（.*?）/g,"").trim().slice(0,10)||"實價";
+}
 function paperLiveStatsHtml(p,sess){
   const pm=calcPaperMetrics(p);
   const ts=calcClientTradingStats(p);
@@ -2739,6 +2755,9 @@ function paperLiveStatsHtml(p,sess){
   const diagBits=[];
   if(evDiagnostics){
     diagBits.push(evDiagnostics.alpacaEnabled?"Alpaca 已接（4 時段）":"未接 Alpaca（夜盤只監察）");
+    if(evDiagnostics.alpacaLastStatus&&String(evDiagnostics.alpacaLastStatus).startsWith("http_4")){
+      diagBits.push(`Alpaca 認證異常(${evDiagnostics.alpacaLastStatus})`);
+    }
     diagBits.push(evDiagnostics.firestoreConnected?"Firestore 持久同步":"只存本機快取");
   }
   const top3=Array.isArray(sr?.topCandidates)&&sr.topCandidates.length?sr.topCandidates:(sr?.topCandidate?[sr.topCandidate]:[]);
@@ -2747,13 +2766,12 @@ function paperLiveStatsHtml(p,sess){
 
   const positionsView=`
     ${posList.length?`
-      <table><tr><th>代號／止蝕目標</th><th>現價／來源</th><th>均價</th><th>盈虧</th></tr>
+      <table class="ev-pos-table"><tr><th>代號</th><th>現價</th><th>均價</th><th>盈虧</th></tr>
       ${posList.map(pos=>{
         const px=Number(pos.lastPrice)||Number(pos.avgCost)||0;
         const avg=Number(pos.avgCost)||0,sh=Number(pos.shares)||0;
         const upnl=(px-avg)*sh,upct=avg>0?((px-avg)/avg)*100:0;
-        const riskLine=(pos.stopLoss||pos.takeProfit)?`<span class="ev-risk-line">${pos.stopLoss?`止蝕$${fmtNum(pos.stopLoss,2)}`:""}${pos.stopLoss&&pos.takeProfit?" / ":""}${pos.takeProfit?`目標$${fmtNum(pos.takeProfit,2)}`:""}</span>`:"";
-        return`<tr><td><b>${esc(pos.symbol)}</b> <small style="color:var(--muted)">${fmtNum(sh,2)}股</small>${riskLine}</td><td><b>$${fmtNum(px,2)}</b><span class="ev-sub-chg" style="color:#94a3b8">${esc(pos.priceSource||"實價")}</span></td><td>$${fmtNum(avg,2)}</td><td class="${numCls(upnl)}"><b>${upnl>=0?"+":"-"}$${fmtNum(Math.abs(upnl),1)}</b><br><small>${upct>=0?"+":""}${upct.toFixed(1)}%</small></td></tr>`;
+        return`<tr><td><div class="ev-cell-sym"><b>${esc(pos.symbol)}</b><small>${fmtNum(sh,2)}股</small></div>${pos.stopLoss?`<span class="ev-risk-line">止 $${fmtNum(pos.stopLoss,2)}</span>`:""}${pos.takeProfit?`<span class="ev-risk-line">標 $${fmtNum(pos.takeProfit,2)}</span>`:""}</td><td><b class="ev-num">$${fmtNum(px,2)}</b><span class="ev-sub-chg">${esc(shortPriceSource(pos.priceSource||"實價"))}</span></td><td><span class="ev-num">$${fmtNum(avg,2)}</span></td><td class="${numCls(upnl)}"><b class="ev-num">${upnl>=0?"+":"-"}$${fmtNum(Math.abs(upnl),1)}</b><small class="ev-sub-chg">${upct>=0?"+":""}${upct.toFixed(1)}%</small></td></tr>`;
       }).join("")}</table>`
       :`<p class="compact-hint-row" style="margin:6px 0">${uiIcon("clock")}<span>目前空倉（現金 $${fmtNum(pm.cash,0)}）。${sess.isTradeable?"達標先自動開倉，唔會亂買。":"休市／維護暫停中。"}</span></p>`}
     ${sr?`<div class="vis-sec-card teal" style="margin:8px 0">
@@ -2780,7 +2798,7 @@ function paperLiveStatsHtml(p,sess){
       <div class="ev-metric-mini"><b>${ts.maxDd>0?`-${ts.maxDd}%`:"0.0%"}</b><small>最大回撤</small></div>
     </div>
     ${ts.sampleWarning?`<p class="hint" style="color:#fbbf24;margin:4px 0 8px">${esc(ts.sampleWarning)}</p>`:""}
-    <table style="margin-bottom:8px"><tr><th>時段</th><th>平倉</th><th>勝率</th><th>盈虧</th></tr>
+    <table class="ev-session-table" style="margin-bottom:8px"><tr><th>時段</th><th>平倉</th><th>勝率</th><th>盈虧</th></tr>
       ${[["OVERNIGHT","夜盤"],["PRE","盤前"],["REGULAR","正常盤"],["AFTER","盤後"]].map(([k,lbl])=>{
         const b=ts.bySession[k]||{closed:0,winRate:null,pnl:0};
         return`<tr><td>${lbl}</td><td>${b.closed}</td><td>${b.winRate!==null?`${b.winRate}%`:"—"}</td><td class="${numCls(b.pnl)}">${b.pnl>=0?"+":""}$${fmtNum(b.pnl,1)}</td></tr>`;
@@ -4015,10 +4033,11 @@ function bindPaperLiveInnerButtons(){
   $$("[data-delstock]").forEach(b=>b.onclick=()=>{watch.splice(+b.dataset.delstock,1);store.set("watch",watch);syncServer();doRefresh()});
 }
 async function syncEvelynLive(opts={}){
-  if(evLiveBusy)return;
+  if(evLiveBusy&&!opts.forceResetPaper)return;
   if(!paperPortfolio||!(Number(paperPortfolio.initialCash)>0))return;
   if(typeof window.__onecorpIsVerifiedOwner==="function"&&!window.__onecorpIsVerifiedOwner())return;
   evLiveBusy=true;
+  const reqEpoch=evResetEpoch;
   const refBtn=$("#evLiveRefreshBtn");
   if(refBtn)refBtn.disabled=true;
   try{
@@ -4039,6 +4058,7 @@ async function syncEvelynLive(opts={}){
     },20000);
     const data=await r.json().catch(()=>({}));
     if(!r.ok||!data.ok)return;
+    if(reqEpoch!==evResetEpoch&&!opts.forceResetPaper)return;
     if(data.diagnostics)evDiagnostics=data.diagnostics;
     if(data.portfolio&&typeof data.portfolio==="object"){
       const nextP=Object.assign(defaultPaperPortfolio(),data.portfolio);
@@ -4100,7 +4120,9 @@ async function syncEvelynLive(opts={}){
 }
 function startEvelynLivePolling(){
   if(evLiveTimer){clearInterval(evLiveTimer);evLiveTimer=null}
-  if(paperPortfolio&&Number(paperPortfolio.initialCash)>0){
+  if(evSkipNextPollSync){
+    evSkipNextPollSync=false;
+  }else if(paperPortfolio&&Number(paperPortfolio.initialCash)>0){
     syncEvelynLive({autoTradeIfDue:true,silent:true}).catch(()=>{});
   }
   evLiveTimer=setInterval(()=>{
@@ -4123,9 +4145,12 @@ function bindWatch(refresh){
     if(!Number.isFinite(amt)||amt<100){if(st)st.textContent="請輸入最少 US$100 虛擬起動資金。";return}
     if(paperPortfolio.initialCash>0&&resetBtn.dataset.armed!=="1"){
       resetBtn.dataset.armed="1";
-      resetBtn.textContent=`再撳確認重設為 US$${fmtNum(amt,0)}`;
+      resetBtn.textContent=`確認重設 US$${fmtNum(amt,0)}`;
       return;
     }
+    const resetNow=Date.now();
+    evResetEpoch++;
+    evSkipNextPollSync=true;
     paperPortfolio={
       ...defaultPaperPortfolio(),
       enabled:true,
@@ -4134,11 +4159,16 @@ function bindWatch(refresh){
       cash:Math.round(amt*100)/100,
       style,
       dailyHistory:[{date:todayKey(),equity:Math.round(amt*100)/100}],
+      lastRunDate:todayKey(),
+      lastRunAt:new Date(resetNow).toLocaleString("zh-HK"),
+      lastRunMs:resetNow,
+      lastSummary:`已重設虛擬本金 US$${fmtNum(amt,0)}（${style}），空倉待機。`,
     };
     store.set("paperPortfolio",paperPortfolio);
-    syncServer({forceResetPaper:true});
     renderAll();refresh();
-    syncEvelynLive({autoTradeIfDue:true,forceResetPaper:true,silent:false}).catch(()=>{});
+    Promise.resolve(syncServer({forceResetPaper:true})).finally(()=>{
+      syncEvelynLive({autoTradeIfDue:true,forceResetPaper:true,silent:false}).catch(()=>{});
+    });
   };
   const styleBtn=$("#evPaperStyleBtn");
   if(styleBtn)styleBtn.onclick=()=>{
@@ -4574,8 +4604,8 @@ function renderTools(){
   }
   else if(toolTab==="invest"){
     const subBar=`<div class="person-tabs" style="margin-bottom:12px">
-      <button type="button" data-invsub="watch" class="${investSub==="watch"?"on":""}">Evelyn 模擬倉與關注股</button>
-      <button type="button" data-invsub="breakeven" class="${investSub==="breakeven"?"on":""}">持股解套與到價提醒</button>
+      <button type="button" data-invsub="watch" class="${investSub==="watch"?"on":""}">Evelyn 模擬倉</button>
+      <button type="button" data-invsub="breakeven" class="${investSub==="breakeven"?"on":""}">持股解套提醒</button>
     </div>`;
     if(investSub==="breakeven"){
       body.innerHTML=subBar+breakevenHtml();

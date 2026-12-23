@@ -2901,3 +2901,35 @@ html{touch-action:manipulation}
 .ledger-raw{margin-top:6px;font-size:12px;color:#94a3b8}
 .ledger-raw summary{cursor:pointer;color:#cbd5e1;font-weight:600;user-select:none}
 .ledger-raw div{margin-top:5px;padding:7px 9px;border-radius:8px;background:rgba(15,23,42,.55);border:1px solid rgba(148,163,184,.18);white-space:pre-wrap;word-break:break-word;line-height:1.45;color:#cbd5e1}
+
+/* ---- 排版整齊度優化：防止字詞拆行與文字突出按鈕框外（保留原有色系、字體、版面與導航）---- */
+button,a.btn,.file-btn{box-sizing:border-box;max-width:100%;overflow:hidden}
+.btn-grid-2 button,.btn-grid-2 a.btn,.btn-grid-2 .file-btn,.btn-grid-3 button,.export-row button,.row button,.row a.btn,.pager button{white-space:normal;word-break:keep-all;overflow-wrap:break-word;line-height:1.28;padding:9px 8px;font-size:clamp(12.5px,3.3vw,14px);text-align:center}
+.task-actions .task-del-btn{white-space:nowrap}
+.person-tabs button{padding:9px 5px;font-size:clamp(12px,3.2vw,14px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tabs button,.chip,.compact-btn,.settings-pill,.mini-btn,.ev-live-refresh,.ev-session-badge,.ledger-tag,.be-role-tag,.gmail-state-pill,.ev-session-tag{white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.stat span,.glance-k,.glance-v,.glance-sub{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stat span{font-size:clamp(11px,2.8vw,12px)}
+th{white-space:nowrap;word-break:keep-all;overflow-wrap:normal}
+td{word-break:keep-all;overflow-wrap:break-word}
+details.conv summary{word-break:keep-all;overflow-wrap:break-word;line-height:1.4}
+
+.ev-pos-table,.ev-session-table{display:table;width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.ev-pos-table th,.ev-pos-table td,.ev-session-table th,.ev-session-table td{padding:9px 4px;vertical-align:top}
+.ev-pos-table th:nth-child(1){width:31%}.ev-pos-table th:nth-child(2){width:27%}.ev-pos-table th:nth-child(3){width:20%}.ev-pos-table th:nth-child(4),.ev-pos-table td:nth-child(4){width:22%;text-align:right}
+.ev-session-table th:nth-child(1){width:26%}.ev-session-table th:nth-child(2),.ev-session-table td:nth-child(2){width:18%;text-align:center}.ev-session-table th:nth-child(3),.ev-session-table td:nth-child(3){width:24%;text-align:center}.ev-session-table th:nth-child(4),.ev-session-table td:nth-child(4){width:32%;text-align:right}
+.ev-cell-sym{display:flex;align-items:baseline;gap:4px;flex-wrap:wrap;line-height:1.25}
+.ev-cell-sym b{white-space:nowrap}
+.ev-cell-sym small{color:var(--muted);font-size:11px;white-space:nowrap}
+.ev-risk-line{display:block;font-size:11px;color:#94a3b8;line-height:1.35;white-space:nowrap}
+.ev-num{display:block;white-space:nowrap;font-variant-numeric:tabular-nums;line-height:1.3}
+.ev-pos-table .ev-sub-chg{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;font-weight:600}
+.ev-pos-table td:nth-child(2) .ev-sub-chg{color:#94a3b8}
+.ev-metrics-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0}
+.ev-metric-mini{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:9px 6px;text-align:center;min-width:0}
+.ev-metric-mini b{display:block;font-size:15px;font-weight:800;color:var(--teal);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.ev-metric-mini small{display:block;font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev-cb-banner{padding:8px 10px;margin:6px 0;border-radius:10px;background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.38);color:#fecaca;font-size:12px;line-height:1.45}
+.ev-signal-card{padding:8px 10px;margin-top:6px;border-radius:10px;background:rgba(15,23,42,.55);border:1px solid var(--border)}
+.ev-signal-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ev-signal-meta{font-size:12px;color:#94a3b8;margin-top:4px;line-height:1.4;word-break:keep-all}
