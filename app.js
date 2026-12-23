@@ -728,6 +728,7 @@ const UI_SVG_PATHS={
   tag:'<path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/>',
   pin:'<circle cx="12" cy="10" r="3"/><path d="M12 2a8 8 0 0 0-8 8c0 5.5 8 12 8 12s8-6.5 8-12a8 8 0 0 0-8-8z"/>',
   bar:'<line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="6"/><line x1="18" y1="20" x2="18" y2="9"/>',
+  mail:'<rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/>',
 };
 function uiIcon(name,cls=""){
   const p=UI_SVG_PATHS[name]||UI_SVG_PATHS.pin;
@@ -3136,7 +3137,9 @@ function moneyHtml(){
      <div class="stat"><b class="amt-out">-${fmtStatAmt(mFlow.expense)}</b><span>${curMonthShort}開支</span></div>
      <div class="stat"><b style="color:${mFlow.net>=0?"#5eead4":"#fca5a5"}">${mFlow.net>=0?"+":"-"}${fmtStatAmt(mFlow.net)}</b><span>本月淨額</span></div>
    </div>
-   <p class="hint">自動接收八達通、AlipayHK、PayMe 同銀行轉賬草稿；同時支援隨時手動記帳同修改每筆金額、項目及收支類型。</p>
+   <p class="hint">自動接收 Gmail（PayMe／AlipayHK／銀行）、八達通同捷徑草稿；同時支援隨時手動記帳同修改每筆金額、項目及收支類型。</p>
+
+   ${gmailLedgerCardHtml()}
 
    <div class="subcard">
      <h4 style="margin:0 0 10px">手動記帳 ／ 補記其他日子</h4>
@@ -3231,8 +3234,146 @@ function moneyHtml(){
      </div>`;}).join("")||'<p class="hint">呢個篩選暫未有入帳記錄。</p>'}
 
    <div class="attention-box"><b>每晚對數提醒 21:00</b><br><small>未確認草稿 ${drafts.length} 筆；疑似重複 ${drafts.filter(d=>d.status==="疑似重複").length} 筆。</small></div></div>`}
+function googleSignInButtonHtml(label,id){
+  return`<button type="button" class="gsi-material-button" id="${id}">
+    <span class="gsi-material-button-icon" aria-hidden="true">
+      <svg viewBox="0 0 48 48" width="18" height="18" style="display:block">
+        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+      </svg>
+    </span>
+    <span class="gsi-material-button-contents">${esc(label)}</span>
+  </button>`;
+}
+let gmailSyncBusy=false;
+let gmailSyncNote="";
+function getKnownGmailIds(){
+  const set=new Set();
+  for(const d of drafts)if(d?.gmailMsgId)set.add(String(d.gmailMsgId));
+  for(const e of expenses)if(e?.gmailMsgId)set.add(String(e.gmailMsgId));
+  const seen=Array.isArray(pushPrefs?.gmailSeenIds)?pushPrefs.gmailSeenIds:[];
+  for(const id of seen)if(id)set.add(String(id));
+  return Array.from(set).slice(-160);
+}
+function rememberGmailSeenId(mid){
+  if(!mid)return;
+  const prev=Array.isArray(pushPrefs?.gmailSeenIds)?pushPrefs.gmailSeenIds:[];
+  if(prev.includes(String(mid)))return;
+  pushPrefs={...(pushPrefs&&typeof pushPrefs==="object"?pushPrefs:{}),gmailSeenIds:[...prev,String(mid)].slice(-140)};
+  store.set("pushPrefs",pushPrefs);
+}
+function gmailLedgerCardHtml(){
+  const connected=Boolean(window.__onecorpGmailConnected&&window.__onecorpGmailConnected());
+  return`<div class="subcard gmail-sync-card">
+    <div class="gmp-sec-head" style="margin-bottom:6px">
+      <h4 style="margin:0;display:flex;align-items:center;gap:6px">${uiIcon("mail","ui-ic-inline")}Gmail 自動記帳</h4>
+      <span class="gmail-state-pill ${connected?"on":""}">${connected?"已連接（唯讀）":"未連接"}</span>
+    </div>
+    ${connected
+      ?`<p class="hint" style="margin:0 0 8px">只定向掃描 PayMe、AlipayHK 及銀行付款電郵，自動略過錢包增值及重複紀錄；憑證僅暫存本機記憶體。</p>
+        <div class="btn-grid-2">
+          <button type="button" class="primary" id="gmailSyncNowBtn" ${gmailSyncBusy?"disabled":""}>${gmailSyncBusy?"掃描緊 Gmail…":"掃描近 14 日付款"}</button>
+          <button type="button" id="gmailDisconnectBtn" ${gmailSyncBusy?"disabled":""}>斷開連接</button>
+        </div>`
+      :`<p class="hint" style="margin:0 0 8px">連接你嘅 Gmail（純唯讀），Marcus 會自動撈取 PayMe、AlipayHK 同香港銀行付款電郵並略過增值，唔會讀取或儲存其他私人信件。</p>
+        ${googleSignInButtonHtml(gmailSyncBusy?"連接緊 Gmail…":"使用 Google 連接 Gmail 自動記帳","gmailConnectBtn")}`}
+    ${gmailSyncNote?`<p class="hint gmail-sync-note" style="margin:8px 0 0">${esc(gmailSyncNote)}</p>`:""}
+  </div>`;
+}
+async function syncGmailPayments(opts={}){
+  if(gmailSyncBusy)return;
+  const gToken=window.__onecorpGmailToken?window.__onecorpGmailToken():"";
+  if(!gToken){
+    gmailSyncNote="未連接 Gmail 唯讀授權，請先撳上方 Google 按鈕連接。";
+    if(typeof opts.onDone==="function")opts.onDone();
+    return;
+  }
+  gmailSyncBusy=true;
+  gmailSyncNote="正在向 Gmail 掃描最新付款通知（只查付款電郵）…";
+  if(typeof opts.onDone==="function")opts.onDone();
+  try{
+    const headers={"Content-Type":"application/json","x-gmail-access-token":gToken};
+    if(window.__onecorpIdToken){
+      const idTok=await window.__onecorpIdToken(false);
+      if(idTok)headers.Authorization="Bearer "+idTok;
+    }
+    const r=await fetchWithTimeout("/api/gmail/sync-payments",{
+      method:"POST",
+      headers,
+      body:JSON.stringify({days:Number(opts.days)||14,maxResults:25,knownGmailIds:getKnownGmailIds()}),
+    },25000);
+    const data=await r.json().catch(()=>({}));
+    if(r.status===401||data.reauth){
+      window.__onecorpDisconnectGmail?.();
+      gmailSyncNote=data.error||"Gmail 授權已過期，請重新撳 Google 按鈕連接。";
+      return;
+    }
+    if(!r.ok||!data.ok){
+      gmailSyncNote=data.error||"掃描 Gmail 失敗，請稍後再試。";
+      return;
+    }
+    const incoming=Array.isArray(data.items)?data.items:[];
+    let added=0,dups=0;
+    const seenIds=new Set(Array.isArray(pushPrefs?.gmailSeenIds)?pushPrefs.gmailSeenIds:[]);
+    for(const item of incoming){
+      const mid=String(item.gmailMsgId||"");
+      const k=txnKind(item);
+      const isDup=[...drafts,...expenses].some(x=>
+        (mid&&x.gmailMsgId&&String(x.gmailMsgId)===mid)||
+        (Math.abs(Number(x.amount)-Number(item.amount))<0.01&&txnKind(x)===k&&Math.abs((x.at||0)-(item.at||0))<15*60*1000)
+      );
+      if(mid)seenIds.add(mid);
+      if(isDup){dups++;continue}
+      drafts.unshift(item);
+      added++;
+    }
+    if(added>0){
+      drafts.sort((a,b)=>(b.at||0)-(a.at||0));
+      store.set("drafts",drafts);
+    }
+    if(seenIds.size){
+      pushPrefs={...(pushPrefs&&typeof pushPrefs==="object"?pushPrefs:{}),gmailSeenIds:Array.from(seenIds).slice(-140)};
+      store.set("pushPrefs",pushPrefs);
+    }
+    const notes=[];
+    notes.push(added>0?`新增 ${added} 筆付款草稿`:"未發現未記嘅新付款");
+    if(data.skippedTopups>0)notes.push(`已自動略過 ${data.skippedTopups} 筆錢包增值`);
+    if((data.skippedKnown||0)+dups>0)notes.push(`略過 ${(data.skippedKnown||0)+dups} 筆已記過項目`);
+    gmailSyncNote=`掃描完成（檢查 ${data.scanned||0} 封付款電郵）：${notes.join("，")}。`;
+    renderAll();
+  }catch(e){
+    gmailSyncNote=`掃描 Gmail 時發生錯誤：${e?.message||"連線逾時，請稍後再試"}`;
+  }finally{
+    gmailSyncBusy=false;
+    if(typeof opts.onDone==="function")opts.onDone();
+  }
+}
 function bindMoney(refresh){
   if(window.OneCorpFeatures?.bindPullPendingButton)window.OneCorpFeatures.bindPullPendingButton("pullPendingBtn");
+  const gcBtn=$("#gmailConnectBtn");
+  if(gcBtn)gcBtn.onclick=async()=>{
+    if(!window.__onecorpConnectGmail){gmailSyncNote="Firebase 認證尚未就緒，請稍後再試。";refresh();return}
+    gmailSyncBusy=true;gmailSyncNote="正在開啟 Google 安全授權視窗…";refresh();
+    try{
+      await window.__onecorpConnectGmail();
+      gmailSyncBusy=false;
+      await syncGmailPayments({days:14,onDone:refresh});
+    }catch(e){
+      gmailSyncBusy=false;
+      gmailSyncNote=e?.message||"無法連接 Gmail，請再試一次。";
+      refresh();
+    }
+  };
+  const gsBtn=$("#gmailSyncNowBtn");
+  if(gsBtn)gsBtn.onclick=()=>syncGmailPayments({days:14,onDone:refresh});
+  const gdBtn=$("#gmailDisconnectBtn");
+  if(gdBtn)gdBtn.onclick=()=>{
+    window.__onecorpDisconnectGmail?.();
+    gmailSyncNote="已中斷 Gmail 連線並清除記憶體中的臨時憑證。";
+    refresh();
+  };
   const mkE=$("#mkExpBtn"),mkI=$("#mkIncBtn");
   if(mkE)mkE.onclick=()=>{manualTxnKind="expense";refresh()};
   if(mkI)mkI.onclick=()=>{manualTxnKind="income";refresh()};
@@ -3346,6 +3487,8 @@ function bindMoney(refresh){
     store.set("drafts",drafts);store.set("expenses",expenses);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderAll();refresh()});
   $$("[data-drop]").forEach(b=>b.onclick=()=>{
     if(String(editingDraftId)===String(b.dataset.drop))editingDraftId=null;
+    const dropped=drafts.find(d=>d.id==b.dataset.drop);
+    if(dropped?.gmailMsgId)rememberGmailSeenId(dropped.gmailMsgId);
     drafts=drafts.filter(d=>d.id!=b.dataset.drop);store.set("drafts",drafts);renderAll();refresh()});
   $$("[data-mfilter]").forEach(b=>b.onclick=()=>{moneyFilter=b.dataset.mfilter;editingExpId=null;refresh()});
   $$("[data-edit-exp]").forEach(b=>b.onclick=()=>{
@@ -4136,7 +4279,8 @@ function renderSettings(){
    <div class="card"><h3>帳號與雲端同步</h3><p id="authState" class="hint">${window.__onecorpUser?(window.__onecorpUser.verified?`已登入：${esc(window.__onecorpUser.email||window.__onecorpUser.uid)}，資料同步 Firestore。`:`已登入 ${esc(window.__onecorpUser.email||"")}，請先去收件箱撳驗證連結，再撳「登入」完成啟用。`):window.__onecorpAuth?"已鎖定只限擁有人帳號登入：未登入時資料存本機，驗證登入後同步 Firestore 並啟用後端服務。":"未接 Firebase：本機模式，資料存呢部裝置。接好 Auth／Firestore 後雲端同步。"}</p>
     <input id="email" type="email" placeholder="Email" autocomplete="email" value="${esc(window.__onecorpUser?.email||"")}">
     <input id="password" type="password" placeholder="密碼" autocomplete="current-password">
-    <div class="btn-grid-3"><button id="loginBtn" class="primary">登入</button><button id="registerBtn">註冊</button><button id="logoutBtn">登出</button></div></div>
+    <div class="btn-grid-3"><button id="loginBtn" class="primary">登入</button><button id="registerBtn">註冊</button><button id="logoutBtn">登出</button></div>
+    <div style="margin-top:10px">${googleSignInButtonHtml(window.__onecorpGmailConnected?.()?"重新授權 Google 並連接 Gmail":"使用 Google 登入並連接 Gmail","googleLoginSettingsBtn")}</div></div>
 
    ${pushCard}
 
@@ -4310,6 +4454,21 @@ function renderSettings(){
       catch(e){if(st)st.textContent="登入／註冊錯誤："+e.message;return}}
     if($("#authState"))$("#authState").textContent="未接 Firebase Auth，而家係本機模式。"};
   $("#loginBtn").onclick=()=>auth("login");$("#registerBtn").onclick=()=>auth("register");$("#logoutBtn").onclick=()=>auth("logout");
+  const gSetBtn=$("#googleLoginSettingsBtn");
+  if(gSetBtn)gSetBtn.onclick=async()=>{
+    const st=$("#authState");
+    if(!window.__onecorpConnectGmail){if(st)st.textContent="Firebase 認證尚未就緒，請稍後再試。";return}
+    gSetBtn.disabled=true;
+    if(st)st.textContent="正在開啟 Google 授權視窗…";
+    try{
+      const res=await window.__onecorpConnectGmail();
+      if(st)st.textContent=`已用 Google 登入並連接 Gmail（唯讀）：${res?.email||""}，可去 Marcus 帳本一鍵掃描付款電郵。`;
+      renderSettings();
+    }catch(e){
+      if(st)st.textContent="Google 連接錯誤："+(e?.message||"請再試一次");
+      gSetBtn.disabled=false;
+    }
+  };
 }
 
 function showView(viewName){

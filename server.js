@@ -3129,10 +3129,15 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
   const amountRaw = body.amount !== undefined && body.amount !== null && body.amount !== ''
     ? Number(String(body.amount).replace(/[^\d.-]/g, ''))
     : NaN;
+  const amountAbs = Number.isFinite(amountRaw) ? Math.abs(amountRaw) : NaN;
   const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
   const mimeType = typeof body.mimeType === 'string' && /^image\/(png|jpeg|jpg|webp|heic)$/i.test(body.mimeType)
     ? body.mimeType
     : 'image/jpeg';
+
+  if (Number.isFinite(amountRaw) && amountAbs === 0 && !text && !imageBase64) {
+    return res.json({ ok: true, ignored: true, reason: '零元入閘／無收費交易，已自動略過。' });
+  }
 
   let parsed = null;
   let textParsed = null;
@@ -3148,12 +3153,12 @@ app.post('/api/shortcut/intake', requireShortcutToken, async (req, res) => {
   if (!textParsed && textCandidates.length > 1 && text) {
     textParsed = parseHkPaymentText(text, source);
   }
-  const hasAmountRaw = Number.isFinite(amountRaw) && amountRaw > 0;
+  const hasAmountRaw = Number.isFinite(amountAbs) && amountAbs > 0;
   let overrideReason = '';
 
   // Priority 1: Direct structured Apple Pay / Octopus fields — unless text contains an explicit contradicting amount
   if (hasAmountRaw) {
-    const roundedRaw = Math.round(amountRaw * 100) / 100;
+    const roundedRaw = Math.round(amountAbs * 100) / 100;
     if (textParsed && !textParsed.ignore && textParsed.amountExplicit && textParsed.amount > 0 && Math.abs(textParsed.amount - roundedRaw) >= 0.01) {
       parsed = textParsed;
       overrideReason = `text_explicit_overrode_amount(${roundedRaw}->${textParsed.amount})`;
@@ -3455,6 +3460,229 @@ app.post('/api/shortcut/ack', requireFirebaseAuth, (req, res) => {
   }
   writeRuntimeJson('pending.json', pending);
   return res.json({ ok: true });
+});
+
+/* ---- 4b. Gmail Read-Only Payment Receipt Scanner (Client-Side OAuth Token, Never Stored) ---- */
+function decodeGmailBase64Url(str) {
+  const s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!s) return '';
+  try {
+    return Buffer.from(s, 'base64').toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function stripEmailHtml(html) {
+  return String(html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|tr|li|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function extractGmailPlainBody(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  let plain = '';
+  let html = '';
+  const walk = (part) => {
+    if (!part || typeof part !== 'object') return;
+    const mime = String(part.mimeType || '').toLowerCase();
+    if (part.body && part.body.data) {
+      if (mime === 'text/plain' && !plain) {
+        plain = decodeGmailBase64Url(part.body.data);
+      } else if (mime === 'text/html' && !html) {
+        html = decodeGmailBase64Url(part.body.data);
+      }
+    }
+    if (Array.isArray(part.parts)) {
+      for (const child of part.parts) walk(child);
+    }
+  };
+  walk(payload);
+  const chosen = plain.trim() || stripEmailHtml(html);
+  return chosen.slice(0, 3500);
+}
+
+app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
+  const gmailToken = String(req.headers['x-gmail-access-token'] || '').trim();
+  if (!gmailToken) {
+    return res.status(401).json({
+      ok: false,
+      reauth: true,
+      error: '未連接 Gmail 唯讀授權，請先撳「連接 Gmail」。',
+    });
+  }
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const days = Math.max(1, Math.min(30, Number(body.days) || 14));
+  const maxMessages = Math.max(5, Math.min(30, Number(body.maxResults) || 25));
+  const knownIds = new Set(Array.isArray(body.knownGmailIds) ? body.knownGmailIds.map(String) : []);
+
+  // Strictly scoped read-only search query targeting Hong Kong payment / banking alerts only
+  const query = [
+    `newer_than:${days}d`,
+    '(from:payme OR from:hsbc OR from:hangseng OR from:bochk OR from:alipay OR from:octopus OR from:sc.com OR from:citibank OR from:mox OR from:za.group OR from:dbs OR subject:("你已付款" OR "你已向" OR "過數" OR "付款通知" OR "交易通知" OR "PayMe" OR "AlipayHK" OR "轉數快" OR "FPS" OR "Octopus"))',
+    '-category:promotions',
+    '-category:social',
+  ].join(' ');
+
+  try {
+    const listUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxMessages}&q=${encodeURIComponent(query)}`;
+    const listRes = await fetch(listUrl, {
+      headers: { Authorization: `Bearer ${gmailToken}` },
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (listRes.status === 401 || listRes.status === 403) {
+      return res.status(401).json({
+        ok: false,
+        reauth: true,
+        error: 'Gmail 授權已過期或未授權唯讀權限，請重新撳「連接 Gmail」。',
+      });
+    }
+    if (!listRes.ok) {
+      const errTxt = await listRes.text().catch(() => '');
+      return res.status(502).json({
+        ok: false,
+        error: `讀取 Gmail 失敗（${listRes.status}）${errTxt ? '：' + errTxt.slice(0, 120) : ''}`,
+      });
+    }
+
+    const listData = await listRes.json().catch(() => ({}));
+    const msgRefs = Array.isArray(listData.messages) ? listData.messages : [];
+    if (!msgRefs.length) {
+      return res.json({
+        ok: true,
+        scanned: 0,
+        skippedKnown: 0,
+        skippedTopups: 0,
+        skippedNonPayment: 0,
+        items: [],
+      });
+    }
+
+    const toFetch = [];
+    let skippedKnown = 0;
+    for (const m of msgRefs) {
+      const mid = String(m?.id || '');
+      if (!mid) continue;
+      if (knownIds.has(mid)) {
+        skippedKnown++;
+        continue;
+      }
+      toFetch.push(mid);
+    }
+
+    const items = [];
+    let skippedTopups = 0;
+    let skippedNonPayment = 0;
+
+    // Fetch up to 18 new payment-candidate emails in small concurrent batches
+    const batchSize = 6;
+    const limited = toFetch.slice(0, 18);
+    for (let i = 0; i < limited.length; i += batchSize) {
+      const chunk = limited.slice(i, i + batchSize);
+      const fetched = await Promise.allSettled(
+        chunk.map(async (mid) => {
+          const msgRes = await fetch(
+            `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(mid)}?format=full`,
+            {
+              headers: { Authorization: `Bearer ${gmailToken}` },
+              signal: AbortSignal.timeout(10000),
+            }
+          );
+          if (!msgRes.ok) return null;
+          return msgRes.json().catch(() => null);
+        })
+      );
+
+      for (const r of fetched) {
+        if (r.status !== 'fulfilled' || !r.value) continue;
+        const msg = r.value;
+        const headers = Array.isArray(msg?.payload?.headers) ? msg.payload.headers : [];
+        const getHdr = (name) => {
+          const hit = headers.find((h) => String(h?.name || '').toLowerCase() === name.toLowerCase());
+          return String(hit?.value || '').trim();
+        };
+        const subject = getHdr('Subject');
+        const from = getHdr('From');
+        const snippet = String(msg.snippet || '').trim();
+        const bodyText = extractGmailPlainBody(msg.payload);
+        const combined = [from, subject, bodyText || snippet].filter(Boolean).join('\n').slice(0, 3200);
+        if (!combined) {
+          skippedNonPayment++;
+          continue;
+        }
+
+        const isPayMeSender = /payme/i.test(from) || /payme/i.test(subject);
+        const isAlipaySender = /alipay/i.test(from) || /alipayhk/i.test(subject);
+        const isOctopusSender = /octopus|八達通/i.test(from) || /octopus|八達通/i.test(subject);
+        const srcHint = isPayMeSender
+          ? 'PayMe (Gmail)'
+          : isAlipaySender
+            ? 'AlipayHK (Gmail)'
+            : isOctopusSender
+              ? '八達通 (Gmail)'
+              : 'Gmail 付款';
+
+        const parsed = parseHkPaymentText(combined, srcHint);
+        if (!parsed) {
+          skippedNonPayment++;
+          continue;
+        }
+        if (parsed.ignore) {
+          skippedTopups++;
+          continue;
+        }
+        if (!(parsed.amount > 0)) {
+          skippedNonPayment++;
+          continue;
+        }
+
+        const atMs = Number(msg.internalDate) || Date.now();
+        const kind = parsed.refund ? 'refund' : (parsed.kind === 'income' ? 'income' : 'expense');
+        items.push({
+          id: `gm-${msg.id}`,
+          gmailMsgId: String(msg.id),
+          amount: Math.round(Number(parsed.amount) * 100) / 100,
+          merchant: String(parsed.merchant || 'Gmail 付款').slice(0, 60),
+          source: String(parsed.source || srcHint).slice(0, 36),
+          kind,
+          refund: Boolean(parsed.refund),
+          at: atMs,
+          status: parsed.refund ? '退款待確認' : kind === 'income' ? '收入待確認' : 'Gmail 待確認',
+          raw: `${subject}${snippet ? '｜' + snippet : ''}`.slice(0, 260),
+        });
+      }
+    }
+
+    items.sort((a, b) => (b.at || 0) - (a.at || 0));
+    return res.json({
+      ok: true,
+      scanned: limited.length,
+      skippedKnown,
+      skippedTopups,
+      skippedNonPayment,
+      items,
+    });
+  } catch (err) {
+    console.error('Gmail sync-payments error:', err?.message || err);
+    return res.status(500).json({
+      ok: false,
+      error: `掃描 Gmail 失敗：${err?.message || '請稍後再試'}`,
+    });
+  }
 });
 
 /* ---- 5. Web Push Notifications + Free Cron Wake Endpoint ---- */
@@ -6234,6 +6462,7 @@ function loadPublicFirebaseConfig() {
       storageBucket: String(parsed.storageBucket || ''),
       messagingSenderId: String(parsed.messagingSenderId || ''),
       measurementId: String(parsed.measurementId || ''),
+      oAuthClientId: String(parsed.oAuthClientId || ''),
     };
   } catch {
     return null;

@@ -6,6 +6,9 @@ import {
   createUserWithEmailAndPassword,
   sendEmailVerification,
   signOut,
+  GoogleAuthProvider,
+  signInWithPopup,
+  reauthenticateWithPopup,
 } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
 import {
   getFirestore,
@@ -92,6 +95,28 @@ let activeUid = null;
 const existingCloudKeys = new Set();
 const lastSyncedJson = new Map();
 const pendingTimers = new Map();
+
+// Google Workspace Gmail read-only scope (strictly in-memory token cache — never stored in localStorage/sessionStorage)
+const GMAIL_SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'];
+let cachedGmailAccessToken = null;
+let cachedGmailTokenExpMs = 0;
+
+function clearCachedGmailToken() {
+  cachedGmailAccessToken = null;
+  cachedGmailTokenExpMs = 0;
+}
+
+function buildGoogleGmailProvider(loginHintEmail) {
+  const provider = new GoogleAuthProvider();
+  for (const scope of GMAIL_SCOPES) {
+    provider.addScope(scope);
+  }
+  const params = { prompt: 'consent' };
+  const hint = String(loginHintEmail || '').trim();
+  if (hint) params.login_hint = hint;
+  provider.setCustomParameters(params);
+  return provider;
+}
 
 function stripUndefined(val) {
   if (val === undefined) return null;
@@ -458,11 +483,79 @@ async function bootFirebase() {
     }
   }
 
+  window.__onecorpGmailToken = () => {
+    if (!cachedGmailAccessToken || Date.now() >= cachedGmailTokenExpMs) {
+      clearCachedGmailToken();
+      return '';
+    }
+    return cachedGmailAccessToken;
+  };
+  window.__onecorpGmailConnected = () => Boolean(window.__onecorpGmailToken());
+  window.__onecorpDisconnectGmail = () => {
+    clearCachedGmailToken();
+    window.dispatchEvent(new CustomEvent('onecorp-gmail-changed', { detail: { connected: false } }));
+  };
+  window.__onecorpConnectGmail = async () => {
+    const curUser = auth?.currentUser || null;
+    const provider = buildGoogleGmailProvider(curUser?.email || 'alexlamchei@gmail.com');
+    let result = null;
+    try {
+      const hasGoogleProvider = Boolean(
+        curUser && Array.isArray(curUser.providerData) && curUser.providerData.some((p) => p.providerId === 'google.com')
+      );
+      if (curUser && hasGoogleProvider) {
+        try {
+          result = await reauthenticateWithPopup(curUser, provider);
+        } catch (reErr) {
+          if (reErr?.code === 'auth/popup-closed-by-user' || reErr?.code === 'auth/cancelled-popup-request') {
+            throw reErr;
+          }
+          result = await signInWithPopup(auth, provider);
+        }
+      } else {
+        result = await signInWithPopup(auth, provider);
+      }
+    } catch (err) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-blocked') {
+        throw new Error('瀏覽器攔截咗 Google 登入彈窗，請允許彈出視窗再試一次。');
+      }
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        throw new Error('已取消 Google 授權視窗。');
+      }
+      throw new Error(formatAuthError(err));
+    }
+
+    const signedUser = result?.user || auth?.currentUser;
+    if (!signedUser || !isAllowedEmail(signedUser.email)) {
+      clearCachedGmailToken();
+      await signOut(auth).catch(() => {});
+      throw new Error('此網站只限授權擁有人帳號（alexlamchei@gmail.com）連接 Gmail。');
+    }
+
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const accessToken = credential?.accessToken || '';
+    if (!accessToken) {
+      throw new Error('未能取得 Gmail 存取權杖，請再試一次並勾選唯讀檢視 Gmail 權限。');
+    }
+
+    cachedGmailAccessToken = accessToken;
+    cachedGmailTokenExpMs = Date.now() + 50 * 60 * 1000;
+    await activateVerifiedUser(signedUser);
+    window.dispatchEvent(new CustomEvent('onecorp-gmail-changed', { detail: { connected: true, email: signedUser.email || '' } }));
+    return {
+      connected: true,
+      email: signedUser.email || '',
+    };
+  };
+
   window.__onecorpAuth = async (kind, email, password) => {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPassword = String(password || '');
 
     if (kind === 'logout') {
+      clearCachedGmailToken();
+      window.dispatchEvent(new CustomEvent('onecorp-gmail-changed', { detail: { connected: false } }));
       await signOut(auth);
       return { signedIn: false };
     }
@@ -517,9 +610,11 @@ async function bootFirebase() {
 
     if (!user) {
       activeUid = null;
+      clearCachedGmailToken();
       existingCloudKeys.clear();
       lastSyncedJson.clear();
       updateAuthUI(null);
+      window.dispatchEvent(new CustomEvent('onecorp-gmail-changed', { detail: { connected: false } }));
       return;
     }
 
