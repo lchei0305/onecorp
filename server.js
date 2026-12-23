@@ -533,7 +533,7 @@ function cleanHkMerchant(raw, fallback) {
     .replace(/[。.,;:\s]+$/, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!s) return fallback || '未識別商戶';
+  if (!s || /^(?:HKD|HK\$|USD|US\$|RMB|CNY|港幣|港元|\$)?\s*[\d,.\-\s]+$/i.test(s)) return fallback || '未識別商戶';
   return s.slice(0, 60);
 }
 
@@ -552,8 +552,8 @@ function extractHkAmount(t, opts) {
     const val = Number(verbAmt[1].replace(/,/g, ''));
     if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: true };
   }
-  // 3) First currency match on a non-promo line (skipping rewards/cashback/referral banners)
-  const promoLineRe = /優惠|推薦|回贈|禮券|賺取|現金券|最高|高達|可獲|送您|迎新|獎賞|promo|reward|cashback|rebate|referral|up\s*to/i;
+  // 3) First currency match on a non-promo line (skipping rewards/cashback/referral/benefits banners)
+  const promoLineRe = /優惠|推薦|回贈|禮券|賺取|現金券|最高|高達|可獲|送您|迎新|獎賞|權益|保額|保障|信用額|新增.{0,6}權益|升級.{0,6}權益|promo|reward|cashback|rebate|referral|up\s*to|credit\s*limit|coverage/i;
   const currencyRe = allowLooseDollar
     ? /(?:HKD|HK\$|港幣|\$)\s*([\d,]+\.?\d*)/i
     : /(?:HKD|HK\$|港幣)\s*([\d,]+\.?\d*)/i;
@@ -565,12 +565,6 @@ function extractHkAmount(t, opts) {
       const val = Number(m[1].replace(/,/g, ''));
       if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: false };
     }
-  }
-  // 4) Final fallback across entire text
-  const fallback = t.match(currencyRe) || (!allowLooseDollar && t.match(/\$\s*([\d,]+\.\d{2})/));
-  if (fallback) {
-    const val = Number(fallback[1].replace(/,/g, ''));
-    if (Number.isFinite(val) && val > 0) return { amount: Math.round(val * 100) / 100, explicit: false };
   }
   return null;
 }
@@ -730,8 +724,9 @@ function parseHkPaymentText(rawText, explicitSource) {
   }
 
   // HK Banks (HSBC / Hang Seng / BOC / SCB / Mox / ZA / Citi / DBS / BEA / AE)
+  const hasTxnSignal = /你已付款|你已向|已過數|已轉賬|已轉帳|成功通過|已扣賬|已扣款|扣賬|扣款|已支付|已簽帳|已簽賬|簽帳|簽賬|消費|轉賬金額|轉帳金額|交易金額|付款金額|交易成功|交易通知|付款通知|直接付款授權|you paid|you have paid|debited|payment confirmation|transaction alert|direct debit|transfer/i.test(t);
   const bankMatch = t.match(/(HSBC|滙豐|恒生|Hang Seng|中銀|BOCHK|渣打|SCB|Standard Chartered|Mox|ZA Bank|Citibank|花旗|DBS|星展|東亞|BEA|AE|Amex)/i);
-  const amt = extractHkAmount(t, { allowLooseDollar: false });
+  const amt = hasTxnSignal ? extractHkAmount(t, { allowLooseDollar: false }) : null;
   if (amt) {
     const isTransfer = /直接付款授權|轉賬|轉帳|transfer|direct debit/i.test(t);
     const merch =
@@ -2542,6 +2537,51 @@ app.get('/api/gmail/oauth/poll', requireFirebaseAuth, (req, res) => {
   return res.json({ ok: true, status: 'error', error: session.error || '授權未能完成。' });
 });
 
+function isNonTransactionEmail(subject, bodyText) {
+  const subj = String(subject || '');
+  const body = String(bodyText || '');
+  const nonTxnRe = /權益|升級|優惠|獎賞|回贈|現金券|迎新|推廣|尊享|條款及細則|重要通知|服務調整|月結單|電子結單|eStatement|statement\s+is\s+ready|驗證碼|一次性密碼|\bOTP\b|登入通知|安全提示|保額|保障計劃|開戶/i;
+  if (!nonTxnRe.test(subj)) return false;
+  const strongTxnRe = /你已付款|你已向|已過數|已轉賬|已轉帳|成功通過|已扣賬|已扣款|已支付|交易金額|付款金額|簽帳金額|You paid|You have paid|Transaction amount|Payment confirmation/i;
+  return !strongTxnRe.test(subj) && !strongTxnRe.test(body);
+}
+
+function extractGmailPaymentDetails({ from, subject, bodyText, snippet }) {
+  const emailFrom = String(from || '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/["']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  const emailSubject = String(subject || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+  const body = String(bodyText || snippet || '').replace(/\r/g, '');
+  const remarkRe = /(?:訊息|備註|附言|付款說明|用途|交易詳情|交易內容|商品名稱|商品|項目|Message|Note|Remark|Memo|Description|Item|Reference\s*Note)[：:\s]+([^\n]{2,80})/gi;
+  const boilerplateRe = /^(?:詳情請登入|請登入|請查閱|無|N\/A|none|-+)$/i;
+  let note = '';
+  let m;
+  while ((m = remarkRe.exec(body)) !== null) {
+    const val = String(m[1] || '').replace(/\s+/g, ' ').trim();
+    if (!val || boilerplateRe.test(val) || /詳情請登入|請登入.*查閱/.test(val)) continue;
+    note = val.slice(0, 100);
+    break;
+  }
+  if (!note) {
+    note = [emailFrom, emailSubject].filter(Boolean).join('｜').slice(0, 100);
+  }
+  const excerpt = body
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 320);
+  const rawParts = [];
+  if (emailFrom) rawParts.push(`發件人：${emailFrom}`);
+  if (emailSubject) rawParts.push(`主旨：${emailSubject}`);
+  if (excerpt) rawParts.push(`內容：${excerpt}`);
+  const raw = rawParts.join('\n').slice(0, 420);
+  return { emailFrom, emailSubject, note, raw };
+}
+
 app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
   const gmailToken = String(req.headers['x-gmail-access-token'] || '').trim();
   if (!gmailToken) {
@@ -2647,6 +2687,10 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
         const from = getHdr('From');
         const snippet = String(msg.snippet || '').trim();
         const bodyText = extractGmailPlainBody(msg.payload);
+        if (isNonTransactionEmail(subject, bodyText || snippet)) {
+          skippedNonPayment++;
+          continue;
+        }
         const combined = [from, subject, bodyText || snippet].filter(Boolean).join('\n').slice(0, 3200);
         if (!combined) {
           skippedNonPayment++;
@@ -2680,6 +2724,7 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
 
         const atMs = Number(msg.internalDate) || Date.now();
         const kind = parsed.refund ? 'refund' : (parsed.kind === 'income' ? 'income' : 'expense');
+        const details = extractGmailPaymentDetails({ from, subject, bodyText, snippet });
         items.push({
           id: `gm-${msg.id}`,
           gmailMsgId: String(msg.id),
@@ -2690,7 +2735,10 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
           refund: Boolean(parsed.refund),
           at: atMs,
           status: parsed.refund ? '退款待確認' : kind === 'income' ? '收入待確認' : 'Gmail 待確認',
-          raw: `${subject}${snippet ? '｜' + snippet : ''}`.slice(0, 260),
+          note: details.note,
+          emailFrom: details.emailFrom,
+          emailSubject: details.emailSubject,
+          raw: details.raw,
         });
       }
     }
