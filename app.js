@@ -2746,7 +2746,11 @@ function paperLiveStatsHtml(p,sess){
   }
   const isRunning=Boolean(evAutoTradeBanner);
   const dotCls=isRunning?"running":(p.enabled?"on":"");
-  const nextScanText=sr?.nextScanAtMs>Date.now()?new Date(sr.nextScanAtMs).toLocaleTimeString("zh-HK",{hour:"2-digit",minute:"2-digit",hour12:false}):(sess.session==="REGULAR"?"每 5 分鐘":"每 15 分鐘");
+  const nextScanText=sr?.nextScanAtMs>Date.now()
+    ? new Date(sr.nextScanAtMs).toLocaleTimeString("zh-HK",{hour:"2-digit",minute:"2-digit",hour12:false})
+    : evDiagnostics?.alpacaEnabled
+      ? (sess.session==="REGULAR"?"每 1 分鐘":sess.session==="OVERNIGHT"?"每 15 分鐘":"每 5 分鐘")
+      : (sess.session==="REGULAR"?"每 5 分鐘":"每 15 分鐘");
   const liveLabel=isRunning
     ? `掃描中（${esc(evAutoTradeBanner)}）`
     : p.enabled
@@ -2754,7 +2758,7 @@ function paperLiveStatsHtml(p,sess){
       : `已暫停 · ${p.quotesUpdatedAt?`報價 ${esc(p.quotesUpdatedAt)}`:"可手動刷新"}`;
   const diagBits=[];
   if(evDiagnostics){
-    diagBits.push(evDiagnostics.alpacaEnabled?"Alpaca 已接（4 時段）":"未接 Alpaca（夜盤只監察）");
+    diagBits.push(evDiagnostics.alpacaEnabled?"Alpaca 已接（正盤 1 分鐘掃 · 30 秒風控）":"未接 Alpaca（夜盤只監察）");
     if(evDiagnostics.alpacaLastStatus&&String(evDiagnostics.alpacaLastStatus).startsWith("http_4")){
       diagBits.push(`Alpaca 認證異常(${evDiagnostics.alpacaLastStatus})`);
     }

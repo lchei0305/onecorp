@@ -13,6 +13,7 @@ const {
   createFinnhubLimiter,
   clearMarketDataCaches,
   fetchVerifiedQuotesBatch,
+  fetchSessionCandles,
   getMarketDataDiagnostics,
 } = require('../lib/market-data');
 const {
@@ -27,6 +28,7 @@ const {
   MAX_CONCURRENT_POSITIONS,
   SESSION_PROFILES,
   getSessionProfile,
+  getRecommendedScanIntervalMin,
   attachRiskBounds,
   evaluateHardRiskExits,
   computeSessionIndicators,
@@ -607,7 +609,106 @@ async function runTests() {
     }
   });
 
-  console.log(`\nALL evelyn-short-term tests PASSED (${passed}/17)`);
+  // 18. Fast short-term scan intervals, nextScanMinutes, Alpaca 1Min bars & intra-minute stop exit
+  await check('Fast 1m REGULAR / 5m PRE-AFTER intervals, 1Min bars & 30s stop exit', async () => {
+    assert.strictEqual(getRecommendedScanIntervalMin('REGULAR', true), 1);
+    assert.strictEqual(getRecommendedScanIntervalMin('PRE', true), 5);
+    assert.strictEqual(getRecommendedScanIntervalMin('AFTER', true), 5);
+    assert.strictEqual(getRecommendedScanIntervalMin('OVERNIGHT', true), 15);
+    assert.strictEqual(getRecommendedScanIntervalMin('REGULAR', false), 5);
+    assert.strictEqual(getRecommendedScanIntervalMin('PRE', false), 15);
+
+    const nowMs = Date.parse('2026-12-22T15:00:00Z');
+    const regSess = getUsMarketSession(nowMs);
+    const cyc = runDeterministicShortTermCycle({
+      portfolio: { cash: 10000, initialCash: 10000, positions: [], trades: [], dailyHistory: [], style: '短線' },
+      quotes: {},
+      indicatorsMap: {},
+      screenerReport: { universeCount: 0, passedFilterCount: 0, finalists: [], screenerSource: 'test' },
+      sessionInfo: regSess,
+      nextScanMinutes: 1,
+      nowMs,
+    });
+    assert.strictEqual(cyc.portfolio.lastScanReport.nextScanAtMs, nowMs + 60000);
+
+    const prevKey = process.env.ALPACA_API_KEY;
+    const prevSecret = process.env.ALPACA_SECRET_KEY;
+    try {
+      process.env.ALPACA_API_KEY = 'test-key';
+      process.env.ALPACA_SECRET_KEY = 'test-secret';
+      clearMarketDataCaches();
+      const requestedUrls = [];
+      const mock1mFetch = async (url) => {
+        requestedUrls.push(String(url));
+        const bars = Array.from({ length: 18 }, (_, i) => ({
+          t: new Date(nowMs - (18 - i) * 60000).toISOString(),
+          o: 100 + i * 0.1,
+          h: 100.2 + i * 0.1,
+          l: 99.9 + i * 0.1,
+          c: 100.1 + i * 0.1,
+          v: 5000 + i * 100,
+        }));
+        return { ok: true, status: 200, json: async () => ({ bars: { AAPL: bars } }) };
+      };
+      const c1m = await fetchSessionCandles('AAPL', regSess, { fetchImpl: mock1mFetch, preferOneMin: true });
+      assert.ok(requestedUrls[0].includes('timeframe=1Min'), `Expected timeframe=1Min, got ${requestedUrls[0]}`);
+      assert.strictEqual(c1m[0].source, 'Alpaca IEX 1m');
+
+      // Fallback when Alpaca 1Min returns fewer than 15 bars
+      clearMarketDataCaches();
+      const fallbackUrls = [];
+      const mockFallbackFetch = async (url) => {
+        const u = String(url);
+        fallbackUrls.push(u);
+        if (u.includes('timeframe=1Min')) {
+          return { ok: true, status: 200, json: async () => ({ bars: { MSFT: [{ t: new Date(nowMs).toISOString(), o: 1, h: 1, l: 1, c: 1, v: 1 }] } }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            chart: {
+              result: [{
+                meta: { previousClose: 400 },
+                timestamp: Array.from({ length: 20 }, (_, i) => Math.floor((nowMs - (20 - i) * 300000) / 1000)),
+                indicators: { quote: [{ open: Array(20).fill(400), high: Array(20).fill(401), low: Array(20).fill(399), close: Array(20).fill(400.5), volume: Array(20).fill(10000) }] },
+              }],
+            },
+          }),
+        };
+      };
+      const fbBars = await fetchSessionCandles('MSFT', regSess, { fetchImpl: mockFallbackFetch, preferOneMin: true });
+      assert.ok(fallbackUrls.some((u) => u.includes('timeframe=1Min')) && fallbackUrls.some((u) => u.includes('finance.yahoo.com')));
+      assert.strictEqual(fbBars.length, 20);
+    } finally {
+      if (prevKey === undefined) delete process.env.ALPACA_API_KEY;
+      else process.env.ALPACA_API_KEY = prevKey;
+      if (prevSecret === undefined) delete process.env.ALPACA_SECRET_KEY;
+      else process.env.ALPACA_SECRET_KEY = prevSecret;
+      clearMarketDataCaches();
+    }
+
+    // Intra-minute fast stop-loss exit fires immediately on a fresh 30s quote
+    const fastExit = evaluateHardRiskExits(
+      {
+        enabled: true,
+        cash: 8500,
+        initialCash: 10000,
+        style: '短線',
+        positions: [{ symbol: 'NVDA', shares: 10, avgCost: 150, stopLoss: 147, takeProfit: 158, lastPrice: 150, openedAtMs: nowMs - 30000 }],
+        trades: [],
+        dailyHistory: [],
+      },
+      { NVDA: { price: 146.5, bid: 146.4, ask: 146.6, quoteTimeMs: nowMs - 2000, stale: false, source: 'Alpaca IEX' } },
+      { ...regSess, applyFriction: true },
+      nowMs
+    );
+    assert.strictEqual(fastExit.executedTrades.length, 1);
+    assert.strictEqual(fastExit.executedTrades[0].exitType, 'STOP_LOSS');
+    return 'REG+Alpaca=1m, PRE/AFTER=5m, 1Min->Yahoo fallback ok, 30s STOP_LOSS fired';
+  });
+
+  console.log(`\nALL evelyn-short-term tests PASSED (${passed}/18)`);
 }
 
 runTests().catch((err) => {
