@@ -3305,6 +3305,7 @@ function moneyHtml(){
         <button type="button" class="${k==="income"?"primary":""}" data-${prefix}-kind="income">＋ 收入</button>
       </div>
       <input id="${prefix}EditMerch" placeholder="項目／商戶名稱" value="${esc(item.merchant||"")}">
+      <input id="${prefix}EditNote" placeholder="付款了甚麼？（例：午餐、搭車、過數俾朋友）" value="${esc(item.note||"")}" style="margin:6px 0 0">
       <div class="form-grid-2" style="margin:6px 0 8px">
         <input id="${prefix}EditAmt" type="number" step="0.01" inputmode="decimal" placeholder="金額 HK$" value="${esc(item.amount??"")}">
         <input id="${prefix}EditDate" type="date" value="${esc(dtVal)}">
@@ -3344,6 +3345,7 @@ function moneyHtml(){
        }).join("")}
      </div>
      <input id="manualMerch" placeholder="${manualTxnKind==="income"?"項目（例：出糧、朋友夾飯回水）":"項目（例：午餐、買日用品）"}" style="margin:0 0 8px">
+     <input id="manualNote" placeholder="備註：付款了甚麼？（選填，例：拉麵、日用品）" style="margin:0 0 8px">
      <div class="form-grid-2" style="margin-bottom:8px">
        <input id="manualAmt" type="number" step="0.01" inputmode="decimal" placeholder="金額 HK$">
        <input id="manualDate" type="date" value="${esc(manualTxnDate||todayKey())}">
@@ -3383,12 +3385,15 @@ function moneyHtml(){
    ${drafts.map(d=>{
      const k=txnKind(d);
      const isEditing=String(editingDraftId)===String(d.id);
+     const noteLine=String(d.note||d.emailSubject||"").trim();
      return`<div class="card ${d.status==="疑似重複"?"attention":""}">
        <div class="ledger-head">
          <div class="ledger-main">${fmtSigned(d.amount,k)} <b>${esc(d.merchant)}</b></div>
          <span class="ledger-tag">${esc(d.source||"草稿")}</span>
        </div>
        <small class="ledger-sub">${esc(d.status)}・${hkDateIso(d.at)}</small>
+       ${noteLine?`<div class="ledger-note">付款用途／詳情：${esc(noteLine)}</div>`:""}
+       ${d.raw?`<details class="ledger-raw"><summary>睇原電郵／通知內容</summary><div>${esc(d.raw)}</div></details>`:""}
        ${isEditing
          ? renderEditForm("dr",d)
          : `<div class="btn-grid-2" style="margin-top:10px">
@@ -3414,6 +3419,8 @@ function moneyHtml(){
        <div class="ledger-info">
          <div class="ledger-line">${fmtSigned(e.amount,k)} <b class="ledger-merch">${esc(e.merchant)}</b></div>
          <small class="ledger-sub">${esc(e.source||"")}・${new Date(e.at).toLocaleString("zh-HK",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</small>
+         ${e.note?`<div class="ledger-note">${esc(e.note)}</div>`:""}
+         ${e.raw?`<details class="ledger-raw"><summary>睇原電郵／通知</summary><div>${esc(e.raw)}</div></details>`:""}
        </div>
        <div class="ledger-actions">
          <button type="button" class="mini-btn" data-edit-exp="${e.id}">改</button>
@@ -3579,12 +3586,14 @@ function bindMoney(refresh){
   if(ma)ma.onclick=()=>{
     const amt=Number(String($("#manualAmt")?.value||"").replace(/[^\d.]/g,""));
     const merch=String($("#manualMerch")?.value||"").trim()||(manualTxnKind==="income"?"手動收入／回水":"手動開支");
+    const note=String($("#manualNote")?.value||"").trim().slice(0,120);
     const chosenDate=$("#manualDate")?.value||todayKey();
     if(!Number.isFinite(amt)||amt<=0)return;
     const ts=chosenDate===todayKey()?Date.now():hkDateToTs(chosenDate,Date.now());
-    expenses.unshift({id:Date.now(),amount:Math.round(amt*100)/100,merchant:merch.slice(0,60),source:manualTxnKind==="income"?"手動收入":"手動開支",kind:manualTxnKind,at:ts,status:"已入帳"});
+    expenses.unshift({id:Date.now(),amount:Math.round(amt*100)/100,merchant:merch.slice(0,60),...(note?{note}:{}),source:manualTxnKind==="income"?"手動收入":"手動開支",kind:manualTxnKind,at:ts,status:"已入帳"});
     expenses.sort((a,b)=>(b.at||0)-(a.at||0));
     manualTxnDate="";
+    if($("#manualNote"))$("#manualNote").value="";
     store.set("expenses",expenses);renderAll();refresh();
   };
   const svSal=$("#saveSalBtn");
@@ -3649,10 +3658,12 @@ function bindMoney(refresh){
     const d=drafts.find(x=>String(x.id)===String(b.dataset.drSave));if(!d)return;
     const amt=Number(String($("#drEditAmt")?.value||"").replace(/[^\d.]/g,""));
     const merch=String($("#drEditMerch")?.value||"").trim();
+    const noteEl=$("#drEditNote");
     const dt=$("#drEditDate")?.value||"";
     if(!Number.isFinite(amt)||amt<=0)return;
     d.amount=Math.round(amt*100)/100;
     if(merch)d.merchant=merch.slice(0,60);
+    if(noteEl)d.note=String(noteEl.value||"").trim().slice(0,120);
     d.kind=editKindBuf==="income"?"income":"expense";
     d.status=d.kind==="income"?"收入待確認":"待確認";
     if(dt)d.at=hkDateToTs(dt,d.at);
@@ -3698,10 +3709,12 @@ function bindMoney(refresh){
     const e=expenses.find(x=>String(x.id)===String(b.dataset.exSave));if(!e)return;
     const amt=Number(String($("#exEditAmt")?.value||"").replace(/[^\d.]/g,""));
     const merch=String($("#exEditMerch")?.value||"").trim();
+    const noteEl=$("#exEditNote");
     const dt=$("#exEditDate")?.value||"";
     if(!Number.isFinite(amt)||amt<=0)return;
     e.amount=Math.round(amt*100)/100;
     if(merch)e.merchant=merch.slice(0,60);
+    if(noteEl)e.note=String(noteEl.value||"").trim().slice(0,120);
     e.kind=editKindBuf==="income"?"income":"expense";
     if(dt)e.at=hkDateToTs(dt,e.at);
     expenses.sort((a,b)=>(b.at||0)-(a.at||0));
