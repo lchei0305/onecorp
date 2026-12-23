@@ -3508,6 +3508,14 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, async (req, res) => {
     lastInternalTickAt: existing.lastInternalTickAt || null,
     updatedAt: new Date().toISOString(),
   });
+  if (Boolean(body.forceResetPaper) && paperPortfolio) {
+    const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+    if (pending && pending.paperPortfolio) {
+      delete pending.paperPortfolio;
+      writeRuntimeJson('pending.json', pending);
+    }
+    await persistEvelynState(paperPortfolio, readRuntimeJson, writeRuntimeJson, { forceCloud: true }).catch(() => null);
+  }
   return res.json({
     ok: true,
     eventsCount: events.length,
@@ -4585,7 +4593,12 @@ function sanitizePaperPortfolio(raw) {
 let evelynPaperRunning = false;
 
 function mergePaperPortfoliosSafe(serverPaper, clientPaper, forceReset = false) {
-  if (forceReset && clientPaper) return { merged: clientPaper, serverNewer: false };
+  if (forceReset && clientPaper) {
+    return {
+      merged: { ...clientPaper, lastRunMs: Math.max(Number(clientPaper.lastRunMs) || 0, Date.now()) },
+      serverNewer: false,
+    };
+  }
   if (!serverPaper && !clientPaper) return { merged: null, serverNewer: false };
   if (!serverPaper) return { merged: clientPaper, serverNewer: false };
   if (!clientPaper) return { merged: serverPaper, serverNewer: true };
@@ -4876,7 +4889,16 @@ app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {
     );
     live.portfolio = riskCheck.portfolio;
     if (riskCheck.executedTrades.length || Boolean(body.forceResetPaper)) {
-      await persistEvelynState(live.portfolio, readRuntimeJson, writeRuntimeJson).catch(() => null);
+      if (Boolean(body.forceResetPaper)) {
+        const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
+        if (pending && pending.paperPortfolio) {
+          delete pending.paperPortfolio;
+          writeRuntimeJson('pending.json', pending);
+        }
+      }
+      await persistEvelynState(live.portfolio, readRuntimeJson, writeRuntimeJson, {
+        forceCloud: Boolean(body.forceResetPaper),
+      }).catch(() => null);
     } else {
       const freshState = readRuntimeJson('reminders.json', state);
       writeRuntimeJson('reminders.json', { ...freshState, paperPortfolio: live.portfolio });
