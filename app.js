@@ -620,6 +620,12 @@ async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
   let lastErr=null;
   for(let attempt=0;attempt<2;attempt++){
     const headers={"Content-Type":"application/json"};
+    if(typeof window.__onecorpIdToken!=="function"){
+      const waitEnd=Date.now()+2400;
+      while(typeof window.__onecorpIdToken!=="function"&&Date.now()<waitEnd){
+        await new Promise(res=>setTimeout(res,150));
+      }
+    }
     if(window.__onecorpIdToken){
       try{
         const tok=await window.__onecorpIdToken(attempt>0);
@@ -1188,13 +1194,6 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
     }
     window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
   }
-  /* Local Cantonese fallback: if directed to Nathan for bus schedules and Gemini didn't emit BUS_LOOKUP */
-  if(!busLookup&&colleagueId==="nathan"&&/巴士|班次|幾時有車|下一班|九巴|城巴|查車|到站/.test(String(rawText||""))){
-    const rm=String(rawText||"").toUpperCase().match(/\b([A-Z]{0,2}\d{1,3}[A-Z]{0,2})\b/);
-    actionType=actionType||"bus";
-    busLookup={route:rm?rm[1]:"",stopKeyword:""};
-    notes.push(`Nathan 已準備好一次性即查${busLookup.route?` ${busLookup.route} `:"巴士"}實時班次（唔會自動記線）。`);
-  }
   return {notes,actionType,busLookup,pushSetup};
 }
 function buildClientAgentSnapshot(){
@@ -1438,6 +1437,7 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
   task.collaborationTrace=realTrace;
   task.receipts=realReceipts;
   task.relay=realTrace.length>1?realTrace.map(t=>t.colleagueId):(realHandoffs.length?realHandoffs.map(h=>h.colleague):[]);
+  const isAuthErr=Boolean(geminiErr&&(geminiErr.status===401||geminiErr.status===403));
   let exec={notes:[],actionType:"",busLookup:null,pushSetup:null};
   if(hasServerEngine){
     await applyStatePatch(aiRes.statePatch);
@@ -1448,7 +1448,7 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
     const inferred=actionTypeFromReceipts(realReceipts);
     if(inferred)exec.actionType=inferred;
     else if(!exec.actionType&&realReceipts.some(r=>r&&r.domain==="bus"))exec.actionType="bus";
-  }else{
+  }else if(!isAuthErr){
     exec=executeAgentActions(aiRes?.actions||[],displayText,colleague.id,viaSophie);
   }
   if(exec.actionType)task.actionType=exec.actionType;
@@ -1481,17 +1481,17 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
       mergeAutonomousData([],[hoAct]);
     }
   }else if(geminiErr){
-    task.report=(exec.notes.length
-      ? `${viaSophie?"已交 "+colleague.name+" 處理並先存本機草稿":"已先存本機草稿"}${execNote}\n（未能連線後端 AI：${geminiErr.message}）`
-      : `未能連線後端 AI（${geminiErr.message}），未有改動雲端資料庫。`);
+    task.report=exec.notes.length
+      ? `${execNote.trim()}\n（未能連線後端 AI，已暫存本機待確認草稿：${geminiErr.message}）`
+      : `未完成：${geminiErr.message}`;
   }else{
     task.report=`未收到後端有效回覆，未有確認完成。${execNote}`;
   }
   const serverState=aiRes?.taskState||"";
-  const needApproval=serverState==="waiting_approval"
+  const isFailed=Boolean(geminiErr)||serverState==="failed"||(!aiRes?.text&&!exec.notes.length);
+  const needApproval=!isFailed&&(serverState==="waiting_approval"
     ? true
-    : (exec.actionType?false:(typeof aiRes?.needsApproval==="boolean"?aiRes.needsApproval:isRedLineTask(colleague,displayText)));
-  const isFailed=serverState==="failed"||(Boolean(geminiErr)&&!exec.notes.length)||(!aiRes?.text&&!exec.notes.length);
+    : (exec.actionType?false:(typeof aiRes?.needsApproval==="boolean"?aiRes.needsApproval:isRedLineTask(colleague,displayText))));
   task.taskState=needApproval?"waiting_approval":(isFailed?"failed":"done");
   task.status=needApproval?"等你批准":(isFailed?"未完成":"已完成");
   task.chatLog=[
@@ -1500,7 +1500,7 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
   ];
   delete task.busySince;
   const hasChangedReceipt=realReceipts.some(r=>r&&r.ok&&r.changed);
-  const openInChat=Boolean(hasChangedReceipt||realTrace.length>1||exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
+  const openInChat=Boolean(isFailed||hasChangedReceipt||realTrace.length>1||exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
   store.set("tasks",tasks);renderAll();openReport(task,openInChat?"對話":"簡報");
   return task}
 async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,opts){
@@ -3454,20 +3454,22 @@ function rememberGmailSeenId(mid){
 }
 function gmailLedgerCardHtml(){
   const connected=Boolean(window.__onecorpGmailConnected&&window.__onecorpGmailConnected());
+  const gEmail=connected&&window.__onecorpGmailEmail?window.__onecorpGmailEmail():"";
+  const pendingUrl=gmailSyncBusy&&window.__onecorpPendingGmailAuthUrl?window.__onecorpPendingGmailAuthUrl:"";
   return`<div class="subcard gmail-sync-card">
     <div class="gmp-sec-head" style="margin-bottom:6px">
       <h4 style="margin:0;display:flex;align-items:center;gap:6px">${uiIcon("mail","ui-ic-inline")}Gmail 自動記帳</h4>
       <span class="gmail-state-pill ${connected?"on":""}">${connected?"已連接（唯讀）":"未連接"}</span>
     </div>
     ${connected
-      ?`<p class="hint" style="margin:0 0 8px">只定向掃描 PayMe、AlipayHK 及銀行付款電郵，自動略過錢包增值及重複紀錄；憑證僅暫存本機記憶體。</p>
+      ?`<p class="hint" style="margin:0 0 8px">${gEmail?`目前連接記帳信箱：${esc(gEmail)}（獨立於 OneCorp 登入帳號）。`:"只定向掃描 PayMe、AlipayHK 及銀行付款電郵，"}自動略過錢包增值及重複紀錄；憑證僅暫存本機記憶體。</p>
         <div class="btn-grid-2">
           <button type="button" class="primary" id="gmailSyncNowBtn" ${gmailSyncBusy?"disabled":""}>${gmailSyncBusy?"掃描緊 Gmail…":"掃描近 14 日付款"}</button>
           <button type="button" id="gmailDisconnectBtn" ${gmailSyncBusy?"disabled":""}>斷開連接</button>
         </div>`
-      :`<p class="hint" style="margin:0 0 8px">連接你嘅 Gmail（純唯讀），Marcus 會自動撈取 PayMe、AlipayHK 同香港銀行付款電郵並略過增值，唔會讀取或儲存其他私人信件。</p>
-        ${googleSignInButtonHtml(gmailSyncBusy?"連接緊 Gmail…":"使用 Google 連接 Gmail 自動記帳","gmailConnectBtn")}`}
-    ${gmailSyncNote?`<p class="hint gmail-sync-note" style="margin:8px 0 0">${esc(gmailSyncNote)}</p>`:""}
+      :`<p class="hint" style="margin:0 0 8px">獨立連接記帳用嘅 Gmail（純唯讀，可揀同 OneCorp 登入唔同嘅信箱），唔會改動原本登入狀態；只撈取付款電郵並略過增值。</p>
+        ${googleSignInButtonHtml(gmailSyncBusy?"等待 Google 授權中…":"使用 Google 連接 Gmail 自動記帳","gmailConnectBtn")}`}
+    ${gmailSyncNote?`<p class="hint gmail-sync-note" style="margin:8px 0 0">${esc(gmailSyncNote)}${pendingUrl?`<br><a href="${esc(pendingUrl)}" target="_blank" rel="noopener noreferrer" style="color:#5eead4;text-decoration:underline">如果未自動彈出 Google 頁面，可撳此打開授權頁 →</a>`:""}</p>`:""}
   </div>`;
 }
 async function syncGmailPayments(opts={}){
@@ -3542,10 +3544,12 @@ function bindMoney(refresh){
   if(window.OneCorpFeatures?.bindPullPendingButton)window.OneCorpFeatures.bindPullPendingButton("pullPendingBtn");
   const gcBtn=$("#gmailConnectBtn");
   if(gcBtn)gcBtn.onclick=async()=>{
-    if(!window.__onecorpConnectGmail){gmailSyncNote="Firebase 認證尚未就緒，請稍後再試。";refresh();return}
-    gmailSyncBusy=true;gmailSyncNote="正在開啟 Google 安全授權視窗…";refresh();
+    if(!window.__onecorpConnectGmail){gmailSyncNote="認證模組尚未就緒，請稍後再試。";refresh();return}
+    // Call synchronously inside click handler before DOM replacement so iOS Safari allows opening the auth tab
+    const connectPromise=window.__onecorpConnectGmail();
+    gmailSyncBusy=true;gmailSyncNote="已開啟 Google 帳號選擇頁，請揀你想連記帳嘅 Gmail 並允許唯讀，完成後返嚟呢頁會自動接通…";refresh();
     try{
-      await window.__onecorpConnectGmail();
+      await connectPromise;
       gmailSyncBusy=false;
       await syncGmailPayments({days:14,onDone:refresh});
     }catch(e){
@@ -4649,15 +4653,16 @@ function renderSettings(){
   const gSetBtn=$("#googleLoginSettingsBtn");
   if(gSetBtn)gSetBtn.onclick=async()=>{
     const st=$("#authState");
-    if(!window.__onecorpConnectGmail){if(st)st.textContent="Firebase 認證尚未就緒，請稍後再試。";return}
+    if(!window.__onecorpConnectGmail){if(st)st.textContent="認證模組尚未就緒，請稍後再試。";return}
+    const connectPromise=window.__onecorpConnectGmail();
     gSetBtn.disabled=true;
-    if(st)st.textContent="正在開啟 Google 授權視窗…";
+    if(st)st.textContent="已開啟 Google 帳號選擇頁，請揀你想連記帳嘅 Gmail（唔會改動原本登入帳號）…";
     try{
-      const res=await window.__onecorpConnectGmail();
-      if(st)st.textContent=`已用 Google 登入並連接 Gmail（唯讀）：${res?.email||""}，可去 Marcus 帳本一鍵掃描付款電郵。`;
+      const res=await connectPromise;
+      if(st)st.textContent=`已獨立連接記帳 Gmail（唯讀）：${res?.email||""}（唔會改動原本 OneCorp 登入帳號），可去 Marcus 帳本一鍵掃描付款電郵。`;
       renderSettings();
     }catch(e){
-      if(st)st.textContent="Google 連接錯誤："+(e?.message||"請再試一次");
+      if(st)st.textContent="Gmail 連接錯誤："+(e?.message||"請再試一次");
       gSetBtn.disabled=false;
     }
   };
