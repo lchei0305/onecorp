@@ -2470,13 +2470,16 @@
         </ol>`;
     } else {
       stepsHtml = `
+        <p class="hint" style="margin:6px 0"><b>方式 A：Gmail 免費雲端自動同步（最穩推薦，唔靠 iPhone 郵件 App）</b></p>
+        <p class="hint" style="margin:0 0 4px">iPhone 原生「郵件」App 對 Gmail 冇即時 Push（只支援手動或定時擷取），所以用 Google 官方免費 Apps Script 每 5 分鐘喺雲端掃一次 Gmail 最穩：鎖機、熄機都照常跑，自動捉 HSBC、PayMe、ZA Bank、恒生、中銀，並按每封信獨立 ID 去重，同標題連收兩封都唔會漏。</p>
+        <button type="button" class="primary" id="copyGmailGasBtn" style="width:100%;margin:6px 0">複製 Gmail 自動同步腳本（Apps Script）</button>
         <ol>
-          <li>iPhone 原生「郵件（Mail）」App 登入你個 Gmail（捷徑只由原生郵件 App 觸發，並非 Gmail App）</li>
-          <li>開「捷徑」→「自動化」→「＋」→ 觸發揀<b>「電子郵件（Email）」</b></li>
-          <li><b>PayMe 建議用「寄件人」</b>揀 PayMe 電郵地址（因為「你已向 XXX 過數」主旨冇 PayMe 字眼！）；或者「主旨包含」填 <code>過數</code>（另可加 <code>付款</code>、<code>AlipayHK</code>、<code>轉數快</code>）→ 揀<b>「立即執行」</b></li>
-          <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b> → 方式揀 <b>POST</b></li>
-          <li>JSON 內文填 Key <code>text</code>，Value 揀變數<b>「捷徑輸入」</b>（全背景送去 Marcus 起草稿，自動防重複並自動略過增值！）</li>
-        </ol>`;
+          <li>開 <code>script.google.com</code> → 按「新專案」→ 刪走原本內容，貼上啱啱複製嘅腳本並按儲存</li>
+          <li>揀函式 <code>syncOneCorpBankEmails</code> 先按一次「執行」，完成 Google 授權</li>
+          <li>左邊撳「觸發條件（鬧鐘圖示）」→「新增觸發條件」→ 選 <code>syncOneCorpBankEmails</code>、時間驅動、每 5 分鐘 → 搞掂！</li>
+        </ol>
+        <p class="hint" style="margin:8px 0 4px"><b>方式 B：iPhone 原生「郵件」自動化</b></p>
+        <p class="hint" style="margin:0 0 6px">喺 iPhone「設定 → App → 郵件 → 郵件帳户 → 擷取新資料」將 Gmail 設做「擷取 → 每 15 分鐘」；捷徑條件淨留銀行「寄件人」，中間加「<b>從 內容 取得文字</b>」，最底 POST JSON 填 Key <code>text</code> = 變數「<b>文字</b>」。</p>`;
     }
 
     return `
@@ -2533,6 +2536,72 @@
     document.getElementById("copyScTokBtn")?.addEventListener("click", (e) => {
       if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);
     });
+    const gasBtn = document.getElementById("copyGmailGasBtn");
+    if (gasBtn) {
+      gasBtn.onclick = async () => {
+        const origLabel = gasBtn.textContent;
+        if (!pushUi.tokens?.shortcutToken) {
+          try {
+            pushUi.tokens = await apiJson("/api/shortcut/token");
+          } catch {
+            // Fall back to placeholder if user is not signed in
+          }
+        }
+        const tok = pushUi.tokens?.shortcutToken || "";
+        const fullEndpoint = tok
+          ? `${location.origin}/api/shortcut/intake?token=${encodeURIComponent(tok)}`
+          : "請貼上你的完整URL";
+        const script = [
+          `var ONECORP_URL = ${JSON.stringify(fullEndpoint)};`,
+          "",
+          "function syncOneCorpBankEmails() {",
+          "  var props = PropertiesService.getUserProperties();",
+          "  var seen = [];",
+          "  try { seen = JSON.parse(props.getProperty('seenIds') || '[]'); } catch (e) { seen = []; }",
+          "  var seenMap = {};",
+          "  for (var k = 0; k < seen.length; k++) seenMap[seen[k]] = true;",
+          "  var query = 'newer_than:2d (from:hsbc@notification.hsbc.com.hk OR from:no-reply@secure-app.payme.hsbc.com.hk OR from:payme.hsbc.com.hk OR from:zabank.hk OR from:hangseng.com OR from:bochk.com OR subject:\"轉數快\" OR subject:\"FPS\" OR subject:\"過數\" OR subject:\"Fund transfer\")';",
+          "  var threads = GmailApp.search(query, 0, 20);",
+          "  var cutoffMs = Date.now() - 48 * 60 * 60 * 1000;",
+          "  var added = false;",
+          "  for (var i = 0; i < threads.length; i++) {",
+          "    var msgs = threads[i].getMessages();",
+          "    for (var j = 0; j < msgs.length; j++) {",
+          "      var m = msgs[j];",
+          "      var id = m.getId();",
+          "      if (seenMap[id]) continue;",
+          "      if (m.getDate().getTime() < cutoffMs) continue;",
+          "      var payload = {",
+          "        text: (m.getSubject() || '') + '\\n' + (m.getPlainBody() || '').slice(0, 3500),",
+          "        source: 'Gmail 自動同步',",
+          "      };",
+          "      var res = UrlFetchApp.fetch(ONECORP_URL, {",
+          "        method: 'post',",
+          "        contentType: 'application/json',",
+          "        payload: JSON.stringify(payload),",
+          "        muteHttpExceptions: true,",
+          "      });",
+          "      var code = res.getResponseCode();",
+          "      if (code >= 200 && code < 300) {",
+          "        seen.push(id);",
+          "        seenMap[id] = true;",
+          "        added = true;",
+          "      }",
+          "    }",
+          "  }",
+          "  if (added) {",
+          "    props.setProperty('seenIds', JSON.stringify(seen.slice(-200)));",
+          "  }",
+          "}",
+        ].join("\n");
+        copyText(script, gasBtn, "已複製 Gmail 同步腳本 ✓");
+        setTimeout(() => {
+          if (gasBtn.isConnected && gasBtn.textContent === "已複製 Gmail 同步腳本 ✓") {
+            gasBtn.textContent = origLabel;
+          }
+        }, 2500);
+      };
+    }
     const testBtn = document.getElementById("testScIntakeBtn");
     if (testBtn) {
       testBtn.onclick = async () => {

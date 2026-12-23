@@ -42,6 +42,7 @@ const srvCode = [
   sliceFn("function normalizePaymentText("),
   sliceFn("function cleanHkMerchant("),
   sliceFn("function extractHkAmount("),
+  sliceFn("function extractBilingualField("),
   sliceFn("function parseHkPaymentText("),
   sliceFn("function isNonTransactionEmail("),
   sliceFn("function extractGmailPaymentDetails("),
@@ -135,5 +136,81 @@ const octBalOnly = parseHkPaymentText("八達通現時餘額 HK$128.00");
 assert.strictEqual(octBalOnly, null, `Balance-only Octopus notice must not parse as expense, got ${JSON.stringify(octBalOnly)}`);
 console.log("PASS [Octopus balance-only ignored]: null");
 
-console.log("ALL parser tests PASSED (17/17)");
+// 10. HSBC bilingual FPS credit & debit advice (horizontal & stacked layouts)
+const hsbcCreditHoriz = [
+  "Fund transfer credit advice 轉賬存款通知書",
+  "We've credited your account with a fund transfer. Please see the details below:",
+  "我們已將一筆轉賬存款存入您的戶口，詳情如下：",
+  "FPS transaction no.: HC000000000000",
+  "「轉數快」交易編號：",
+  "Payment date: 2026-12-23",
+  "付款日期：",
+  "Payer: LAM C*** H**",
+  "付款人：",
+  "Payer bank/payment service provider: ZA Bank Limited",
+  "付款銀行 / 付款服務供應商：",
+  "Payment amount: HKD2.00",
+  "付款金額：",
+  "Account no. credited: XXX-XXXXXX-XXX",
+  "存款戶口號碼：",
+  "Message to recipient:",
+  "給受款人的訊息：",
+].join("\n");
+const hc1 = parseHkPaymentText(hsbcCreditHoriz);
+assert.ok(hc1 && hc1.amount === 2 && hc1.kind === "income" && hc1.merchant === "LAM C*** H**" && hc1.source === "轉數快收款", `Unexpected hc1: ${JSON.stringify(hc1)}`);
+console.log("PASS [HSBC credit advice horizontal]:", hc1.kind, hc1.merchant, hc1.amount, hc1.source);
+
+const hsbcCreditStacked = [
+  "Fund transfer credit advice 轉賬存款通知書",
+  "We've credited your account with a fund transfer.",
+  "FPS transaction no.:",
+  "「轉數快」交易編號：",
+  "HC000000000000",
+  "Payer:",
+  "付款人：",
+  "LAM C*** H**",
+  "Payment amount:",
+  "付款金額：",
+  "HKD2.00",
+  "Message to recipient:",
+  "給受款人的訊息：",
+].join("\n");
+const hc2 = parseHkPaymentText(hsbcCreditStacked);
+assert.ok(hc2 && hc2.amount === 2 && hc2.kind === "income" && hc2.merchant === "LAM C*** H**" && hc2.source === "轉數快收款", `Unexpected hc2: ${JSON.stringify(hc2)}`);
+console.log("PASS [HSBC credit advice stacked]:", hc2.kind, hc2.merchant, hc2.amount, hc2.source);
+
+const hsbcDebitHoriz = [
+  "Fund transfer debit advice 轉賬付款通知書",
+  "FPS transaction no.: HC000000000001",
+  "「轉數快」交易編號：",
+  "Payee: CHAN TAI MAN",
+  "受款人：",
+  "Payment amount: HKD50.00",
+  "付款金額：",
+  "Message to recipient:",
+  "給受款人的訊息：",
+].join("\n");
+const hd1 = parseHkPaymentText(hsbcDebitHoriz);
+assert.ok(hd1 && hd1.amount === 50 && hd1.kind === "expense" && hd1.merchant === "CHAN TAI MAN" && hd1.source === "轉數快 (FPS)", `Unexpected hd1: ${JSON.stringify(hd1)}`);
+console.log("PASS [HSBC debit advice horizontal]:", hd1.kind, hd1.merchant, hd1.amount, hd1.source);
+
+const hsbcDebitStacked = [
+  "Fund transfer debit advice 轉賬付款通知書",
+  "FPS transaction no.:",
+  "「轉數快」交易編號：",
+  "HC000000000001",
+  "Payee:",
+  "受款人：",
+  "CHAN TAI MAN",
+  "Payment amount:",
+  "付款金額：",
+  "HKD50.00",
+  "Message to recipient:",
+  "給受款人的訊息：",
+].join("\n");
+const hd2 = parseHkPaymentText(hsbcDebitStacked);
+assert.ok(hd2 && hd2.amount === 50 && hd2.kind === "expense" && hd2.merchant === "CHAN TAI MAN" && hd2.source === "轉數快 (FPS)", `Unexpected hd2: ${JSON.stringify(hd2)}`);
+console.log("PASS [HSBC debit advice stacked]:", hd2.kind, hd2.merchant, hd2.amount, hd2.source);
+
+console.log("ALL parser tests PASSED (21/21)");
 process.exit(0);
