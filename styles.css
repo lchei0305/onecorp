@@ -2904,6 +2904,7 @@ html{touch-action:manipulation}
 
 /* ---- 排版整齊度優化：防止字詞拆行與文字突出按鈕框外（保留原有色系、字體、版面與導航）---- */
 button,a.btn,.file-btn{box-sizing:border-box;max-width:100%;overflow:hidden}
+nav button,nav .plus-wrap,nav .plus{overflow:visible}
 .btn-grid-2 button,.btn-grid-2 a.btn,.btn-grid-2 .file-btn,.btn-grid-3 button,.export-row button,.row button,.row a.btn,.pager button{white-space:normal;word-break:keep-all;overflow-wrap:break-word;line-height:1.28;padding:9px 8px;font-size:clamp(12.5px,3.3vw,14px);text-align:center}
 .task-actions .task-del-btn{white-space:nowrap}
 .person-tabs button{padding:9px 5px;font-size:clamp(12px,3.2vw,14px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
