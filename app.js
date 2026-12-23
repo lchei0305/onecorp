@@ -3347,12 +3347,35 @@ function bindMore(c){
   if(c.id==="marcus")bindMoney(()=>renderPeople());
   if(c.id==="evelyn")bindWatch(()=>renderPeople());
   if(c.id==="vance")bindVanceBazi(()=>renderPeople())}
+function calcRealAssets(prefs,exps){
+  const ra=prefs&&prefs.realAssets&&typeof prefs.realAssets==="object"?prefs.realAssets:null;
+  if(!ra||!(Number(ra.asOfTs)>0)){
+    return{configured:false,bankCash:0,eWallet:0,savingsOther:0,baseTotal:0,delta:0,incomeAfter:0,expenseAfter:0,countAfter:0,current:0,asOfTs:0,updatedAt:""};
+  }
+  const r2=n=>Math.round((Number(n)||0)*100)/100;
+  const bankCash=Math.max(0,r2(ra.bankCash));
+  const eWallet=Math.max(0,r2(ra.eWallet));
+  const savingsOther=Math.max(0,r2(ra.savingsOther));
+  const baseTotal=r2(bankCash+eWallet+savingsOther);
+  const asOfTs=Number(ra.asOfTs);
+  let incomeAfter=0,expenseAfter=0,countAfter=0;
+  for(const e of (Array.isArray(exps)?exps:[])){
+    if(!e||Number(e.at)<asOfTs)continue;
+    const k=txnKind(e);
+    const amt=Math.max(0,Number(e.amount)||0);
+    if(k==="income"||k==="refund"){incomeAfter+=amt;countAfter++}
+    else if(k==="expense"){expenseAfter+=amt;countAfter++}
+  }
+  const delta=r2(incomeAfter-expenseAfter);
+  return{configured:true,bankCash,eWallet,savingsOther,baseTotal,delta,incomeAfter:r2(incomeAfter),expenseAfter:r2(expenseAfter),countAfter,current:r2(baseTotal+delta),asOfTs,updatedAt:String(ra.updatedAt||"")};
+}
 function moneyHtml(){
   maybeQueueMonthlySalaryDraft();
   const curMonth=hkMonthKey(Date.now());
   const curMonthShort=`${Number(curMonth.slice(5,7))}月`;
   const mFlow=calcCashflow(expenses,curMonth);
   const allFlow=calcCashflow(expenses,null);
+  const ra=calcRealAssets(pushPrefs,expenses);
   const sal=(pushPrefs&&pushPrefs.salary)||{};
   const filtered=expenses.filter(e=>{
     const k=txnKind(e);
@@ -3396,9 +3419,38 @@ function moneyHtml(){
      <div class="stat"><b class="amt-out">-${fmtStatAmt(mFlow.expense)}</b><span>${curMonthShort}開支</span></div>
      <div class="stat"><b style="color:${mFlow.net>=0?"#5eead4":"#fca5a5"}">${mFlow.net>=0?"+":"-"}${fmtStatAmt(mFlow.net)}</b><span>本月淨額</span></div>
    </div>
+   <div class="subcard" style="margin:10px 0">
+     <div class="gmp-sec-head" style="margin-bottom:4px">
+       <h4 style="margin:0">真實資產（剩餘追蹤）</h4>
+       <span class="ledger-tag">隨記帳自動加減</span>
+     </div>
+     ${ra.configured
+       ? `<div style="font-size:24px;font-weight:800;margin:4px 0" class="${ra.current>=0?"amt-in":"amt-out"}">${ra.current<0?"-":""}${money(Math.abs(ra.current))}</div>
+          <p class="hint" style="margin:2px 0 4px">基準 ${money(ra.baseTotal)}（銀行現金 ${money(ra.bankCash)}・電子錢包 ${money(ra.eWallet)}${ra.savingsOther>0?`・儲蓄其他 ${money(ra.savingsOther)}`:""}）｜校準後變動 ${ra.delta>=0?"+":"-"}${money(Math.abs(ra.delta))}（${ra.countAfter} 筆已入帳）</p>
+          <p class="hint" style="margin:0">自 ${esc(ra.updatedAt)} 校準起自動加減之後確認入帳嘅收支${drafts.length?`；現有 ${drafts.length} 筆待確認草稿（未扣數）`:""}。</p>`
+       : `<p class="hint" style="margin:2px 0 0">未設定起始真實資產；輸入現有銀行／現金／八達通總額後，每次記帳入帳會自動扣減或加返，隨時睇清仲剩幾多。</p>`}
+     <details class="conv" style="margin-top:8px" ${ra.configured?"":"open"}>
+       <summary>${ra.configured?"校準／修改真實資產基準":"設定起始真實資產"}</summary>
+       <div style="margin-top:8px">
+         <label><small>銀行／現金（HK$）</small><input id="raBankInput" type="number" step="0.01" min="0" inputmode="decimal" placeholder="例：50000" value="${ra.configured?esc(ra.bankCash):""}"></label>
+         <label><small>八達通／PayMe／AlipayHK（HK$）</small><input id="raWalletInput" type="number" step="0.01" min="0" inputmode="decimal" placeholder="例：800" value="${ra.configured?esc(ra.eWallet):""}"></label>
+         <label><small>儲蓄／其他真實資產（HK$，選填）</small><input id="raOtherInput" type="number" step="0.01" min="0" inputmode="decimal" placeholder="例：0" value="${ra.configured&&ra.savingsOther?esc(ra.savingsOther):""}"></label>
+         <div class="btn-grid-2" style="margin-top:6px">
+           <button type="button" class="primary" id="saveRealAssetsBtn">${ra.configured?"重新校準（由而家計）":"儲存並開始追蹤"}</button>
+           ${ra.configured?`<button type="button" class="danger-ghost" id="clearRealAssetsBtn">重設清空</button>`:`<button type="button" id="raUseZeroBtn">清零重填</button>`}
+         </div>
+         <p class="hint" id="raMsg" style="margin:6px 0 0"></p>
+       </div>
+     </details>
+   </div>
    <p class="hint">自動接收 Gmail（PayMe／AlipayHK／銀行）、八達通同捷徑草稿；同時支援隨時手動記帳同修改每筆金額、項目及收支類型。</p>
 
    ${gmailLedgerCardHtml()}
+
+   <details class="conv" style="margin:10px 0">
+     <summary>自動記帳設定與通道實測（AlipayHK SMS／八達通／捷徑）</summary>
+     <div style="margin-top:8px">${window.OneCorpFeatures?window.OneCorpFeatures.marcusShortcutsGuideHtml():""}</div>
+   </details>
 
    <details class="conv" style="margin:10px 0">
      <summary>手動記帳 ／ 補記其他日子</summary>
@@ -3901,6 +3953,39 @@ function bindMoney(refresh){
     if(String(editingExpId)===String(b.dataset.delExp))editingExpId=null;
     expenses=expenses.filter(e=>e.id!=b.dataset.delExp);store.set("expenses",expenses);window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});renderAll();refresh()});
   const ms=$("#moneyShowAllBtn");if(ms)ms.onclick=()=>{moneyShowAll=!moneyShowAll;refresh()};
+  if(window.OneCorpFeatures?.bindMarcusShortcuts)window.OneCorpFeatures.bindMarcusShortcuts(refresh);
+  const svRa=$("#saveRealAssetsBtn");
+  if(svRa)svRa.onclick=()=>{
+    const msg=$("#raMsg");
+    const rawB=String($("#raBankInput")?.value??"").trim();
+    const rawW=String($("#raWalletInput")?.value??"").trim();
+    const rawO=String($("#raOtherInput")?.value??"").trim();
+    if(!rawB&&!rawW&&!rawO){if(msg)msg.textContent="請至少輸入一項真實資產金額（可填 0）。";return}
+    const pNum=v=>{if(!v)return 0;const n=Number(v.replace(/[^\d.]/g,""));return Number.isFinite(n)&&n>=0?Math.round(n*100)/100:NaN};
+    const bankCash=pNum(rawB),eWallet=pNum(rawW),savingsOther=pNum(rawO);
+    if(!Number.isFinite(bankCash)||!Number.isFinite(eWallet)||!Number.isFinite(savingsOther)){
+      if(msg)msg.textContent="金額必須為 0 或以上嘅有效數字。";return;
+    }
+    const baseTotal=Math.round((bankCash+eWallet+savingsOther)*100)/100;
+    const now=Date.now();
+    const updatedAt=new Date(now).toLocaleString("zh-HK",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false});
+    pushPrefs={...(pushPrefs&&typeof pushPrefs==="object"?pushPrefs:{}),realAssets:{bankCash,eWallet,savingsOther,baseTotal,asOfTs:now,updatedAt}};
+    store.set("pushPrefs",pushPrefs);
+    renderAll();refresh();
+  };
+  const clRa=$("#clearRealAssetsBtn");
+  if(clRa)clRa.onclick=()=>{
+    if(clRa.dataset.armed!=="1"){clRa.dataset.armed="1";clRa.textContent="再撳確認清空";return}
+    const next={...(pushPrefs&&typeof pushPrefs==="object"?pushPrefs:{})};
+    delete next.realAssets;
+    pushPrefs=next;
+    store.set("pushPrefs",pushPrefs);
+    renderAll();refresh();
+  };
+  const zRa=$("#raUseZeroBtn");
+  if(zRa)zRa.onclick=()=>{
+    ["#raBankInput","#raWalletInput","#raOtherInput"].forEach(sel=>{const el=$(sel);if(el)el.value=""});
+  };
 }
 function updatePaperLiveDom(){
   const wrap=document.getElementById("evPaperLiveWrap");

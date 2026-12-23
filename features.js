@@ -2451,31 +2451,35 @@
     let stepsHtml = "";
     if (scGuideTab === "octopus") {
       stepsHtml = `
+        <p class="hint" style="margin:6px 0"><b>方式 A：用 iPhone Apple Wallet 嘟八達通（100% 全自動背景）</b></p>
         <ol>
-          <li>開 iPhone「捷徑」App → 底部「自動化」→「＋」→ 建立<b>八達通交易</b>自動化並開啟「自動化」（立即執行）</li>
-          <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b>，唔使填標頭！</li>
-          <li>方式揀 <b>POST</b>，要求內文揀 <b>JSON</b></li>
-          <li>加欄位：<code>amount</code>（揀變數「數量／金額」）、<code>merchant</code>（揀變數「商戶」）、<code>source</code>（打 <code>八達通</code>）</li>
-          <li>完成！以後一嘟八達通／Apple Pay，背景 1 秒自動送去 Marcus 起草稿，完全唔使彈開網頁！</li>
-        </ol>`;
+          <li>開 iPhone「捷徑」App → 底部「自動化」→「＋」→ 建立<b>交易（Transaction）</b>自動化 → 揀八達通卡 → 開啟<b>「立即執行」</b></li>
+          <li>加入動作<b>「取得 URL 內容」</b>→ 貼上上面<b>完整 URL（已含 Token）</b>，方式揀 <b>POST</b>，要求內文揀 <b>JSON</b></li>
+          <li>加欄位：<code>amount</code>（揀變數「數量／金額」）、<code>merchant</code>（揀變數「商戶」）、<code>source</code>（打 <code>八達通</code>）。月票零元同增值會自動略過！</li>
+        </ol>
+        <p class="hint" style="margin:8px 0 4px"><b>方式 B：用實體卡／八達通 App 通知（iOS 系統限制說明）</b></p>
+        <p class="hint" style="margin:0 0 6px">Apple iOS <b>唔允許</b>任何捷徑自動讀取第三方 App 通知，所以實體卡嘅八達通 App 通知冇法全自動攔截。替代方案：喺 iPhone「設定 → 輔助使用 → 觸控 → 背面輕點 → 點兩下」綁定一條截圖捷徑（<b>拍攝截圖 → Base64 編碼 → 取得 URL 內容 POST JSON</b> 傳 <code>imageBase64</code> 同 <code>source</code>=<code>八達通截圖</code>），或者直接喺 Marcus 頁揀截圖 AI 識別。</p>`;
     } else if (scGuideTab === "sms") {
       stepsHtml = `
         <ol>
-          <li>開 iPhone「捷徑」App →「自動化」→「＋」→ 觸發揀<b>「訊息（Message）」</b></li>
-          <li>「訊息包含」填 <code>PayMe</code>、<code>AlipayHK</code> 或 <code>轉數快</code> → 開啟「立即執行」</li>
+          <li>開 iPhone「捷徑」App → 底部「自動化」→「＋」→ 觸發揀<b>「訊息（Message）」</b></li>
+          <li>「訊息包含」填 <code>AlipayHK</code>（PayMe 或銀行可另加一條自動化，填 <code>PayMe</code>／<code>轉數快</code>）→ 開啟<b>「立即執行」</b></li>
           <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b> → 方式揀 <b>POST</b></li>
           <li>要求內文揀 <b>JSON</b> → Key 填 <code>text</code>，Value 揀變數<b>「捷徑輸入」</b></li>
-          <li>支援 PayMe、AlipayHK、轉數快及香港各銀行短訊，並自動跨 SMS／Gmail 防重複！</li>
+          <li>支援 AlipayHK「成功支付／元／港元」、PayMe、轉數快及香港銀行短訊，自動過濾驗證碼短訊並防重複！</li>
         </ol>`;
     } else {
       stepsHtml = `
+        <p class="hint" style="margin:6px 0"><b>方式 A：Gmail 免費雲端自動同步（最穩推薦，唔靠 iPhone 郵件 App）</b></p>
+        <p class="hint" style="margin:0 0 4px">iPhone 原生「郵件」App 對 Gmail 冇即時 Push（只支援手動或定時擷取），所以用 Google 官方免費 Apps Script 每 5 分鐘喺雲端掃一次 Gmail 最穩：鎖機、熄機都照常跑，自動捉 HSBC、PayMe、ZA Bank、恒生、中銀，並按每封信獨立 ID 去重，同標題連收兩封都唔會漏。</p>
+        <button type="button" class="primary" id="copyGmailGasBtn" style="width:100%;margin:6px 0">複製 Gmail 自動同步腳本（Apps Script）</button>
         <ol>
-          <li>iPhone 原生「郵件（Mail）」App 登入你個 Gmail（捷徑只由原生郵件 App 觸發，並非 Gmail App）</li>
-          <li>開「捷徑」→「自動化」→「＋」→ 觸發揀<b>「電子郵件（Email）」</b></li>
-          <li><b>PayMe 建議用「寄件人」</b>揀 PayMe 電郵地址（因為「你已向 XXX 過數」主旨冇 PayMe 字眼！）；或者「主旨包含」填 <code>過數</code>（另可加 <code>付款</code>、<code>AlipayHK</code>、<code>轉數快</code>）→ 揀<b>「立即執行」</b></li>
-          <li>加入動作<b>「取得 URL 內容」</b>→ 直接貼上上面<b>完整 URL（已含 Token）</b> → 方式揀 <b>POST</b></li>
-          <li>JSON 內文填 Key <code>text</code>，Value 揀變數<b>「捷徑輸入」</b>（全背景送去 Marcus 起草稿，自動防重複並自動略過增值！）</li>
-        </ol>`;
+          <li>開 <code>script.google.com</code> → 按「新專案」→ 刪走原本內容，貼上啱啱複製嘅腳本並按儲存</li>
+          <li>揀函式 <code>syncOneCorpBankEmails</code> 先按一次「執行」，完成 Google 授權</li>
+          <li>左邊撳「觸發條件（鬧鐘圖示）」→「新增觸發條件」→ 選 <code>syncOneCorpBankEmails</code>、時間驅動、每 5 分鐘 → 搞掂！</li>
+        </ol>
+        <p class="hint" style="margin:8px 0 4px"><b>方式 B：iPhone 原生「郵件」自動化</b></p>
+        <p class="hint" style="margin:0 0 6px">喺 iPhone「設定 → App → 郵件 → 郵件帳户 → 擷取新資料」將 Gmail 設做「擷取 → 每 15 分鐘」；捷徑條件淨留銀行「寄件人」，中間加「<b>從 內容 取得文字</b>」，最底 POST JSON 填 Key <code>text</code> = 變數「<b>文字</b>」。</p>`;
     }
 
     return `
@@ -2484,16 +2488,18 @@
         ${
           token
             ? `<p><small>完整捷徑 URL（已含 Token，直接貼入捷徑即可）：</small><br><code id="scIntakeUrl">${esc(fullEndpoint)}</code></p>
-               <div class="btn-grid-2" style="margin-bottom:10px">
+               <div class="btn-grid-2" style="margin-bottom:8px">
                  <button type="button" class="primary" id="copyScUrlBtn">複製完整 URL</button>
                  <button type="button" id="copyScTokBtn">淨複製 Token</button>
                </div>`
             : `<p><small>POST 連結：</small><br><code id="scIntakeUrl">${esc(endpoint)}</code></p>
-               <button type="button" class="primary" id="loadScTokBtn" style="width:100%;margin-bottom:10px">顯示並複製完整 URL（需登入）</button>`
+               <button type="button" class="primary" id="loadScTokBtn" style="width:100%;margin-bottom:8px">顯示並複製完整 URL（需登入）</button>`
         }
+        <button type="button" id="testScIntakeBtn" style="width:100%;margin-bottom:4px">實測背景記帳通道（唔寫入正式草稿）</button>
+        <p class="hint" id="scTestStatus" style="margin:4px 0 8px"></p>
         <div class="chip-row">
           <button type="button" class="chip ${scGuideTab === "octopus" ? "on" : ""}" data-sc-tab="octopus">八達通／Apple Pay</button>
-          <button type="button" class="chip ${scGuideTab === "sms" ? "on" : ""}" data-sc-tab="sms">銀行 SMS／AlipayHK</button>
+          <button type="button" class="chip ${scGuideTab === "sms" ? "on" : ""}" data-sc-tab="sms">AlipayHK SMS／銀行</button>
           <button type="button" class="chip ${scGuideTab === "mail" ? "on" : ""}" data-sc-tab="mail">PayMe／銀行郵件</button>
         </div>
         ${stepsHtml}
@@ -2530,6 +2536,104 @@
     document.getElementById("copyScTokBtn")?.addEventListener("click", (e) => {
       if (pushUi.tokens?.shortcutToken) copyText(pushUi.tokens.shortcutToken, e.currentTarget);
     });
+    const gasBtn = document.getElementById("copyGmailGasBtn");
+    if (gasBtn) {
+      gasBtn.onclick = async () => {
+        const origLabel = gasBtn.textContent;
+        if (!pushUi.tokens?.shortcutToken) {
+          try {
+            pushUi.tokens = await apiJson("/api/shortcut/token");
+          } catch {
+            // Fall back to placeholder if user is not signed in
+          }
+        }
+        const tok = pushUi.tokens?.shortcutToken || "";
+        const fullEndpoint = tok
+          ? `${location.origin}/api/shortcut/intake?token=${encodeURIComponent(tok)}`
+          : "請貼上你的完整URL";
+        const script = [
+          `var ONECORP_URL = ${JSON.stringify(fullEndpoint)};`,
+          "",
+          "function syncOneCorpBankEmails() {",
+          "  var props = PropertiesService.getUserProperties();",
+          "  var seen = [];",
+          "  try { seen = JSON.parse(props.getProperty('seenIds') || '[]'); } catch (e) { seen = []; }",
+          "  var seenMap = {};",
+          "  for (var k = 0; k < seen.length; k++) seenMap[seen[k]] = true;",
+          "  var query = 'newer_than:2d (from:hsbc@notification.hsbc.com.hk OR from:no-reply@secure-app.payme.hsbc.com.hk OR from:payme.hsbc.com.hk OR from:za.group OR from:zabank.hk OR from:hangseng.com OR from:bochk.com OR subject:\"轉數快\" OR subject:\"FPS\" OR subject:\"過數\" OR subject:\"Fund transfer\")';",
+          "  var threads = GmailApp.search(query, 0, 20);",
+          "  var cutoffMs = Date.now() - 48 * 60 * 60 * 1000;",
+          "  var added = false;",
+          "  for (var i = 0; i < threads.length; i++) {",
+          "    var msgs = threads[i].getMessages();",
+          "    for (var j = 0; j < msgs.length; j++) {",
+          "      var m = msgs[j];",
+          "      var id = m.getId();",
+          "      if (seenMap[id]) continue;",
+          "      if (m.getDate().getTime() < cutoffMs) continue;",
+          "      var payload = {",
+          "        text: (m.getSubject() || '') + '\\n' + (m.getPlainBody() || '').slice(0, 3500),",
+          "        source: 'Gmail 自動同步',",
+          "      };",
+          "      var res = UrlFetchApp.fetch(ONECORP_URL, {",
+          "        method: 'post',",
+          "        contentType: 'application/json',",
+          "        payload: JSON.stringify(payload),",
+          "        muteHttpExceptions: true,",
+          "      });",
+          "      var code = res.getResponseCode();",
+          "      if (code >= 200 && code < 300) {",
+          "        seen.push(id);",
+          "        seenMap[id] = true;",
+          "        added = true;",
+          "      }",
+          "    }",
+          "  }",
+          "  if (added) {",
+          "    props.setProperty('seenIds', JSON.stringify(seen.slice(-200)));",
+          "  }",
+          "}",
+        ].join("\n");
+        copyText(script, gasBtn, "已複製 Gmail 同步腳本 ✓");
+        setTimeout(() => {
+          if (gasBtn.isConnected && gasBtn.textContent === "已複製 Gmail 同步腳本 ✓") {
+            gasBtn.textContent = origLabel;
+          }
+        }, 2500);
+      };
+    }
+    const testBtn = document.getElementById("testScIntakeBtn");
+    if (testBtn) {
+      testBtn.onclick = async () => {
+        const st = document.getElementById("scTestStatus");
+        testBtn.disabled = true;
+        if (st) st.textContent = "正在測試 /api/shortcut/intake 通道與解析器…";
+        try {
+          if (!pushUi.tokens?.shortcutToken) {
+            pushUi.tokens = await apiJson("/api/shortcut/token");
+          }
+          const tok = pushUi.tokens?.shortcutToken || "";
+          const res = await fetch(`/api/shortcut/intake?token=${encodeURIComponent(tok)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              dryRun: true,
+              text: "[AlipayHK] 您已於 7-Eleven 成功支付 HK$32.50。",
+              source: "通道測試",
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          const p = data.parsed || {};
+          const cloudTxt = data.firestoreQueueReady ? "已接通" : "本機模式";
+          if (st) st.textContent = `通道正常（已核實 Token）｜解析測試：${p.merchant || "—"} HK$${Number(p.amount || 0).toFixed(2)}（未寫入正式草稿）｜Firestore 雲端佇列：${cloudTxt}`;
+        } catch (err) {
+          if (st) st.textContent = `通道測試失敗：${err?.message || "請確認已登入雲端帳號後再試。"}`;
+        } finally {
+          if (testBtn.isConnected) testBtn.disabled = false;
+        }
+      };
+    }
     bindPullPendingButton("pullPendingBtn");
     document.querySelectorAll("[data-sc-tab]").forEach((b) => {
       b.onclick = () => {
