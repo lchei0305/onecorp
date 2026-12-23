@@ -452,7 +452,14 @@ async function bootFirebase() {
   testConnection();
 
   window.__onecorpIdToken = async (forceRefresh = false) => {
-    if (!auth?.currentUser) return '';
+    if (!auth) return '';
+    if (!auth.currentUser && typeof auth.authStateReady === 'function') {
+      await Promise.race([
+        auth.authStateReady().catch(() => {}),
+        new Promise((r) => setTimeout(r, 3500)),
+      ]);
+    }
+    if (!auth.currentUser) return '';
     return auth.currentUser.getIdToken(Boolean(forceRefresh));
   };
 

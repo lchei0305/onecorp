@@ -620,6 +620,12 @@ async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
   let lastErr=null;
   for(let attempt=0;attempt<2;attempt++){
     const headers={"Content-Type":"application/json"};
+    if(typeof window.__onecorpIdToken!=="function"){
+      const waitEnd=Date.now()+2400;
+      while(typeof window.__onecorpIdToken!=="function"&&Date.now()<waitEnd){
+        await new Promise(res=>setTimeout(res,150));
+      }
+    }
     if(window.__onecorpIdToken){
       try{
         const tok=await window.__onecorpIdToken(attempt>0);
@@ -1188,13 +1194,6 @@ function executeAgentActions(actions,rawText,colleagueId,viaSophie){
     }
     window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
   }
-  /* Local Cantonese fallback: if directed to Nathan for bus schedules and Gemini didn't emit BUS_LOOKUP */
-  if(!busLookup&&colleagueId==="nathan"&&/巴士|班次|幾時有車|下一班|九巴|城巴|查車|到站/.test(String(rawText||""))){
-    const rm=String(rawText||"").toUpperCase().match(/\b([A-Z]{0,2}\d{1,3}[A-Z]{0,2})\b/);
-    actionType=actionType||"bus";
-    busLookup={route:rm?rm[1]:"",stopKeyword:""};
-    notes.push(`Nathan 已準備好一次性即查${busLookup.route?` ${busLookup.route} `:"巴士"}實時班次（唔會自動記線）。`);
-  }
   return {notes,actionType,busLookup,pushSetup};
 }
 function buildClientAgentSnapshot(){
@@ -1438,6 +1437,7 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
   task.collaborationTrace=realTrace;
   task.receipts=realReceipts;
   task.relay=realTrace.length>1?realTrace.map(t=>t.colleagueId):(realHandoffs.length?realHandoffs.map(h=>h.colleague):[]);
+  const isAuthErr=Boolean(geminiErr&&(geminiErr.status===401||geminiErr.status===403));
   let exec={notes:[],actionType:"",busLookup:null,pushSetup:null};
   if(hasServerEngine){
     await applyStatePatch(aiRes.statePatch);
@@ -1448,7 +1448,7 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
     const inferred=actionTypeFromReceipts(realReceipts);
     if(inferred)exec.actionType=inferred;
     else if(!exec.actionType&&realReceipts.some(r=>r&&r.domain==="bus"))exec.actionType="bus";
-  }else{
+  }else if(!isAuthErr){
     exec=executeAgentActions(aiRes?.actions||[],displayText,colleague.id,viaSophie);
   }
   if(exec.actionType)task.actionType=exec.actionType;
@@ -1481,17 +1481,17 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
       mergeAutonomousData([],[hoAct]);
     }
   }else if(geminiErr){
-    task.report=(exec.notes.length
-      ? `${viaSophie?"已交 "+colleague.name+" 處理並先存本機草稿":"已先存本機草稿"}${execNote}\n（未能連線後端 AI：${geminiErr.message}）`
-      : `未能連線後端 AI（${geminiErr.message}），未有改動雲端資料庫。`);
+    task.report=exec.notes.length
+      ? `${execNote.trim()}\n（未能連線後端 AI，已暫存本機待確認草稿：${geminiErr.message}）`
+      : `未完成：${geminiErr.message}`;
   }else{
     task.report=`未收到後端有效回覆，未有確認完成。${execNote}`;
   }
   const serverState=aiRes?.taskState||"";
-  const needApproval=serverState==="waiting_approval"
+  const isFailed=Boolean(geminiErr)||serverState==="failed"||(!aiRes?.text&&!exec.notes.length);
+  const needApproval=!isFailed&&(serverState==="waiting_approval"
     ? true
-    : (exec.actionType?false:(typeof aiRes?.needsApproval==="boolean"?aiRes.needsApproval:isRedLineTask(colleague,displayText)));
-  const isFailed=serverState==="failed"||(Boolean(geminiErr)&&!exec.notes.length)||(!aiRes?.text&&!exec.notes.length);
+    : (exec.actionType?false:(typeof aiRes?.needsApproval==="boolean"?aiRes.needsApproval:isRedLineTask(colleague,displayText))));
   task.taskState=needApproval?"waiting_approval":(isFailed?"failed":"done");
   task.status=needApproval?"等你批准":(isFailed?"未完成":"已完成");
   task.chatLog=[
@@ -1500,7 +1500,7 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
   ];
   delete task.busySince;
   const hasChangedReceipt=realReceipts.some(r=>r&&r.ok&&r.changed);
-  const openInChat=Boolean(hasChangedReceipt||realTrace.length>1||exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
+  const openInChat=Boolean(isFailed||hasChangedReceipt||realTrace.length>1||exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
   store.set("tasks",tasks);renderAll();openReport(task,openInChat?"對話":"簡報");
   return task}
 async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,opts){

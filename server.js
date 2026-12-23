@@ -441,7 +441,7 @@ async function requireFirebaseAuth(req, res, next) {
   const header = String(req.headers.authorization || '');
   if (!header.startsWith('Bearer ')) {
     return res.status(401).json({
-      error: '請先去「工具 → 更多」登入帳號先可使用後端服務（未登入唔可以呼叫）。',
+      error: '請先撳右上角「設定」登入帳號先可使用後端服務（未登入唔可以呼叫）。',
     });
   }
   const token = header.slice(7).trim();

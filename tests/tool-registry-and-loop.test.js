@@ -32,7 +32,8 @@ function makeFakeDeps(runtime, overrides = {}) {
       const toTuenMun = /屯門/.test(directionHint || '');
       const list = toTuenMun ? stopsToTuenMun : stopsToWanChai;
       const kw = String(stopKeyword || '').replace(/(?:巴士站|總站|站)$/, '').trim();
-      const hit = kw ? list.find((s) => s.nameTc.includes(kw) || kw.includes(s.nameTc)) : list[0];
+      const effectiveKw = toTuenMun && /大館/.test(kw) ? '利源東街' : kw;
+      const hit = effectiveKw ? list.find((s) => s.nameTc.includes(effectiveKw) || effectiveKw.includes(s.nameTc)) : list[0];
       if (!hit) {
         return {
           ok: false,
@@ -357,7 +358,36 @@ const PROFILES = {
   assert.ok(/暫時未收到|暫未有|冇/.test(ryanEmpty.after), `Ryan must honestly say no data, got: ${ryanEmpty.after}`);
   console.log('PASS [Alan learning in agentMemories & Ryan empty data honesty]');
 
-  console.log('ALL tool-registry-and-loop tests PASSED (10/10)');
+  // 11. Regression: Alex screenshot prompt — 1730 start to 18:00 end + single-day onlyDate
+  const exactPrompt = '今日1730中環大館放工，我要搭961返屯門，幫我由1730開始通知每班班次剩幾多分鐘直至18:00，謝謝。';
+  const tExact = parseCantoneseTransportIntent(exactPrompt);
+  assert.strictEqual(tExact.route, '961');
+  assert.strictEqual(tExact.departureTime, '17:30', `Expected 17:30, got ${tExact.departureTime}`);
+  assert.strictEqual(tExact.endTime, '18:00', `Expected 18:00, got ${tExact.endTime}`);
+  assert.strictEqual(tExact.originLandmark, '中環大館');
+  assert.strictEqual(tExact.destination, '屯門');
+  assert.strictEqual(tExact.dayOffset, 0);
+
+  const rtShot = makeMemRuntime({ 'reminders.json': { events: [], duties: [], commuteAlerts: [], sent: {} } });
+  const regShot = createToolRegistry(makeFakeDeps(rtShot));
+  const ctxShot = makeCtx({ todayIso: '2026-12-23' });
+  await runAgentToolLoop({
+    ai: null,
+    colleagueId: 'nathan',
+    colleagueProfile: PROFILES.nathan,
+    userPrompt: exactPrompt,
+    toolRegistry: regShot,
+    stateCtx: ctxShot,
+  });
+  const savedAlerts = rtShot.readRuntimeJson('reminders.json', {}).commuteAlerts;
+  assert.strictEqual(savedAlerts.length, 1, 'Must create 1 single-day bus alert');
+  assert.strictEqual(savedAlerts[0].route, '961');
+  assert.strictEqual(savedAlerts[0].offWorkTime, '17:30');
+  assert.strictEqual(savedAlerts[0].windowBeforeMin, 30, '17:30 to 18:00 must be a 30-min window');
+  assert.strictEqual(savedAlerts[0].onlyDate, '2026-12-23', '今日 must create single-day onlyDate');
+  console.log('PASS [Alex screenshot regression]: 17:30-18:00 single-day 2026-12-23 961 created');
+
+  console.log('ALL tool-registry-and-loop tests PASSED (11/11)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);
