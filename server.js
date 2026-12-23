@@ -533,7 +533,7 @@ function cleanHkMerchant(raw, fallback) {
     .replace(/[。.,;:\s]+$/, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!s || /^(?:HKD|HK\$|USD|US\$|RMB|CNY|港幣|港元|\$)?\s*[\d,.\-\s]+$/i.test(s)) return fallback || '未識別商戶';
+  if (!s || /^(?:HKD|HK\$|USD|US\$|RMB|CNY|港幣|港元|\$)?\s*[\d,.\-\s*xX]+$/i.test(s)) return fallback || '未識別商戶';
   return s.slice(0, 60);
 }
 
@@ -710,7 +710,8 @@ function parseHkPaymentText(rawText, explicitSource) {
         (t.match(/(?:受款人|收款人)[名稱戶口]*[：:\s]+([^\n。()]{1,45})/)
           || t.match(/(?:HKD|HK\$|港幣|\$)\s*[\d,.]+\s*至\s*([^\n。()]{1,45})/i)
           || t.match(/(?:轉賬|轉帳|付款)(?:予|給|至)\s*([^\n,，。()]{1,40})/)
-          || t.match(/(?:to|payee|beneficiary)[:\s]+([A-Za-z0-9\u4e00-\u9fff &.,'*\-/]{2,45})/i)
+          || t.match(/(?:payee|beneficiary)(?:\s*name)?[:\s]+([A-Za-z0-9\u4e00-\u9fff &.,'*\-/]{2,45})/i)
+          || t.match(/\bto\s+(?!(?:HKD|HK\$|USD|US\$|RMB|CNY|\$|your\b|the\b|this\b|view\b|check\b|confirm\b|log\s*in\b|details\b|continue\b|learn\b|manage\b|update\b|receive\b|protect\b|prevent\b))([A-Za-z0-9\u4e00-\u9fff &.,'*\-/]{2,45})/i)
           || [])[1] || '轉數快付款';
       return {
         amount: amt.amount,
@@ -733,7 +734,7 @@ function parseHkPaymentText(rawText, explicitSource) {
       (t.match(/(?:受款人|收款人)[名稱戶口]*[：:\s]+([^\n。()]{1,45})/)
         || t.match(/(?:HKD|HK\$|港幣|\$)\s*[\d,.]+\s*至\s*([^\n。()]{1,45})/i)
         || t.match(/(?:商戶[名稱]*|payee|merchant)[：:\s]+([^\n。()]{1,45})/i)
-        || t.match(/(?:at|to\s+)([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)
+        || t.match(/(?:\bat\s+|\bto\s+)(?!(?:HKD|HK\$|USD|US\$|RMB|CNY|\$|your\b|the\b|this\b|view\b|check\b|confirm\b|log\s*in\b|details\b|continue\b|learn\b|manage\b|update\b|receive\b|protect\b|prevent\b))([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)
         || t.match(/(?:於|在)\s*(?!\d{4}[-/年])([A-Za-z0-9\u4e00-\u9fff &.'\-*/]{2,42})/i)
         || [])[1] ||
       (bankMatch ? `${bankMatch[1]} ${isTransfer ? '轉賬' : '簽帳'}` : isTransfer ? '銀行轉賬' : '未識別商戶');
@@ -2555,31 +2556,69 @@ function extractGmailPaymentDetails({ from, subject, bodyText, snippet }) {
     .slice(0, 40);
   const emailSubject = String(subject || '').replace(/\s+/g, ' ').trim().slice(0, 90);
   const body = String(bodyText || snippet || '').replace(/\r/g, '');
-  const remarkRe = /(?:訊息|備註|附言|付款說明|用途|交易詳情|交易內容|商品名稱|商品|項目|Message|Note|Remark|Memo|Description|Item|Reference\s*Note)[：:\s]+([^\n]{2,80})/gi;
-  const boilerplateRe = /^(?:詳情請登入|請登入|請查閱|無|N\/A|none|-+)$/i;
+  const boilerplateValRe = /^(?:詳情請登入|請登入|請查閱|不適用|無|沒有|N\/A|none|-+)$/i;
+  const headerValRe = /^(?:日期|時間|金額|參考編號|交易編號|受款人|收款人|轉出戶口|轉入戶口|Date|Time|Amount|Reference|Status|From|To)[：:\s]*$/i;
+  const isUsefulNote = (rawVal) => {
+    const val = String(rawVal || '').replace(/\s+/g, ' ').trim();
+    if (!val || val.length < 2) return '';
+    if (boilerplateValRe.test(val) || /詳情請登入|請登入.*查閱/.test(val)) return '';
+    if (headerValRe.test(val)) return '';
+    return val.slice(0, 100);
+  };
+
   let note = '';
+  const sameLineRe = /(?:給受款人的訊息|致受款人訊息|受款人訊息|轉賬備註|轉帳備註|交易備註|付款備註|付款說明|付款用途|購買項目|商品名稱|交易詳情|交易內容|訊息|備註|附言|用途|商品|項目|Message\s+to\s+(?:payee|recipient)|Payment\s+(?:purpose|details|description|note|reference)|Transaction\s+details|Item\s+name|Description|Remark|Memo|Note|Message)[：:\t ]+([^\n]{2,90})/gi;
   let m;
-  while ((m = remarkRe.exec(body)) !== null) {
-    const val = String(m[1] || '').replace(/\s+/g, ' ').trim();
-    if (!val || boilerplateRe.test(val) || /詳情請登入|請登入.*查閱/.test(val)) continue;
-    note = val.slice(0, 100);
-    break;
+  while ((m = sameLineRe.exec(body)) !== null) {
+    const ok = isUsefulNote(m[1]);
+    if (ok) {
+      note = ok;
+      break;
+    }
   }
   if (!note) {
-    note = [emailFrom, emailSubject].filter(Boolean).join('｜').slice(0, 100);
+    const nextLineRe = /(?:給受款人的訊息|致受款人訊息|受款人訊息|轉賬備註|轉帳備註|付款備註|付款用途|商品名稱|交易詳情|交易內容|Message\s+to\s+(?:payee|recipient)|Payment\s+purpose)[：:\t ]*\n\s*([^\n]{2,90})/gi;
+    while ((m = nextLineRe.exec(body)) !== null) {
+      const ok = isUsefulNote(m[1]);
+      if (ok) {
+        note = ok;
+        break;
+      }
+    }
   }
-  const excerpt = body
+
+  const txnTypeMatch = body.match(/(?:交易類別|交易類型|賬單類別|賬單商戶|商戶類別|付款方式|Transaction\s+Type|Bill\s+Type|Merchant\s+Category)[：:\t ]+([^\n]{2,50})/i);
+  const txnType = txnTypeMatch ? String(txnTypeMatch[1] || '').replace(/\s+/g, ' ').trim() : '';
+  let emailSummary = '';
+  if (note) {
+    emailSummary = note;
+  } else {
+    const base = [emailFrom, txnType, emailSubject && emailSubject !== txnType ? emailSubject : '']
+      .filter(Boolean)
+      .join('｜')
+      .slice(0, 95);
+    emailSummary = base ? `${base}（電郵未寫用途，可按「編輯」記低）` : '';
+  }
+
+  const lineNoiseRe = /view\s+in\s+browser|do\s+not\s+reply|請勿回覆|如未能正常顯示|繁體中文\s*[\|｜\/]\s*english|^english$|^繁體中文$|confidential|免責聲明|unsubscribe|取消訂閱|privacy\s+policy|copyright\s*\u00a9/i;
+  const txnSignalRe = /金額|HKD|HK\$|港幣|商戶|受款人|收款人|訊息|備註|用途|類別|交易|付款|轉賬|轉帳|過數|消費|簽帳|卡號|戶口|Amount|Merchant|Payee|Message|Purpose|Remark|Transaction|Paid|Transfer/i;
+  const cleanLines = body
     .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join('\n')
-    .slice(0, 320);
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter((line) => line && !lineNoiseRe.test(line));
+  const txnLines = [];
+  const otherLines = [];
+  for (const line of cleanLines) {
+    if (txnSignalRe.test(line)) txnLines.push(line);
+    else otherLines.push(line);
+  }
+  const excerpt = [...txnLines, ...otherLines].join('\n').slice(0, 380);
   const rawParts = [];
   if (emailFrom) rawParts.push(`發件人：${emailFrom}`);
   if (emailSubject) rawParts.push(`主旨：${emailSubject}`);
   if (excerpt) rawParts.push(`內容：${excerpt}`);
-  const raw = rawParts.join('\n').slice(0, 420);
-  return { emailFrom, emailSubject, note, raw };
+  const raw = rawParts.join('\n').slice(0, 500);
+  return { emailFrom, emailSubject, note, emailSummary, raw };
 }
 
 app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
@@ -2596,6 +2635,10 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
   const days = Math.max(1, Math.min(30, Number(body.days) || 14));
   const maxMessages = Math.max(5, Math.min(30, Number(body.maxResults) || 25));
   const knownIds = new Set(Array.isArray(body.knownGmailIds) ? body.knownGmailIds.map(String) : []);
+  const refreshDraftIds = Array.isArray(body.refreshDraftIds)
+    ? Array.from(new Set(body.refreshDraftIds.map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 12)
+    : [];
+  const refreshSet = new Set(refreshDraftIds);
 
   // Strictly scoped read-only search query targeting Hong Kong payment / banking alerts only
   const query = [
@@ -2629,7 +2672,7 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
 
     const listData = await listRes.json().catch(() => ({}));
     const msgRefs = Array.isArray(listData.messages) ? listData.messages : [];
-    if (!msgRefs.length) {
+    if (!msgRefs.length && !refreshDraftIds.length) {
       return res.json({
         ok: true,
         scanned: 0,
@@ -2637,14 +2680,16 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
         skippedTopups: 0,
         skippedNonPayment: 0,
         items: [],
+        refreshedItems: [],
+        invalidDraftIds: [],
       });
     }
 
-    const toFetch = [];
+    const toFetch = [...refreshDraftIds];
     let skippedKnown = 0;
     for (const m of msgRefs) {
       const mid = String(m?.id || '');
-      if (!mid) continue;
+      if (!mid || refreshSet.has(mid)) continue;
       if (knownIds.has(mid)) {
         skippedKnown++;
         continue;
@@ -2653,12 +2698,14 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
     }
 
     const items = [];
+    const refreshedItems = [];
+    const invalidDraftIds = [];
     let skippedTopups = 0;
     let skippedNonPayment = 0;
 
-    // Fetch up to 18 new payment-candidate emails in small concurrent batches
+    // Fetch up to 20 payment-candidate emails (including active unconfirmed drafts to refresh)
     const batchSize = 6;
-    const limited = toFetch.slice(0, 18);
+    const limited = toFetch.slice(0, 20);
     for (let i = 0; i < limited.length; i += batchSize) {
       const chunk = limited.slice(i, i + batchSize);
       const fetched = await Promise.allSettled(
@@ -2678,6 +2725,8 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
       for (const r of fetched) {
         if (r.status !== 'fulfilled' || !r.value) continue;
         const msg = r.value;
+        const msgId = String(msg.id || '');
+        const isRefresh = refreshSet.has(msgId);
         const headers = Array.isArray(msg?.payload?.headers) ? msg.payload.headers : [];
         const getHdr = (name) => {
           const hit = headers.find((h) => String(h?.name || '').toLowerCase() === name.toLowerCase());
@@ -2689,11 +2738,13 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
         const bodyText = extractGmailPlainBody(msg.payload);
         if (isNonTransactionEmail(subject, bodyText || snippet)) {
           skippedNonPayment++;
+          if (isRefresh && msgId) invalidDraftIds.push(msgId);
           continue;
         }
         const combined = [from, subject, bodyText || snippet].filter(Boolean).join('\n').slice(0, 3200);
         if (!combined) {
           skippedNonPayment++;
+          if (isRefresh && msgId) invalidDraftIds.push(msgId);
           continue;
         }
 
@@ -2711,23 +2762,26 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
         const parsed = parseHkPaymentText(combined, srcHint);
         if (!parsed) {
           skippedNonPayment++;
+          if (isRefresh && msgId) invalidDraftIds.push(msgId);
           continue;
         }
         if (parsed.ignore) {
           skippedTopups++;
+          if (isRefresh && msgId) invalidDraftIds.push(msgId);
           continue;
         }
         if (!(parsed.amount > 0)) {
           skippedNonPayment++;
+          if (isRefresh && msgId) invalidDraftIds.push(msgId);
           continue;
         }
 
         const atMs = Number(msg.internalDate) || Date.now();
         const kind = parsed.refund ? 'refund' : (parsed.kind === 'income' ? 'income' : 'expense');
         const details = extractGmailPaymentDetails({ from, subject, bodyText, snippet });
-        items.push({
-          id: `gm-${msg.id}`,
-          gmailMsgId: String(msg.id),
+        const itemObj = {
+          id: `gm-${msgId}`,
+          gmailMsgId: msgId,
           amount: Math.round(Number(parsed.amount) * 100) / 100,
           merchant: String(parsed.merchant || 'Gmail 付款').slice(0, 60),
           source: String(parsed.source || srcHint).slice(0, 36),
@@ -2738,8 +2792,11 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
           note: details.note,
           emailFrom: details.emailFrom,
           emailSubject: details.emailSubject,
+          emailSummary: details.emailSummary,
           raw: details.raw,
-        });
+        };
+        if (isRefresh) refreshedItems.push(itemObj);
+        else items.push(itemObj);
       }
     }
 
@@ -2751,6 +2808,8 @@ app.post('/api/gmail/sync-payments', requireFirebaseAuth, async (req, res) => {
       skippedTopups,
       skippedNonPayment,
       items,
+      refreshedItems,
+      invalidDraftIds,
     });
   } catch (err) {
     console.error('Gmail sync-payments error:', err?.message || err);

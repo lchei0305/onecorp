@@ -3385,15 +3385,15 @@ function moneyHtml(){
    ${drafts.map(d=>{
      const k=txnKind(d);
      const isEditing=String(editingDraftId)===String(d.id);
-     const noteLine=String(d.note||d.emailSubject||"").trim();
+     const purposeLine=String(d.note||d.emailSummary||d.emailSubject||deriveSummaryFromRaw(d.raw,d.merchant)||"").trim();
      return`<div class="card ${d.status==="疑似重複"?"attention":""}">
        <div class="ledger-head">
          <div class="ledger-main">${fmtSigned(d.amount,k)} <b>${esc(d.merchant)}</b></div>
          <span class="ledger-tag">${esc(d.source||"草稿")}</span>
        </div>
        <small class="ledger-sub">${esc(d.status)}・${hkDateIso(d.at)}</small>
-       ${noteLine?`<div class="ledger-note">付款用途／詳情：${esc(noteLine)}</div>`:""}
-       ${d.raw?`<details class="ledger-raw"><summary>睇原電郵／通知內容</summary><div>${esc(d.raw)}</div></details>`:""}
+       ${purposeLine?`<div class="ledger-note"><b>付款了甚麼：</b>${esc(purposeLine)}</div>`:""}
+       ${d.raw?`<details class="ledger-raw"><summary>展開原電郵／通知內容</summary><div>${esc(d.raw)}</div></details>`:""}
        ${isEditing
          ? renderEditForm("dr",d)
          : `<div class="btn-grid-2" style="margin-top:10px">
@@ -3415,12 +3415,13 @@ function moneyHtml(){
          ${renderEditForm("ex",e)}
        </div>`;
      }
+     const expNote=String(e.note||e.emailSummary||e.emailSubject||deriveSummaryFromRaw(e.raw,e.merchant)||"").trim();
      return`<div class="ledger-row">
        <div class="ledger-info">
          <div class="ledger-line">${fmtSigned(e.amount,k)} <b class="ledger-merch">${esc(e.merchant)}</b></div>
          <small class="ledger-sub">${esc(e.source||"")}・${new Date(e.at).toLocaleString("zh-HK",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</small>
-         ${e.note?`<div class="ledger-note">${esc(e.note)}</div>`:""}
-         ${e.raw?`<details class="ledger-raw"><summary>睇原電郵／通知</summary><div>${esc(e.raw)}</div></details>`:""}
+         ${expNote?`<div class="ledger-note">付款了甚麼：${esc(expNote)}</div>`:""}
+         ${e.raw?`<details class="ledger-raw"><summary>展開原電郵／通知</summary><div>${esc(e.raw)}</div></details>`:""}
        </div>
        <div class="ledger-actions">
          <button type="button" class="mini-btn" data-edit-exp="${e.id}">改</button>
@@ -3442,14 +3443,54 @@ function googleSignInButtonHtml(label,id){
     <span class="gsi-material-button-contents">${esc(label)}</span>
   </button>`;
 }
+function deriveSummaryFromRaw(raw,merchant){
+  const s=String(raw||"").replace(/\r/g,"").trim();
+  if(!s)return"";
+  const lines=s.split("\n").map(l=>l.trim()).filter(Boolean);
+  let from="",subj="",body="";
+  if(lines.some(l=>/^(?:發件人|主旨|內容)：/.test(l))){
+    for(const l of lines){
+      if(l.startsWith("發件人："))from=l.slice(4).trim();
+      else if(l.startsWith("主旨："))subj=l.slice(3).trim();
+      else if(l.startsWith("內容："))body+=(body?" ":"")+l.slice(3).trim();
+      else body+=(body?" ":"")+l;
+    }
+  }else{
+    const parts=s.split("｜").map(x=>x.trim()).filter(Boolean);
+    subj=parts[0]||"";
+    body=parts.slice(1).join("｜");
+  }
+  const clean=txt=>String(txt||"")
+    .replace(/view\s+in\s+browser|do\s+not\s+reply|請勿回覆.*?電郵|如未能正常顯示.*?(?:按此|瀏覽器)|繁體中文\s*[\|｜\/]\s*english/gi,"")
+    .replace(/\s+/g," ").trim();
+  const cSubj=clean(subj),cBody=clean(body),cFrom=clean(from);
+  const out=[];
+  if(cFrom&&!cSubj.includes(cFrom))out.push(cFrom);
+  if(cSubj)out.push(cSubj);
+  else if(cBody)out.push(cBody);
+  let res=out.join("｜").trim();
+  if(res&&merchant&&res===String(merchant).trim()&&cBody&&cBody!==res)res=cBody;
+  if(!res)res=cBody;
+  return res.slice(0,120);
+}
 let gmailSyncBusy=false;
 let gmailSyncNote="";
-function getKnownGmailIds(){
+function getKnownGmailIds(excludeSet){
   const set=new Set();
-  for(const d of drafts)if(d?.gmailMsgId)set.add(String(d.gmailMsgId));
+  for(const d of drafts){
+    if(!d?.gmailMsgId)continue;
+    const mid=String(d.gmailMsgId);
+    if(excludeSet&&excludeSet.has(mid))continue;
+    set.add(mid);
+  }
   for(const e of expenses)if(e?.gmailMsgId)set.add(String(e.gmailMsgId));
   const seen=Array.isArray(pushPrefs?.gmailSeenIds)?pushPrefs.gmailSeenIds:[];
-  for(const id of seen)if(id)set.add(String(id));
+  for(const id of seen){
+    if(!id)continue;
+    const mid=String(id);
+    if(excludeSet&&excludeSet.has(mid))continue;
+    set.add(mid);
+  }
   return Array.from(set).slice(-160);
 }
 function rememberGmailSeenId(mid){
@@ -3496,10 +3537,17 @@ async function syncGmailPayments(opts={}){
       const idTok=await window.__onecorpIdToken(false);
       if(idTok)headers.Authorization="Bearer "+idTok;
     }
+    const refreshDraftIds=drafts.filter(d=>d?.gmailMsgId).map(d=>String(d.gmailMsgId)).slice(0,12);
+    const refreshSet=new Set(refreshDraftIds);
     const r=await fetchWithTimeout("/api/gmail/sync-payments",{
       method:"POST",
       headers,
-      body:JSON.stringify({days:Number(opts.days)||14,maxResults:25,knownGmailIds:getKnownGmailIds()}),
+      body:JSON.stringify({
+        days:Number(opts.days)||14,
+        maxResults:25,
+        knownGmailIds:getKnownGmailIds(refreshSet),
+        refreshDraftIds,
+      }),
     },25000);
     const data=await r.json().catch(()=>({}));
     if(r.status===401||data.reauth){
@@ -3511,31 +3559,79 @@ async function syncGmailPayments(opts={}){
       gmailSyncNote=data.error||"掃描 Gmail 失敗，請稍後再試。";
       return;
     }
-    const incoming=Array.isArray(data.items)?data.items:[];
-    let added=0,dups=0;
     const seenIds=new Set(Array.isArray(pushPrefs?.gmailSeenIds)?pushPrefs.gmailSeenIds:[]);
+    let added=0,updated=0,removedInvalid=0,dups=0,seenChanged=false;
+
+    const invalidList=Array.isArray(data.invalidDraftIds)?data.invalidDraftIds.map(String):[];
+    if(invalidList.length){
+      const invalidSet=new Set(invalidList);
+      const beforeLen=drafts.length;
+      drafts=drafts.filter(d=>{
+        const mid=d?.gmailMsgId?String(d.gmailMsgId):"";
+        if(mid&&invalidSet.has(mid)){
+          if(editingDraftId&&String(editingDraftId)===String(d.id))editingDraftId=null;
+          seenIds.add(mid);
+          seenChanged=true;
+          return false;
+        }
+        return true;
+      });
+      removedInvalid=beforeLen-drafts.length;
+    }
+
+    const refreshed=Array.isArray(data.refreshedItems)?data.refreshedItems:[];
+    for(const ref of refreshed){
+      const mid=String(ref?.gmailMsgId||"");
+      if(!mid)continue;
+      const d=drafts.find(x=>x?.gmailMsgId&&String(x.gmailMsgId)===mid);
+      if(!d)continue;
+      if(!d.merchantEdited&&ref.merchant)d.merchant=ref.merchant;
+      if(!d.noteEdited&&ref.note)d.note=ref.note;
+      if(ref.emailFrom!==undefined)d.emailFrom=ref.emailFrom;
+      if(ref.emailSubject!==undefined)d.emailSubject=ref.emailSubject;
+      if(ref.emailSummary!==undefined)d.emailSummary=ref.emailSummary;
+      if(ref.raw)d.raw=ref.raw;
+      if(ref.source)d.source=ref.source;
+      updated++;
+    }
+
+    const incoming=Array.isArray(data.items)?data.items:[];
     for(const item of incoming){
       const mid=String(item.gmailMsgId||"");
       const k=txnKind(item);
-      const isDup=[...drafts,...expenses].some(x=>
+      const expDup=expenses.some(x=>
         (mid&&x.gmailMsgId&&String(x.gmailMsgId)===mid)||
         (Math.abs(Number(x.amount)-Number(item.amount))<0.01&&txnKind(x)===k&&Math.abs((x.at||0)-(item.at||0))<15*60*1000)
       );
-      if(mid)seenIds.add(mid);
-      if(isDup){dups++;continue}
+      const draftDup=drafts.some(x=>
+        (mid&&x.gmailMsgId&&String(x.gmailMsgId)===mid)||
+        (Math.abs(Number(x.amount)-Number(item.amount))<0.01&&txnKind(x)===k&&Math.abs((x.at||0)-(item.at||0))<15*60*1000)
+      );
+      if(expDup){
+        if(mid&&!seenIds.has(mid)){seenIds.add(mid);seenChanged=true;}
+        dups++;
+        continue;
+      }
+      if(draftDup){
+        dups++;
+        continue;
+      }
       drafts.unshift(item);
       added++;
     }
-    if(added>0){
+    if(added>0||updated>0||removedInvalid>0){
       drafts.sort((a,b)=>(b.at||0)-(a.at||0));
       store.set("drafts",drafts);
     }
-    if(seenIds.size){
+    if(seenChanged&&seenIds.size){
       pushPrefs={...(pushPrefs&&typeof pushPrefs==="object"?pushPrefs:{}),gmailSeenIds:Array.from(seenIds).slice(-140)};
       store.set("pushPrefs",pushPrefs);
     }
     const notes=[];
-    notes.push(added>0?`新增 ${added} 筆付款草稿`:"未發現未記嘅新付款");
+    if(added>0)notes.push(`新增 ${added} 筆付款草稿`);
+    if(updated>0)notes.push(`更新 ${updated} 筆草稿付款詳情`);
+    if(removedInvalid>0)notes.push(`自動清除 ${removedInvalid} 筆非交易推廣誤判`);
+    if(!added&&!updated&&!removedInvalid)notes.push("未發現未記嘅新付款");
     if(data.skippedTopups>0)notes.push(`已自動略過 ${data.skippedTopups} 筆錢包增值`);
     if((data.skippedKnown||0)+dups>0)notes.push(`略過 ${(data.skippedKnown||0)+dups} 筆已記過項目`);
     gmailSyncNote=`掃描完成（檢查 ${data.scanned||0} 封付款電郵）：${notes.join("，")}。`;
@@ -3662,8 +3758,15 @@ function bindMoney(refresh){
     const dt=$("#drEditDate")?.value||"";
     if(!Number.isFinite(amt)||amt<=0)return;
     d.amount=Math.round(amt*100)/100;
-    if(merch)d.merchant=merch.slice(0,60);
-    if(noteEl)d.note=String(noteEl.value||"").trim().slice(0,120);
+    if(merch){
+      const cleanMerch=merch.slice(0,60);
+      if(cleanMerch!==d.merchant)d.merchantEdited=true;
+      d.merchant=cleanMerch;
+    }
+    if(noteEl){
+      d.note=String(noteEl.value||"").trim().slice(0,120);
+      d.noteEdited=Boolean(d.note);
+    }
     d.kind=editKindBuf==="income"?"income":"expense";
     d.status=d.kind==="income"?"收入待確認":"待確認";
     if(dt)d.at=hkDateToTs(dt,d.at);
