@@ -654,6 +654,7 @@ async function askGemini(colleague,prompt,viaSophie,imageAttachment,opts){
         needsApproval:typeof data.needsApproval==="boolean"?data.needsApproval:null,
         actions:Array.isArray(data.actions)?data.actions:[],
         receipts:Array.isArray(data.receipts)?data.receipts:[],
+        diagrams:Array.isArray(data.diagrams)?data.diagrams:[],
         statePatch:data.statePatch&&typeof data.statePatch==="object"?data.statePatch:null,
         collaborationTrace:Array.isArray(data.collaborationTrace)?data.collaborationTrace:[],
         taskState:data.taskState||"done",
@@ -1336,6 +1337,22 @@ function renderReceiptListHtml(receipts){
   }).join("");
   return`<div class="receipt-list">${rows}</div>`;
 }
+function renderDiagramListHtml(diagrams){
+  const list=(Array.isArray(diagrams)?diagrams:[]).filter(d=>{
+    const svg=typeof d?.svg==="string"?d.svg.trim():"";
+    if(!svg||svg.length>12000)return false;
+    if(!/^<svg\b[\s\S]*<\/svg>$/i.test(svg))return false;
+    if(/<(?:script|foreignObject|iframe|object|embed|image|use)\b|\bon[a-z]+\s*=|javascript:|vbscript:|data\s*:/i.test(svg))return false;
+    return true;
+  });
+  if(!list.length)return"";
+  const cards=list.slice(0,3).map(d=>`<div class="chat-diagram-card">
+    <div class="chat-diagram-head"><b>${esc(d.title||"示意圖")}</b>${d.source?`<span class="chat-diagram-src">${esc(d.source)}</span>`:""}</div>
+    <div class="chat-diagram-svg">${d.svg.trim()}</div>
+    ${d.caption?`<div class="chat-diagram-cap">${esc(d.caption)}</div>`:""}
+  </div>`).join("");
+  return`<div class="chat-diagram-list">${cards}</div>`;
+}
 function renderCollabTraceHtml(trace){
   const list=Array.isArray(trace)?trace.filter(t=>t&&t.colleagueName):[];
   if(list.length<2)return"";
@@ -1497,13 +1514,15 @@ async function createTask(colleague,text,viaSophie,imageAttachment,opts){
     : (exec.actionType?false:(typeof aiRes?.needsApproval==="boolean"?aiRes.needsApproval:isRedLineTask(colleague,displayText))));
   task.taskState=needApproval?"waiting_approval":(isFailed?"failed":"done");
   task.status=needApproval?"等你批准":(isFailed?"未完成":"已完成");
+  const realDiagrams=Array.isArray(aiRes?.diagrams)?aiRes.diagrams:[];
+  if(realDiagrams.length)task.diagrams=realDiagrams.slice(-4);
   task.chatLog=[
     {role:"boss",text:displayText,at:task.at,...(imageAttachment?.thumbUrl?{imgPreview:imageAttachment.thumbUrl}:{})},
-    {role:"agent",text:task.report,at:Date.now(),isError:isFailed,receipts:realReceipts,collaborationTrace:realTrace,taskState:task.taskState,...(exec.pushSetup?{pushSetup:exec.pushSetup}:{})}
+    {role:"agent",text:task.report,at:Date.now(),isError:isFailed,receipts:realReceipts,collaborationTrace:realTrace,taskState:task.taskState,...(realDiagrams.length?{diagrams:realDiagrams}:{}),...(exec.pushSetup?{pushSetup:exec.pushSetup}:{})}
   ];
   delete task.busySince;
   const hasChangedReceipt=realReceipts.some(r=>r&&r.ok&&r.changed);
-  const openInChat=Boolean(isFailed||hasChangedReceipt||realTrace.length>1||exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
+  const openInChat=Boolean(isFailed||hasChangedReceipt||realDiagrams.length>0||realTrace.length>1||exec.actionType||exec.pushSetup||imageAttachment||(aiRes?.actions||[]).some(a=>a?.type==="push_sent"||a?.type==="push_scheduled"));
   store.set("tasks",tasks);renderAll();openReport(task,openInChat?"對話":"簡報");
   return task}
 async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,opts){
@@ -1529,6 +1548,7 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
   let pushSetup=null;
   let failed=false;
   let turnReceipts=[];
+  let turnDiagrams=[];
   let turnTrace=[];
   let turnState="done";
   try{
@@ -1536,6 +1556,7 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
     if(aiRes&&aiRes.text){
       const hasServerEngine=Boolean(aiRes.statePatch||Array.isArray(aiRes.receipts));
       turnReceipts=Array.isArray(aiRes.receipts)?aiRes.receipts:[];
+      turnDiagrams=Array.isArray(aiRes.diagrams)?aiRes.diagrams:[];
       turnTrace=Array.isArray(aiRes.collaborationTrace)?aiRes.collaborationTrace:[];
       let exec={notes:[],actionType:"",busLookup:null,pushSetup:null};
       if(hasServerEngine){
@@ -1558,6 +1579,7 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
       replyText=aiRes.text+execNote+memNote;
       task.report=replyText;
       if(turnReceipts.length)task.receipts=[...(task.receipts||[]),...turnReceipts].slice(-20);
+      if(turnDiagrams.length)task.diagrams=[...(task.diagrams||[]),...turnDiagrams].slice(-4);
       if(turnTrace.length)task.collaborationTrace=turnTrace;
       if(Array.isArray(aiRes.handoffLog)&&aiRes.handoffLog.length){
         task.handoffLog=[...(task.handoffLog||[]),...aiRes.handoffLog];
@@ -1584,7 +1606,7 @@ async function reviseTaskWithFeedback(task,fbText,afterRender,imageAttachment,op
     turnState="failed";
     replyText=`未能連線後端（${err?.message||"請檢查連線"}），原報告未有改動，請稍後再試一次。`;
   }
-  task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:!failed,isError:failed,receipts:turnReceipts,collaborationTrace:turnTrace,taskState:turnState,...(pushSetup?{pushSetup}:{})});
+  task.chatLog.push({role:"agent",text:replyText,at:Date.now(),revised:!failed,isError:failed,receipts:turnReceipts,collaborationTrace:turnTrace,taskState:turnState,...(turnDiagrams.length?{diagrams:turnDiagrams}:{}),...(pushSetup?{pushSetup}:{})});
   task.taskState=turnState;
   task.status=failed?"未完成":(opts?.forceStatus||(needApproval?"等你批准":"已完成"));
   delete task.busySince;
@@ -2805,7 +2827,7 @@ function paperLiveStatsHtml(p,sess){
     <table class="ev-session-table" style="margin-bottom:8px"><tr><th>時段</th><th>平倉</th><th>勝率</th><th>盈虧</th></tr>
       ${[["OVERNIGHT","夜盤"],["PRE","盤前"],["REGULAR","正常盤"],["AFTER","盤後"]].map(([k,lbl])=>{
         const b=ts.bySession[k]||{closed:0,winRate:null,pnl:0};
-        return`<tr><td>${lbl}</td><td>${b.closed}</td><td>${b.winRate!==null?`${b.winRate}%`:"—"}</td><td class="${numCls(b.pnl)}">${b.pnl>=0?"+":""}$${fmtNum(b.pnl,1)}</td></tr>`;
+        return`<tr><td>${lbl}</td><td>${b.closed}</td><td>${b.winRate!==null?`${b.winRate}%`:"—"}</td><td class="${numCls(b.pnl)}">${b.pnl>=0?"+":"-"}$${fmtNum(Math.abs(b.pnl),1)}</td></tr>`;
       }).join("")}
     </table>
     <h4 style="margin:8px 0 4px">最近買賣記錄（總盈虧 ${pm.pnl>=0?"+":"-"}$${fmtNum(Math.abs(pm.pnl),1)}）</h4>
@@ -2815,7 +2837,7 @@ function paperLiveStatsHtml(p,sess){
         ${slbl?`<span class="ev-session-tag">${esc(slbl)}</span>`:""}
         <span class="be-role-tag ${tr.side==="BUY"?"evelyn":"claire"}" style="margin-right:4px">${tr.side==="BUY"?"買入":"平倉"}</span>
         <b>${esc(tr.symbol)}</b> ${fmtNum(tr.shares,2)}股 @ $${fmtNum(tr.price,2)}
-        ${typeof tr.pnl==="number"?`<span class="${numCls(tr.pnl)}" style="margin-left:4px;font-weight:700">${tr.pnl>=0?"+":""}$${fmtNum(tr.pnl,2)}</span>`:""}
+        ${tr.side==="SELL"&&typeof tr.pnl==="number"?`<span class="${numCls(tr.pnl)}" style="margin-left:4px;font-weight:700">${tr.pnl>=0?"+":"-"}$${fmtNum(Math.abs(tr.pnl),2)}</span>`:""}
         ${tr.gapThroughStop?` <span class="warn">跳空穿止蝕</span>`:""}
         <small>${esc(tr.tradingDate||tr.date||"")}${tr.feeUsd?`｜費$${fmtNum(tr.feeUsd,2)}`:""}${tr.slippageUsd?`滑價$${fmtNum(tr.slippageUsd,2)}`:""}｜${esc(tr.reason||"")}</small>
         ${tr.marcusNote?`<small style="display:block;color:#99f6e4">Marcus：${esc(tr.marcusNote)}</small>`:""}
@@ -4355,12 +4377,13 @@ function openReport(task,tab){
       ${hLog.map(h=>`<div class="handoff-step"><b>${esc(h.name)}（${esc(h.role||"")}）</b>${h.hkTime?` <small style="color:#94a3b8">${esc(h.hkTime)}</small>`:""}<br>${esc(h.contribution)}</div>`).join("")}
     </div>`:"";
     const recBox=!hBox&&Array.isArray(task.receipts)&&task.receipts.length?renderReceiptListHtml(task.receipts):"";
+    const diagBox=renderDiagramListHtml(task.diagrams);
     body=`<div class="rf-scroll-cue">掃落去睇結論同下面內容 ↓</div>
       <div class="present-wrap"><div class="present-stage" id="sheetPresentStage"></div>
         <div class="present-name">${esc(c.name)}<span>${esc(c.role)}</span></div></div>
       <div class="speech-box" id="reportSpeech">${esc(curSlide.speech||firstLine)}</div>
       ${renderDeckCardHtml(c,slides,curIdx,curIdx===0)}
-      ${hBox}${recBox}`;
+      ${diagBox}${hBox}${recBox}`;
   }else if(reportTab==="表格"){
     const cards=tblRows.length?tblRows.map(r=>`<div class="tbl-card">
       <div class="tbl-badge">${r.badgeIcon?uiIcon(r.badgeIcon):esc(r.badge||"•")}</div>
@@ -4404,10 +4427,11 @@ function openReport(task,tab){
       const pushBtn=turn.pushSetup
         ? `<div style="margin-top:10px"><button type="button" class="primary chat-push-enable-btn" data-push-turn="${idx}" style="width:100%;min-height:42px;font-size:14px">${uiIcon("bell","ui-ic-inline")}開啟手機通知並即刻推送</button><div class="hint" data-push-turn-msg="${idx}" style="margin:6px 0 0"></div></div>`
         : "";
+      const diagHtml=renderDiagramListHtml(turn.diagrams);
       const traceHtml=renderCollabTraceHtml(turn.collaborationTrace);
       const recHtml=renderReceiptListHtml(turn.receipts);
       const failTag=turn.taskState==="failed"||turn.isError?"（未完成）":(turn.taskState==="waiting_approval"?"（等你批准）":(turn.revised?"（已修訂 ✓）":""));
-      return`<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}${failTag}</div><div class="chat-text">${fmtVisualBlocks(turn.text)}</div>${traceHtml}${recHtml}${pushBtn}</div>`;
+      return`<div class="chat-msg agent"><div class="chat-sender">${esc(c.name)}${failTag}</div><div class="chat-text">${fmtVisualBlocks(turn.text)}</div>${diagHtml}${traceHtml}${recHtml}${pushBtn}</div>`;
     });
     if(task.status==="進行中"){
       chatBubbles.push(`<div class="chat-msg agent thinking"><div class="chat-sender">${esc(c.name)}</div><div class="chat-thinking-row"><i class="sent-receipt-dot"></i><span>已收到你嘅訊息，${esc(c.name)} 處理緊…</span></div></div>`);
