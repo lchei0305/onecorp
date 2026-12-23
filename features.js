@@ -1482,43 +1482,46 @@
 
     return `
       ${nathanCommuteBusHtml()}
-      <div class="card">
-        <div class="gmp-sec-head">
-          <h3>Nathan 實時路線與行程</h3>
-          <span class="be-role-tag evelyn">Google Routes</span>
+      <details class="conv" style="margin-top:10px" ${routeState.route ? "open" : ""}>
+        <summary>實時路線規劃與行程記錄（Google Routes）</summary>
+        <div class="card" style="margin-top:8px">
+          <div class="gmp-sec-head">
+            <h3>Nathan 實時路線與行程</h3>
+            <span class="be-role-tag evelyn">Google Routes</span>
+          </div>
+          <p class="hint">實時計算香港地鐵、巴士、駕車或步行路線；訂車訂位會先停低等你批准。</p>
+          <div class="row" style="align-items:flex-end">
+            <label style="flex:2"><small>出發地</small><input id="tripFrom" placeholder="例：尖沙咀海港城／銅鑼灣站" value="${esc(routeState.origin)}"></label>
+            <button type="button" id="tripGpsBtn" style="flex:0 0 auto;margin-bottom:10px">目前位置</button>
+          </div>
+          ${routeState.gpsStatus ? `<p class="hint" style="margin-top:-4px">${esc(routeState.gpsStatus)}</p>` : ""}
+          <label><small>目的地</small><input id="tripTo" placeholder="例：西營盤 Pica Pica／中環 IFC" value="${esc(routeState.destination)}"></label>
+          <div class="person-tabs" style="margin:8px 0 12px">
+            ${[
+              ["TRANSIT", "公共交通"],
+              ["DRIVE", "駕車"],
+              ["WALK", "步行"],
+            ]
+              .map(
+                ([m, lbl]) =>
+                  `<button type="button" data-route-mode="${m}" class="${routeState.mode === m ? "on" : ""}">${lbl}</button>`
+              )
+              .join("")}
+          </div>
+          <button type="button" class="primary" id="tripComputeBtn" style="width:100%" ${routeState.loading ? "disabled" : ""}>${routeState.loading ? "計算緊實時路線…" : "查實時路線（Google Maps）"}</button>
+          ${routeState.error ? `<p class="bad" style="margin-top:8px">${esc(routeState.error)}</p>` : ""}
+          ${resHtml}
+          <h4 style="margin-top:16px">最近行程工作</h4>
+          ${
+            (recentTasks || [])
+              .map(
+                (t) =>
+                  `<p>${esc(t.text)}<br><small>${esc(t.status)}｜${new Date(t.at).toLocaleString("zh-HK")}</small></p>`
+              )
+              .join("") || '<p class="hint">未有行程工作。</p>'
+          }
         </div>
-        <p class="hint">實時計算香港地鐵、巴士、駕車或步行路線；訂車訂位會先停低等你批准。</p>
-        <div class="row" style="align-items:flex-end">
-          <label style="flex:2"><small>出發地</small><input id="tripFrom" placeholder="例：尖沙咀海港城／銅鑼灣站" value="${esc(routeState.origin)}"></label>
-          <button type="button" id="tripGpsBtn" style="flex:0 0 auto;margin-bottom:10px">目前位置</button>
-        </div>
-        ${routeState.gpsStatus ? `<p class="hint" style="margin-top:-4px">${esc(routeState.gpsStatus)}</p>` : ""}
-        <label><small>目的地</small><input id="tripTo" placeholder="例：西營盤 Pica Pica／中環 IFC" value="${esc(routeState.destination)}"></label>
-        <div class="person-tabs" style="margin:8px 0 12px">
-          ${[
-            ["TRANSIT", "公共交通"],
-            ["DRIVE", "駕車"],
-            ["WALK", "步行"],
-          ]
-            .map(
-              ([m, lbl]) =>
-                `<button type="button" data-route-mode="${m}" class="${routeState.mode === m ? "on" : ""}">${lbl}</button>`
-            )
-            .join("")}
-        </div>
-        <button type="button" class="primary" id="tripComputeBtn" style="width:100%" ${routeState.loading ? "disabled" : ""}>${routeState.loading ? "計算緊實時路線…" : "查實時路線（Google Maps）"}</button>
-        ${routeState.error ? `<p class="bad" style="margin-top:8px">${esc(routeState.error)}</p>` : ""}
-        ${resHtml}
-        <h4 style="margin-top:16px">最近行程工作</h4>
-        ${
-          (recentTasks || [])
-            .map(
-              (t) =>
-                `<p>${esc(t.text)}<br><small>${esc(t.status)}｜${new Date(t.at).toLocaleString("zh-HK")}</small></p>`
-            )
-            .join("") || '<p class="hint">未有行程工作。</p>'
-        }
-      </div>
+      </details>
     `;
   }
 
@@ -2640,7 +2643,9 @@
 
         ${
           recentDates.length
-            ? `<h4 style="margin-top:14px">最近 14 日健康記錄（撳「改」即編輯）</h4>` +
+            ? `<details class="conv" style="margin-top:12px">
+                <summary>最近 14 日健康記錄（${recentDates.length} 日・撳開檢視或修改）</summary>
+                <div style="margin-top:6px">` +
               recentDates
                 .map((d) => {
                   const x = (healthLogs && healthLogs[d]) || {};
@@ -2661,7 +2666,8 @@
                     </div>
                   </div>`;
                 })
-                .join("")
+                .join("") +
+              `</div></details>`
             : ""
         }
       </div>

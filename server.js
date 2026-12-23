@@ -23,11 +23,37 @@ const { requestedStopKeyword, applyResolvedStop, isStopConsistent } = require('.
 const { lookupUrlsInText, searchWeb, sanitizeFakeFollowup, buildFallbackAnswer, isCounterQuestionOnly } = require('./lib/web-lookup');
 const { guardCompletionClaims, stripEmojis } = require('./lib/evidence-guard');
 const { parseWeatherIntent, parseMapIntent, fetchWeatherReport, fetchMapReport } = require('./lib/weather-map');
+const { getUsMarketSession } = require('./lib/us-market-calendar');
+const {
+  isAlpacaConfigured,
+  getMarketDataDiagnostics,
+  fetchFinnhubQuoteCached,
+  fetchFinnhubNewsCached,
+  syncFinnhubHolidaysOnce,
+  fetchSessionCandles,
+  screenUsMarket,
+  fetchVerifiedQuotesBatch,
+} = require('./lib/market-data');
+const {
+  getPersistenceStatus,
+  hydrateEvelynState,
+  persistEvelynState,
+  claimTickIdempotency,
+  hasSignalBeenProcessed,
+  markSignalProcessed,
+  getLastDeepScanMs,
+  markDeepScanNow,
+} = require('./lib/evelyn-store');
 const {
   SHORT_TERM_DEFAULTS,
+  MAX_CONCURRENT_POSITIONS,
+  SESSION_PROFILES,
+  getSessionProfile,
   EVELYN_SCAN_UNIVERSE,
   pickRotatingScanBatch,
   buildLastScanReport,
+  computeSessionIndicators,
+  runDeterministicShortTermCycle,
   fetchShortTermIndicatorsMap,
   attachRiskBounds,
   evaluateHardRiskExits,
@@ -3714,25 +3740,62 @@ app.post('/api/evelyn/short-term-scan', requireFirebaseAuth, async (req, res) =>
   const portfolio = body.portfolio && typeof body.portfolio === 'object'
     ? sanitizePaperPortfolio(body.portfolio)
     : (state.paperPortfolio ? sanitizePaperPortfolio(state.paperPortfolio) : null);
-  const symbols = pickRotatingScanBatch({
-    positions: portfolio?.positions || [],
-    watchSymbols: Array.isArray(body.symbols) ? body.symbols : (Array.isArray(state.watchSymbols) ? state.watchSymbols : []),
-    batchSize: 12,
-    seedNum: portfolio?.scanCursor || 0,
-  });
+  const sessionInfo = getUsMarketSession(Date.now());
+  const prof = getSessionProfile(sessionInfo.session);
+  const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
+  const watchSymbols = Array.isArray(body.symbols) ? body.symbols : (Array.isArray(state.watchSymbols) ? state.watchSymbols : []);
   try {
-    const indicators = await fetchShortTermIndicatorsMap(symbols);
+    await syncFinnhubHolidaysOnce(fhKey).catch(() => null);
+    const screener = await screenUsMarket({
+      sessionInfo,
+      positions: portfolio?.positions || [],
+      watchSymbols,
+      maxFinalists: 12,
+      profile: prof,
+    });
+    const symbols = screener.finalists.length
+      ? screener.finalists
+      : pickRotatingScanBatch({ positions: portfolio?.positions || [], watchSymbols, batchSize: 10, seedNum: portfolio?.scanCursor || 0 });
+    const [quotes, barResults] = await Promise.all([
+      fetchVerifiedQuotesBatch(symbols, sessionInfo, { fhKey, screenerMeta: screener.metaBySym, maxFinnhubQuotes: 8 }),
+      Promise.allSettled(symbols.map((s) => fetchSessionCandles(s, sessionInfo))),
+    ]);
+    const indicators = {};
+    barResults.forEach((r, idx) => {
+      if (r.status !== 'fulfilled' || !r.value) return;
+      const sym = symbols[idx];
+      const ind = computeSessionIndicators(r.value, sym, sessionInfo, null);
+      if (ind) indicators[sym] = ind;
+    });
     const signals = generateFollowSignals(indicators, 6);
     const stats = computeTradingStats(portfolio);
-    const scanReport = buildLastScanReport({ indicatorsMap: indicators, symbolsScanned: symbols, executedTrades: [], circuitBreakerActive: false });
+    const sources = Array.from(new Set(Object.values(quotes).map((q) => q?.source).filter(Boolean))).join(' / ');
+    const delays = Array.from(new Set(Object.values(quotes).map((q) => q?.delayLabel).filter(Boolean))).join(' / ');
+    const scanReport = buildLastScanReport({
+      indicatorsMap: indicators,
+      symbolsScanned: symbols,
+      executedTrades: [],
+      circuitBreakerActive: Boolean(portfolio?.circuitBreakerDate && portfolio.circuitBreakerDate === sessionInfo.tradingDate),
+      session: sessionInfo.session,
+      sessionLabel: sessionInfo.label,
+      dataSource: sources || screener.screenerSource,
+      delayLabel: delays,
+      universeCount: screener.universeCount,
+      shortlistedCount: screener.passedFilterCount,
+      minScore: prof.minScore,
+      nextScanAtMs: Date.now() + (sessionInfo.session === 'REGULAR' ? 5 : 15) * 60 * 1000,
+    });
     return res.json({
       ok: true,
       scannedAt: scanReport.scannedAt,
+      session: sessionInfo,
       symbols,
       indicators,
+      quotes,
       scanReport,
       signals,
       stats,
+      diagnostics: { ...getMarketDataDiagnostics(), ...getPersistenceStatus() },
     });
   } catch (err) {
     console.error('Evelyn short-term scan error:', err?.message || err);
@@ -3854,6 +3917,7 @@ let cronChecksRunning = false;
 let lastFinnhubCronCheckMs = 0;
 let evelynErrorBackoffUntilMs = 0;
 let cronAiErrorBackoffUntilMs = 0;
+let evelynHydratedOnce = false;
 
 async function runCronChecks({ source = 'external' } = {}) {
   if (cronChecksRunning) {
@@ -3861,6 +3925,10 @@ async function runCronChecks({ source = 'external' } = {}) {
   }
   cronChecksRunning = true;
   try {
+    if (!evelynHydratedOnce) {
+      await hydrateEvelynState(readRuntimeJson, writeRuntimeJson).catch(() => null);
+      evelynHydratedOnce = true;
+    }
     const nowUtcMs = Date.now();
     const hkMs = nowUtcMs + 8 * 3600 * 1000;
     const hkDateObj = new Date(hkMs);
@@ -4180,16 +4248,28 @@ async function runCronChecks({ source = 'external' } = {}) {
       }
     }
 
-    // 5) Evelyn 24/5 automatic virtual paper-trading, short-term deterministic hard risk exits & live mark-to-market cycle
+    // 5) Evelyn 23/5 deterministic short-term virtual trading (ZERO LLM per scan; full US screener + 5-min/15-min schedule + Firestore persistence + Trio push)
     let paperRan = false;
     let updatedPaper = paperState;
     const usSession = getUsMarketSession(nowUtcMs);
-    const shouldCheckPaperQuotes = shouldCheckFinnhub || (updatedPaper?.style === '短線' && usSession.isTradeable);
-    if (updatedPaper && updatedPaper.initialCash > 0 && updatedPaper.positions.length && shouldCheckPaperQuotes) {
+    if (fhKey && usSession.isTradeable) {
+      syncFinnhubHolidaysOnce(fhKey).catch(() => null);
+    }
+    const tickBucket = Math.floor(nowUtcMs / (5 * 60 * 1000));
+    const tickKey = `evelyn:${usSession.tradingDate}:${usSession.session}:${tickBucket}`;
+    const tickClaimed = claimTickIdempotency(tickKey, 4 * 60 * 1000, nowUtcMs);
+
+    // Check open positions & risk exits every tradeable 5-min tick (never on PAUSE / WEEKEND / HOLIDAY / HOLIDAY_EVE)
+    if (tickClaimed && usSession.isTradeable && updatedPaper && updatedPaper.initialCash > 0 && updatedPaper.positions.length) {
       try {
         const liveMark = await markPortfolioLiveQuotes(updatedPaper, [], usSession);
         if (liveMark && liveMark.portfolio) {
-          const riskRes = evaluateHardRiskExits(liveMark.portfolio, liveMark.quotes, usSession, nowUtcMs);
+          const riskRes = evaluateHardRiskExits(
+            liveMark.portfolio,
+            liveMark.quotes,
+            { ...usSession, applyFriction: true },
+            nowUtcMs
+          );
           updatedPaper = riskRes.portfolio;
           if (riskRes.executedTrades.length) {
             paperRan = true;
@@ -4197,29 +4277,32 @@ async function runCronChecks({ source = 'external' } = {}) {
             pending.paperPortfolio = updatedPaper;
             writeRuntimeJson('pending.json', pending);
 
-            const tradeSummary = riskRes.executedTrades
-              .map((t) => `${t.symbol} @ $${t.price.toFixed(2)}（${t.pnl >= 0 ? '+' : ''}$${t.pnl.toFixed(2)}｜${t.exitType}）`)
-              .join('；');
-            recordAutonomousOutput({
-              activity: {
-                id: `risk-${nowUtcMs}-${Math.random().toString(36).slice(2, 6)}`,
-                colleague: 'evelyn',
-                colleagueName: 'Evelyn',
-                role: '投資長·短線風控',
-                kind: 'trade',
-                title: `自動止蝕／止盈觸發（${riskRes.executedTrades.length} 筆）`,
-                summary: tradeSummary.slice(0, 120),
-                at: nowUtcMs,
-                hkDate,
-                hkTime: hkTimeStr.slice(11, 16),
-              },
-            });
-            const r = await dispatchWebPush({
-              title: `Evelyn 硬性風控平倉（${usSession.label}）`,
-              body: `${tradeSummary}｜淨值 US$${riskRes.totalEquity.toFixed(2)}`,
-              url: '/?view=tools&tool=watch',
-            });
-            if (r.sent > 0) sentCount += r.sent;
+            for (const tr of riskRes.executedTrades) {
+              const pushKey = `trdpush:${tr.id}`;
+              if (sentMap[pushKey]) continue;
+              const notice = buildTrioTradeNoticeSafe(tr, updatedPaper, usSession, null);
+              recordAutonomousOutput({
+                activity: {
+                  id: `risk-${nowUtcMs}-${tr.symbol}`,
+                  colleague: 'evelyn',
+                  colleagueName: 'Evelyn',
+                  role: '投資長·短線風控',
+                  kind: 'trade',
+                  title: notice.title,
+                  summary: `${tr.symbol} @ $${tr.price.toFixed(2)}（${tr.pnl >= 0 ? '+' : ''}$${tr.pnl.toFixed(2)}${tr.gapThroughStop ? '・跳空' : ''}｜${tr.exitType}）`.slice(0, 120),
+                  at: nowUtcMs,
+                  hkDate,
+                  hkTime: hkTimeStr.slice(11, 16),
+                },
+              });
+              const r = await dispatchWebPush({
+                title: notice.title,
+                body: notice.body,
+                url: '/?view=tools&tool=watch',
+              });
+              if (r.sent > 0) sentCount += r.sent;
+              sentMap[pushKey] = nowUtcMs;
+            }
           }
           // Deduplicated push for significant open-position intraday swings (|chg| >= 3.5%)
           for (const pos of (updatedPaper.positions || [])) {
@@ -4243,18 +4326,36 @@ async function runCronChecks({ source = 'external' } = {}) {
         console.warn('Cron Evelyn mark-to-market warning:', err?.message || err);
       }
     }
-    const autoDecision = shouldEvelynAutoTrade(updatedPaper, usSession, nowUtcMs);
-    const hasPaperTimeBudget = source !== 'external' || (Date.now() - cronStartMs) < 16000;
-    const evelynNotBackedOff = nowUtcMs >= evelynErrorBackoffUntilMs && nowUtcMs >= cronAiErrorBackoffUntilMs;
-    if (autoDecision.shouldRun && !evelynPaperRunning && aiClient && hasPaperTimeBudget && evelynNotBackedOff) {
+
+    const hasUrgentMover = Boolean(
+      updatedPaper?.positions?.some((pos) => Math.abs(Number(pos?.dayChangePct) || 0) >= 3.0)
+    );
+    const sessKey = `${usSession.tradingDate}:${usSession.session}`;
+    const lastDeepMs = getLastDeepScanMs(sessKey);
+    const deepIntervalMin = usSession.session === 'REGULAR' ? 4.5 : 14.5;
+    const isDeepScanDue = usSession.session === 'REGULAR' || hasUrgentMover || (nowUtcMs - lastDeepMs >= deepIntervalMin * 60 * 1000);
+    const allowExt = updatedPaper?.extendedHours !== false;
+    const shouldRunScan = Boolean(
+      tickClaimed &&
+      updatedPaper &&
+      updatedPaper.enabled &&
+      updatedPaper.initialCash > 0 &&
+      usSession.isTradeable &&
+      (allowExt || usSession.session === 'REGULAR') &&
+      isDeepScanDue &&
+      !evelynPaperRunning
+    );
+
+    if (shouldRunScan && nowUtcMs >= evelynErrorBackoffUntilMs) {
       evelynPaperRunning = true;
       try {
+        markDeepScanNow(sessKey, nowUtcMs);
         const cycle = await runEvelynPaperCycle({
           portfolio: updatedPaper,
           watchSymbols,
           hkDate,
           sessionInfo: usSession,
-          autoReason: autoDecision.reason,
+          nowMs: nowUtcMs,
         });
         if (cycle && cycle.portfolio) {
           evelynErrorBackoffUntilMs = 0;
@@ -4264,50 +4365,41 @@ async function runCronChecks({ source = 'external' } = {}) {
           pending.paperPortfolio = updatedPaper;
           writeRuntimeJson('pending.json', pending);
 
-          const retPct = updatedPaper.initialCash > 0
-            ? (((cycle.totalEquity - updatedPaper.initialCash) / updatedPaper.initialCash) * 100).toFixed(2)
-            : '0.00';
-          const sessTag = usSession.label;
-          const tradeSummary = cycle.executedTrades.length
-            ? cycle.executedTrades.map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`).join('；')
-            : `${usSession.label}觀望／維持倉位`;
-          if (cycle.executedTrades.length) {
+          for (const tr of (cycle.executedTrades || [])) {
+            const pushKey = `trdpush:${tr.id}`;
+            if (sentMap[pushKey]) continue;
+            const notice = buildTrioTradeNoticeSafe(tr, updatedPaper, usSession, null);
             recordAutonomousOutput({
               activity: {
-                id: `trd-${nowUtcMs}-${Math.random().toString(36).slice(2, 6)}`,
+                id: `trd-${nowUtcMs}-${tr.symbol}-${tr.side}`,
                 colleague: 'evelyn',
                 colleagueName: 'Evelyn',
-                role: `投資長·${updatedPaper.style || '模擬倉'}`,
+                role: `投資長·${usSession.label}短炒`,
                 kind: 'trade',
-                title: `Evelyn ${sessTag}自動交易（${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
-                summary: `${tradeSummary}｜淨值 US$${cycle.totalEquity.toFixed(2)}`.slice(0, 120),
+                title: notice.title,
+                summary: `${tr.side === 'BUY' ? '買入' : '平倉'} ${tr.symbol}×${tr.shares}@$${tr.price.toFixed(2)}｜淨值 US$${cycle.totalEquity.toFixed(2)}`.slice(0, 120),
                 at: nowUtcMs,
                 hkDate,
                 hkTime: hkTimeStr.slice(11, 16),
               },
             });
-          }
-          if (cycle.executedTrades.length || !sentMap[`paper:${usSession.usDate}:${usSession.session}`]) {
             const r = await dispatchWebPush({
-              title: `Evelyn ${sessTag}自動交易（總回報 ${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
-              body: `${tradeSummary}｜淨值 US$${cycle.totalEquity.toFixed(2)}`,
+              title: notice.title,
+              body: notice.body,
               url: '/?view=tools&tool=watch',
             });
             if (r.sent > 0) sentCount += r.sent;
+            sentMap[pushKey] = nowUtcMs;
           }
-          sentMap[`paper:${usSession.usDate}:${usSession.session}`] = nowUtcMs;
         }
       } catch (err) {
         const is429 = isRateLimitError(err);
-        const backoffMin = is429 ? 30 : 10;
+        const backoffMin = is429 ? 15 : 5;
         evelynErrorBackoffUntilMs = Date.now() + backoffMin * 60 * 1000;
-        if (is429) cronAiErrorBackoffUntilMs = Date.now() + 30 * 60 * 1000;
-        console.error(`Cron Evelyn paper-trade error (backing off ${backoffMin}m):`, err?.message || err);
+        console.error(`Cron Evelyn deterministic scan error (backing off ${backoffMin}m):`, err?.message || err);
       } finally {
         evelynPaperRunning = false;
       }
-    } else if (autoDecision.shouldRun && !hasPaperTimeBudget) {
-      deferredAiJobs++;
     }
 
     sentCount += await flushDueScheduledPushes().catch(() => 0);
@@ -4332,10 +4424,17 @@ async function runCronChecks({ source = 'external' } = {}) {
       ...(source === 'external' ? { lastExternalCronAt: nowUtcMs } : { lastInternalTickAt: nowUtcMs }),
     };
     writeRuntimeJson('reminders.json', nextState);
+    if (paperRan || source === 'external') {
+      await persistEvelynState(finalPaper, readRuntimeJson, writeRuntimeJson).catch(() => null);
+    }
     return {
       ok: true,
       source,
       hkTime: hkTimeStr,
+      session: usSession.session,
+      sessionLabel: usSession.label,
+      etTime: usSession.etTime,
+      tickClaimed,
       checked,
       autonomousRan,
       deferredAiJobs,
@@ -4360,57 +4459,30 @@ app.post('/api/cron/run', requireCronToken, handleCronWake);
 
 /* ---- 5b. Evelyn Paper-Trading Simulator & Watched Stock News Alerts ---- */
 
-function getUsMarketSession(nowMs = Date.now()) {
-  const dt = new Date(nowMs);
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    weekday: 'short',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(dt);
-  const get = (type) => parts.find((p) => p.type === type)?.value || '';
-  const wdMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-  const wd = wdMap[get('weekday')] ?? 0;
-  const hh = parseInt(get('hour'), 10) % 24;
-  const mm = parseInt(get('minute'), 10) || 0;
-  const mins = hh * 60 + mm;
-  const usDate = `${get('year')}-${get('month')}-${get('day')}`;
-  const etTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} ET`;
-
-  // US 24/5 sessions:
-  // Mon-Fri 04:00-09:29 ET -> PRE (盤前)
-  // Mon-Fri 09:30-15:59 ET -> REGULAR (盤中)
-  // Mon-Fri 16:00-19:59 ET -> AFTER (盤後)
-  // Sun 20:00-23:59 ET, Mon-Thu 20:00-23:59 ET, Mon-Fri 00:00-03:59 ET -> OVERNIGHT (夜盤)
-  if (wd >= 1 && wd <= 5) {
-    if (mins >= 4 * 60 && mins < 9 * 60 + 30) {
-      return { session: 'PRE', label: '盤前', emoji: '', usDate, etTime, isTradeable: true };
-    }
-    if (mins >= 9 * 60 + 30 && mins < 16 * 60) {
-      return { session: 'REGULAR', label: '盤中', emoji: '', usDate, etTime, isTradeable: true };
-    }
-    if (mins >= 16 * 60 && mins < 20 * 60) {
-      return { session: 'AFTER', label: '盤後', emoji: '', usDate, etTime, isTradeable: true };
-    }
-    if (mins < 4 * 60 || (wd >= 1 && wd <= 4 && mins >= 20 * 60)) {
-      return { session: 'OVERNIGHT', label: '夜盤', emoji: '', usDate, etTime, isTradeable: true };
-    }
-  }
-  if (wd === 0 && mins >= 20 * 60) {
-    return { session: 'OVERNIGHT', label: '夜盤', emoji: '', usDate, etTime, isTradeable: true };
-  }
-  return { session: 'WEEKEND', label: '週末休市', emoji: '', usDate, etTime, isTradeable: false };
+function buildTrioTradeNoticeSafe(trade, portfolio, sessionInfo, marcusCheck) {
+  const isBuy = trade.side === 'BUY';
+  const sessLabel = sessionInfo?.label || trade.sessionLabel || '正常盤';
+  const holdingsVal = (portfolio?.positions || []).reduce((s, x) => s + (Number(x.shares) || 0) * (Number(x.lastPrice) || Number(x.avgCost) || 0), 0);
+  const equity = Math.round(((Number(portfolio?.cash) || 0) + holdingsVal) * 100) / 100;
+  const evelynLine = isBuy
+    ? `Evelyn(${sessLabel})：買入 ${trade.symbol} ${trade.shares}股 @ $${trade.price.toFixed(2)}，止蝕$${Number(trade.stopLoss || 0).toFixed(2)}／目標$${Number(trade.takeProfit || 0).toFixed(2)}`
+    : `Evelyn(${sessLabel})：平倉 ${trade.symbol} @ $${trade.price.toFixed(2)}（${trade.pnl >= 0 ? '+' : ''}$${Number(trade.pnl || 0).toFixed(2)}${trade.gapThroughStop ? '・跳空穿止蝕' : ''}）`;
+  const marcusLine = isBuy
+    ? `Marcus：${trade.marcusNote || marcusCheck?.note || `注碼$${(trade.shares * trade.price).toFixed(0)}`}，費$${Number(trade.feeUsd || 0).toFixed(2)}。`
+    : `Marcus：費$${Number(trade.feeUsd || 0).toFixed(2)}滑價$${Number(trade.slippageUsd || 0).toFixed(2)}，淨值$${equity.toFixed(2)}。`;
+  const prof = getSessionProfile(trade.session || sessionInfo?.session || 'REGULAR');
+  const claireLine = trade.claireSummary || `Claire：虛擬倉，真錢由你自己決定。${prof.extendedWarning || ''}`.trim();
+  return {
+    title: stripEmojis(`Evelyn ${sessLabel}${isBuy ? '虛擬開倉' : '虛擬平倉'}：${trade.symbol}`),
+    body: stripEmojis(`${evelynLine}\n${marcusLine}\n${claireLine}`).slice(0, 320),
+  };
 }
 
 function sanitizePaperPortfolio(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const initialCash = Math.max(0, Math.min(10_000_000, Number(src.initialCash) || 0));
   const cash = Number.isFinite(Number(src.cash)) ? Math.max(0, Math.round(Number(src.cash) * 100) / 100) : initialCash;
-  const style = ['穩健', '平衡', '進取', '短線'].includes(String(src.style || '')) ? String(src.style) : '平衡';
+  const style = ['穩健', '平衡', '進取', '短線'].includes(String(src.style || '')) ? String(src.style) : '短線';
   const positions = Array.isArray(src.positions)
     ? src.positions
         .filter((p) => p && /^[A-Z0-9.\-]{1,12}$/.test(String(p.symbol || '').toUpperCase()) && Number(p.shares) > 0)
@@ -4426,7 +4498,7 @@ function sanitizePaperPortfolio(raw) {
           dayChangePct: Number.isFinite(Number(p.dayChangePct))
             ? Math.round(Number(p.dayChangePct) * 100) / 100
             : null,
-          priceSource: String(p.priceSource || '').slice(0, 32),
+          priceSource: String(p.priceSource || '').slice(0, 40),
           updatedAt: String(p.updatedAt || '').slice(0, 40),
           ...(Number(p.stopLoss) > 0 ? { stopLoss: Math.round(Number(p.stopLoss) * 100) / 100 } : {}),
           ...(Number(p.takeProfit) > 0 ? { takeProfit: Math.round(Number(p.takeProfit) * 100) / 100 } : {}),
@@ -4434,7 +4506,12 @@ function sanitizePaperPortfolio(raw) {
           ...(Number(p.peakPrice) > 0 ? { peakPrice: Math.round(Number(p.peakPrice) * 100) / 100 } : {}),
           ...(Number(p.openedAtMs) > 0 ? { openedAtMs: Number(p.openedAtMs) } : {}),
           ...(Number(p.maxHoldHours) > 0 ? { maxHoldHours: Number(p.maxHoldHours) } : {}),
-          ...(p.strategyTag ? { strategyTag: String(p.strategyTag).slice(0, 20) } : {}),
+          ...(p.strategyTag ? { strategyTag: String(p.strategyTag).slice(0, 24) } : {}),
+          ...(p.tradingDate ? { tradingDate: String(p.tradingDate).slice(0, 10) } : {}),
+          ...(p.entrySession ? { entrySession: String(p.entrySession).slice(0, 16) } : {}),
+          ...(Number(p.entryFeeUsd) > 0 ? { entryFeeUsd: Math.round(Number(p.entryFeeUsd) * 100) / 100 } : {}),
+          ...(Number(p.entrySlippageUsd) > 0 ? { entrySlippageUsd: Math.round(Number(p.entrySlippageUsd) * 100) / 100 } : {}),
+          ...(Number(p.score) > 0 ? { score: Math.round(Number(p.score)) } : {}),
         }))
     : [];
   const trades = Array.isArray(src.trades)
@@ -4444,16 +4521,29 @@ function sanitizePaperPortfolio(raw) {
         .map((t) => ({
           id: String(t.id || Date.now()),
           date: String(t.date || '').slice(0, 20),
+          ...(t.tradingDate ? { tradingDate: String(t.tradingDate).slice(0, 10) } : {}),
           side: t.side === 'SELL' ? 'SELL' : 'BUY',
           symbol: String(t.symbol).toUpperCase().slice(0, 12),
           shares: Math.round((Number(t.shares) || 0) * 10000) / 10000,
           price: Math.round((Number(t.price) || 0) * 100) / 100,
-          reason: String(t.reason || '').slice(0, 200),
+          ...(Number(t.rawPrice) > 0 ? { rawPrice: Math.round(Number(t.rawPrice) * 100) / 100 } : {}),
+          ...(Number(t.feeUsd) > 0 ? { feeUsd: Math.round(Number(t.feeUsd) * 100) / 100 } : {}),
+          ...(Number(t.slippageUsd) > 0 ? { slippageUsd: Math.round(Number(t.slippageUsd) * 100) / 100 } : {}),
+          ...(t.gapThroughStop ? { gapThroughStop: true } : {}),
+          ...(Number(t.stopLoss) > 0 ? { stopLoss: Math.round(Number(t.stopLoss) * 100) / 100 } : {}),
+          ...(Number(t.takeProfit) > 0 ? { takeProfit: Math.round(Number(t.takeProfit) * 100) / 100 } : {}),
+          ...(Number(t.score) > 0 ? { score: Math.round(Number(t.score)) } : {}),
+          reason: String(t.reason || '').slice(0, 220),
           pnl: Number.isFinite(Number(t.pnl)) ? Math.round(Number(t.pnl) * 100) / 100 : null,
+          ...(Number.isFinite(Number(t.pnlPct)) ? { pnlPct: Math.round(Number(t.pnlPct) * 100) / 100 } : {}),
           ...(t.exitType ? { exitType: String(t.exitType).slice(0, 24) } : {}),
           ...(Number(t.holdHours) > 0 ? { holdHours: Math.round(Number(t.holdHours) * 100) / 100 } : {}),
           session: String(t.session || '').slice(0, 16),
-          sessionLabel: String(t.sessionLabel || '').slice(0, 24),
+          sessionLabel: String(t.sessionLabel || '').slice(0, 28),
+          ...(t.dataSource ? { dataSource: String(t.dataSource).slice(0, 40) } : {}),
+          ...(t.quoteTimeIso ? { quoteTimeIso: String(t.quoteTimeIso).slice(0, 32) } : {}),
+          ...(t.marcusNote ? { marcusNote: String(t.marcusNote).slice(0, 160) } : {}),
+          ...(t.claireSummary ? { claireSummary: String(t.claireSummary).slice(0, 180) } : {}),
         }))
     : [];
   const dailyHistory = Array.isArray(src.dailyHistory)
@@ -4462,6 +4552,7 @@ function sanitizePaperPortfolio(raw) {
         .slice(-90)
         .map((d) => ({ date: String(d.date), equity: Math.round(Number(d.equity) * 100) / 100 }))
     : [];
+  // Strictly 25 top-level keys (well under firestore.rules <= 40 keys limit)
   return {
     enabled: Boolean(src.enabled),
     extendedHours: src.extendedHours !== false,
@@ -4476,13 +4567,15 @@ function sanitizePaperPortfolio(raw) {
     lastRunDate: String(src.lastRunDate || '').slice(0, 10),
     lastRunAt: String(src.lastRunAt || '').slice(0, 40),
     lastRunMs: Number(src.lastRunMs) || 0,
-    lastSession: String(src.lastSession || '').slice(0, 24),
+    lastSession: String(src.lastSession || '').slice(0, 28),
     lastSessionKey: String(src.lastSessionKey || '').slice(0, 32),
     lastSummary: String(src.lastSummary || '').slice(0, 600),
     quotesUpdatedAt: String(src.quotesUpdatedAt || '').slice(0, 40),
     quotesUpdatedMs: Number(src.quotesUpdatedMs) || 0,
     circuitBreakerDate: String(src.circuitBreakerDate || '').slice(0, 10),
     dayDrawdownPct: Number.isFinite(Number(src.dayDrawdownPct)) ? Math.round(Number(src.dayDrawdownPct) * 100) / 100 : 0,
+    dayPnlUsd: Number.isFinite(Number(src.dayPnlUsd)) ? Math.round(Number(src.dayPnlUsd) * 100) / 100 : 0,
+    consecutiveLossesToday: Math.max(0, Math.floor(Number(src.consecutiveLossesToday) || 0)),
     lastSignals: Array.isArray(src.lastSignals) ? src.lastSignals.slice(0, 6) : [],
     scanCursor: Math.max(0, Math.floor(Number(src.scanCursor) || 0)),
     lastScanReport: src.lastScanReport && typeof src.lastScanReport === 'object' ? src.lastScanReport : null,
@@ -4582,29 +4675,27 @@ async function markPortfolioLiveQuotes(portfolio, extraSymbols = [], sessionInfo
     if (/^[A-Z0-9.\-]{1,12}$/.test(clean)) symSet.add(clean);
   }
   const symbols = Array.from(symSet).slice(0, 14);
-  const quotes = {};
-  if (symbols.length) {
-    const results = await Promise.allSettled(symbols.map((s) => fetchExtendedUsQuote(s, fhKey, activeSession)));
-    results.forEach((res) => {
-      if (res.status === 'fulfilled' && res.value && res.value.price > 0) {
-        quotes[res.value.symbol] = res.value;
-      }
-    });
-  }
+  const quotes = symbols.length
+    ? await fetchVerifiedQuotesBatch(symbols, activeSession, { fhKey, maxFinnhubQuotes: 8 })
+    : {};
   const nowMs = Date.now();
   const nowHk = new Date(nowMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false });
-  const hkDate = new Date(nowMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const activeDate = activeSession?.tradingDate && /^\d{4}-\d{2}-\d{2}$/.test(activeSession.tradingDate)
+    ? activeSession.tradingDate
+    : new Date(nowMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
   let holdingsValue = 0;
   let dayPnl = 0;
   let prevHoldingsValue = 0;
   for (const pos of p.positions) {
     const q = quotes[pos.symbol];
-    if (q && q.price > 0) {
+    if (q && q.price > 0 && !q.stale) {
       pos.lastPrice = q.price;
       pos.prevClose = q.prevClose > 0 ? q.prevClose : (pos.prevClose || q.price);
       pos.dayChangePct = Number.isFinite(Number(q.changePct)) ? Math.round(Number(q.changePct) * 100) / 100 : 0;
-      pos.priceSource = q.source || '實時報價';
+      pos.priceSource = String(q.source || '實時報價').slice(0, 40);
       pos.updatedAt = nowHk;
+    } else if (q?.source && !pos.priceSource) {
+      pos.priceSource = String(q.source).slice(0, 40);
     }
     const px = Number(pos.lastPrice) || Number(pos.avgCost) || 0;
     const prev = Number(pos.prevClose) || px;
@@ -4623,9 +4714,9 @@ async function markPortfolioLiveQuotes(portfolio, extraSymbols = [], sessionInfo
   p.quotesUpdatedAt = nowHk;
   p.quotesUpdatedMs = nowMs;
   if (p.initialCash > 0) {
-    const histIdx = p.dailyHistory.findIndex((h) => h.date === hkDate);
+    const histIdx = p.dailyHistory.findIndex((h) => h.date === activeDate);
     if (histIdx >= 0) p.dailyHistory[histIdx].equity = totalEquity;
-    else p.dailyHistory.push({ date: hkDate, equity: totalEquity });
+    else p.dailyHistory.push({ date: activeDate, equity: totalEquity });
     p.dailyHistory = p.dailyHistory.slice(-90);
   }
   return {
@@ -4645,399 +4736,119 @@ async function markPortfolioLiveQuotes(portfolio, extraSymbols = [], sessionInfo
 }
 
 async function fetchFinnhubQuoteRaw(symbol, apiKey) {
-  if (!apiKey) return null;
-  const r = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}`, {
-    headers: { 'X-Finnhub-Token': apiKey },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!r.ok) return null;
-  const q = await r.json().catch(() => null);
-  if (typeof q?.c !== 'number' || !Number.isFinite(q.c) || q.c <= 0) return null;
-  return {
-    symbol,
-    price: Math.round(q.c * 100) / 100,
-    changePct: typeof q.dp === 'number' && Number.isFinite(q.dp) ? Math.round(q.dp * 100) / 100 : 0,
-    high: typeof q.h === 'number' ? q.h : q.c,
-    low: typeof q.l === 'number' ? q.l : q.c,
-    prevClose: typeof q.pc === 'number' ? q.pc : q.c,
-    source: 'Finnhub',
-  };
-}
-
-async function fetchYahooExtendedQuote(symbol) {
-  const r = await fetch(
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1m&range=1d&includePrePost=true`,
-    {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(8000),
-    }
-  );
-  if (!r.ok) return null;
-  const data = await r.json().catch(() => null);
-  const res0 = data?.chart?.result?.[0];
-  const meta = res0?.meta;
-  if (!meta) return null;
-  const closes = (res0?.indicators?.quote?.[0]?.close || []).filter((x) => typeof x === 'number' && Number.isFinite(x) && x > 0);
-  const lastExt = closes.length ? closes[closes.length - 1] : null;
-  const regPrice = typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0 ? meta.regularMarketPrice : null;
-  const prevClose = typeof meta.chartPreviousClose === 'number' && meta.chartPreviousClose > 0
-    ? meta.chartPreviousClose
-    : (typeof meta.previousClose === 'number' && meta.previousClose > 0 ? meta.previousClose : (regPrice || lastExt || 0));
-  const bestPrice = lastExt || regPrice;
-  if (!(bestPrice > 0)) return null;
-  const changePct = prevClose > 0 ? Math.round(((bestPrice - prevClose) / prevClose) * 10000) / 100 : 0;
-  return {
-    symbol,
-    price: Math.round(bestPrice * 100) / 100,
-    regularPrice: regPrice ? Math.round(regPrice * 100) / 100 : Math.round(bestPrice * 100) / 100,
-    changePct,
-    prevClose: prevClose ? Math.round(prevClose * 100) / 100 : Math.round(bestPrice * 100) / 100,
-    source: lastExt && regPrice && Math.abs(lastExt - regPrice) > 0.005 ? 'Yahoo 盤前/盤後實價' : 'Yahoo 實時',
-  };
+  return fetchFinnhubQuoteCached(symbol, apiKey, { session: getUsMarketSession(Date.now()).session });
 }
 
 async function fetchExtendedUsQuote(symbol, fhKey, sessionInfo) {
-  const isExtSession = sessionInfo && (sessionInfo.session === 'PRE' || sessionInfo.session === 'AFTER' || sessionInfo.session === 'OVERNIGHT');
-  const [yfRes, fhRes] = await Promise.allSettled([
-    fetchYahooExtendedQuote(symbol),
-    fetchFinnhubQuoteRaw(symbol, fhKey),
-  ]);
-  const yf = yfRes.status === 'fulfilled' ? yfRes.value : null;
-  const fh = fhRes.status === 'fulfilled' ? fhRes.value : null;
-  if (isExtSession && yf && yf.price > 0) {
-    return {
-      symbol,
-      price: yf.price,
-      changePct: yf.changePct,
-      prevClose: yf.prevClose || fh?.prevClose || yf.price,
-      source: sessionInfo.session === 'PRE'
-        ? '盤前實價'
-        : sessionInfo.session === 'AFTER'
-          ? '盤後實價'
-          : '夜盤延長時段參考價',
-    };
-  }
-  if (fh && fh.price > 0) return fh;
-  if (yf && yf.price > 0) return yf;
-  return null;
+  const sess = sessionInfo || getUsMarketSession(Date.now());
+  const map = await fetchVerifiedQuotesBatch([symbol], sess, { fhKey, maxFinnhubQuotes: 1 });
+  return map[String(symbol || '').trim().toUpperCase()] || null;
 }
 
 async function fetchFinnhubCompanyNews(symbol, apiKey, daysBack = 5) {
-  const from = isoDateOffset(-Math.max(1, Math.min(30, daysBack)));
-  const to = isoDateOffset(0);
-  const r = await fetch(
-    `https://finnhub.io/api/v1/company-news?symbol=${encodeURIComponent(symbol)}&from=${from}&to=${to}`,
-    { headers: { 'X-Finnhub-Token': apiKey }, signal: AbortSignal.timeout(10000) }
-  );
-  if (!r.ok) return [];
-  const arr = await r.json().catch(() => []);
-  if (!Array.isArray(arr)) return [];
-  return arr
-    .filter((n) => n && n.headline)
-    .sort((a, b) => (Number(b.datetime) || 0) - (Number(a.datetime) || 0))
-    .slice(0, 8)
-    .map((n) => ({
-      id: String(n.id || ''),
-      symbol,
-      headline: String(n.headline || '').trim().slice(0, 220),
-      summary: String(n.summary || '').trim().slice(0, 320),
-      source: String(n.source || '').trim().slice(0, 50),
-      url: String(n.url || '').trim(),
-      datetime: Number(n.datetime) || 0,
-      dateText: n.datetime
-        ? new Date(Number(n.datetime) * 1000).toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' })
-        : '',
-    }));
+  return fetchFinnhubNewsCached(symbol, apiKey, daysBack);
 }
 
-async function runEvelynPaperCycle({ portfolio, watchSymbols, hkDate, sessionInfo }) {
+async function runEvelynPaperCycle({ portfolio, watchSymbols, sessionInfo, nowMs = Date.now() }) {
   const fhKey = String(process.env.FINNHUB_API_KEY || '').trim();
-  const ai = getGeminiClient();
-  if (!ai) throw new Error('後端未設定 GEMINI_API_KEY，未能執行 Evelyn 投資決策。');
-
-  const activeSession = sessionInfo || getUsMarketSession(Date.now());
+  const activeSession = sessionInfo || getUsMarketSession(nowMs);
+  const prof = getSessionProfile(activeSession.session);
   const p = sanitizePaperPortfolio(portfolio);
   if (!(p.initialCash > 0)) throw new Error('請先設定虛擬起動資金（例如 US$10,000）。');
 
-  const symbols = pickRotatingScanBatch({
+  // 1) Full-US Screener (NYSE / NASDAQ / AMEX large, mid & small caps — never hardcoded 28 tickers)
+  const screener = await screenUsMarket({
+    sessionInfo: activeSession,
     positions: p.positions,
     watchSymbols,
-    batchSize: 12,
-    seedNum: p.scanCursor || 0,
+    maxFinalists: activeSession.session === 'REGULAR' ? 14 : 10,
+    profile: prof,
   });
+  const symbols = screener.finalists.length
+    ? screener.finalists
+    : pickRotatingScanBatch({ positions: p.positions, watchSymbols, batchSize: 10, seedNum: p.scanCursor || 0 });
   p.scanCursor = ((p.scanCursor || 0) + 6) % EVELYN_SCAN_UNIVERSE.length;
 
-  const quotes = {};
-  const quoteResults = await Promise.allSettled(symbols.map((s) => fetchExtendedUsQuote(s, fhKey, activeSession)));
-  quoteResults.forEach((res) => {
-    if (res.status === 'fulfilled' && res.value) quotes[res.value.symbol] = res.value;
-  });
-  const quotedList = Object.values(quotes);
-  if (!quotedList.length) {
-    throw new Error('暫時未能取得有效美股實時／延長時段報價，請稍後再試。');
-  }
-
-  const nowMs = Date.now();
-  const nowHk = new Date(nowMs).toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong' });
-  const nowHkTime = new Date(nowMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false });
-  for (const pos of p.positions) {
-    if (quotes[pos.symbol]) {
-      pos.lastPrice = quotes[pos.symbol].price;
-      pos.prevClose = quotes[pos.symbol].prevClose || pos.prevClose || quotes[pos.symbol].price;
-      pos.dayChangePct = Number.isFinite(Number(quotes[pos.symbol].changePct)) ? quotes[pos.symbol].changePct : 0;
-      pos.priceSource = quotes[pos.symbol].source || '實時報價';
-      pos.updatedAt = nowHkTime;
-    }
-  }
-
-  // 1) Fetch real K-line technical indicators (EMA9/21, RSI14, MACD, VWAP, ATR, Volume Surge) & news in parallel
-  const [indicatorsMap, newsHeadlines] = await Promise.all([
-    fetchShortTermIndicatorsMap(symbols).catch(() => ({})),
-    (async () => {
-      const headlines = [];
-      if (fhKey) {
-        const newsSyms = symbols.slice(0, 4);
-        const newsResults = await Promise.allSettled(newsSyms.map((s) => fetchFinnhubCompanyNews(s, fhKey, 4)));
-        newsResults.forEach((res) => {
-          if (res.status === 'fulfilled' && Array.isArray(res.value)) {
-            res.value.slice(0, 2).forEach((n) => headlines.push(`[${n.symbol}] ${n.headline}`));
-          }
-        });
-      }
-      return headlines;
-    })(),
+  // 2) Verified session-aware quotes + session-separated 5m candles + cached news (for top candidates only)
+  const [quotes, barResults] = await Promise.all([
+    fetchVerifiedQuotesBatch(symbols, activeSession, {
+      fhKey,
+      screenerMeta: screener.metaBySym,
+      maxFinnhubQuotes: activeSession.session === 'REGULAR' ? 8 : 0,
+      nowMs,
+    }),
+    Promise.allSettled(symbols.map((s) => fetchSessionCandles(s, activeSession))),
   ]);
 
-  // 2) Run deterministic Hard Risk Exits first (Stop-Loss / Trailing Stop / Take-Profit / Time-Stop / Circuit Breaker)
-  const riskCheck = evaluateHardRiskExits(p, quotes, activeSession, nowMs);
-  Object.assign(p, riskCheck.portfolio);
-  const executedTrades = [...riskCheck.executedTrades];
-  const circuitBreakerActive = Boolean(riskCheck.circuitBreakerTriggered || p.circuitBreakerDate === hkDate);
-  const isShort = p.style === '短線';
-
-  const decisionSchema = {
-    type: 'object',
-    properties: {
-      summary: { type: 'string' },
-      orders: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            action: { type: 'string', enum: ['BUY', 'SELL'] },
-            symbol: { type: 'string' },
-            amountUsd: { type: 'number' },
-            sellPercent: { type: 'number' },
-            stopLoss: { type: 'number' },
-            takeProfit: { type: 'number' },
-            reason: { type: 'string' },
-          },
-          required: ['action', 'symbol', 'reason'],
-        },
-      },
-    },
-    required: ['summary', 'orders'],
-  };
-
-  const posText = p.positions.length
-    ? p.positions
-        .map((x) => {
-          const ret = x.avgCost > 0 ? (((x.lastPrice - x.avgCost) / x.avgCost) * 100).toFixed(1) : '0.0';
-          return `${x.symbol}: ${x.shares}股, 均價$${x.avgCost}, 現價$${x.lastPrice} (${Number(ret) >= 0 ? '+' : ''}${ret}%)${x.stopLoss ? `, 止蝕$${x.stopLoss}` : ''}${x.takeProfit ? `, 目標$${x.takeProfit}` : ''}`;
-        })
-        .join('\n')
-    : '（目前空倉）';
-  const quoteText = quotedList
-    .map((q) => `${q.symbol}: US$${q.price}（變動 ${q.changePct >= 0 ? '+' : ''}${q.changePct}%｜${q.source}）`)
-    .join('\n');
-  const techText = formatIndicatorsForPrompt(indicatorsMap);
-
-  const promptText =
-    `日期：${hkDate}｜美股時段：${activeSession.label}（${activeSession.etTime}）｜風格：${p.style}\n` +
-    `起始資金：US$${p.initialCash.toFixed(2)}｜可用現金：US$${p.cash.toFixed(2)}｜今日回撤：${riskCheck.dayDrawdownPct >= 0 ? '+' : ''}${riskCheck.dayDrawdownPct}%\n` +
-    (circuitBreakerActive ? '【單日虧損熔斷已啟動】：今日嚴禁新開 BUY 倉位，只可管理現有持倉減倉或觀望！\n' : '') +
-    `現有模擬持股：\n${posText}\n\n` +
-    `即時真價（含盤前／盤中／盤後／夜盤延長時段）：\n${quoteText}\n\n` +
-    (techText ? `真實 K 線技術指標（EMA9/21、RSI14、MACD、VWAP、量比、支撐阻力）：\n${techText}\n\n` : '') +
-    (newsHeadlines.length ? `最新新聞焦點：\n${newsHeadlines.join('\n')}\n\n` : '') +
-    '老闆已授權你於盤前、盤中、盤後及夜盤 24/5 全自動執行模擬買賣（無需等待批准；若成績理想老闆會真人跟單）。\n' +
-    '請以投資長 Evelyn 身份決定今輪模擬倉操作（最多 2 筆買賣，若冇好機會可回傳 orders: [] 觀望）：\n' +
-    '- 風格「短線」：嚴格依據技術指標（EMA9>EMA21＋站穩VWAP＋MACD放大／放量突破，或 RSI<=32 超賣反彈），快進快出！單隻上限 30% 總資產，每筆 BUY 必須設定合理 stopLoss（約 -1.8%~-2.5%）與 takeProfit（R:R >= 1.8），RSI>=72 切忌追高，遇動能轉弱果斷止盈／減倉；\n' +
-    '- 風格「穩健」：偏重 SPY/QQQ/大型龍頭，單隻上限約 25% 總資產；\n' +
-    '- 風格「平衡」：龍頭＋增長股分散配置，單隻上限約 35%；\n' +
-    '- 風格「進取」：集中強勢股捕捉趨勢與盤前／盤後業績異動，單隻上限約 45%。\n' +
-    '- BUY 請填 amountUsd（不可超過可用現金）；SELL 請填 sellPercent（1–100，只可賣現有持股）。\n' +
-    '- 若目前空倉、未觸發熔斷且有充裕現金與達標技術訊號，請建立 1–2 隻倉位起步。\n' +
-    '- 用極精簡香港繁體中文交代 summary（1–2 句，提及關鍵技術面如 VWAP/RSI/EMA）同每筆 reason（15–35 字內，唔好作虛假價格）。';
-
-  const interaction = await runGeminiInteraction(ai, {
-    model: 'gemini-helium',
-    preferLite: true,
-    system_instruction: isShort
-      ? '你係 OneCorp 投資長 Evelyn，專精美股短線動能與波段交易（結合 VWAP、EMA9/21、RSI、MACD、量比與嚴格止蝕風控），全權管理老闆 Alex 嘅 24/5 模擬實戰倉，只用真實報價與指標並回傳嚴格 JSON。'
-      : '你係 OneCorp 投資長 Evelyn，全權自動管理老闆 Alex 嘅 24/5 模擬投資實戰倉（支援盤前、盤中、盤後、夜盤），以追求高勝率同穩健正回報為目標，只用真實報價並回傳嚴格 JSON。',
-    input: promptText,
-    response_format: { type: 'text', mime_type: 'application/json', schema: decisionSchema },
-    generation_config: { thinking_level: 'minimal', max_output_tokens: 600 },
-    store: false,
-  }, 25000);
-
-  const decision = parseGeminiJson(interaction?.output_text || '{}');
-  const orders = Array.isArray(decision.orders) ? decision.orders.slice(0, 3) : [];
-  const maxSingleRatio = p.style === '短線'
-    ? SHORT_TERM_DEFAULTS.maxSingleRatio
-    : p.style === '穩健'
-      ? 0.30
-      : p.style === '進取'
-        ? 0.50
-        : 0.38;
-
-  for (const ord of orders) {
-    const sym = String(ord.symbol || '').trim().toUpperCase();
-    const q = quotes[sym];
-    if (!q || !(q.price > 0)) continue;
-    const reason = String(ord.reason || '按技術面與市況調整倉位').trim().slice(0, 180);
-
-    if (ord.action === 'SELL') {
-      const idx = p.positions.findIndex((x) => x.symbol === sym);
-      if (idx < 0) continue;
-      const pos = p.positions[idx];
-      const pct = Math.max(10, Math.min(100, Number(ord.sellPercent) || 100));
-      const sellShares = pct >= 99 ? pos.shares : Math.round(pos.shares * (pct / 100) * 10000) / 10000;
-      if (!(sellShares > 0)) continue;
-      const proceeds = Math.round(sellShares * q.price * 100) / 100;
-      const pnl = Math.round((q.price - pos.avgCost) * sellShares * 100) / 100;
-      const holdHours = pos.openedAtMs ? Math.round(Math.max(0.1, (nowMs - pos.openedAtMs) / 3600000) * 100) / 100 : undefined;
-      p.cash = Math.round((p.cash + proceeds) * 100) / 100;
-      if (sellShares >= pos.shares - 0.0001) {
-        p.positions.splice(idx, 1);
-      } else {
-        pos.shares = Math.round((pos.shares - sellShares) * 10000) / 10000;
-        pos.lastPrice = q.price;
-        pos.updatedAt = nowHkTime;
+  const newsBySym = {};
+  if (fhKey) {
+    const newsTargets = symbols.slice(0, 4);
+    const newsRes = await Promise.allSettled(newsTargets.map((s) => fetchFinnhubNewsCached(s, fhKey, 3)));
+    newsRes.forEach((r, i) => {
+      if (r.status === 'fulfilled' && Array.isArray(r.value) && r.value.length) {
+        newsBySym[newsTargets[i]] = r.value[0];
       }
-      const tr = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: hkDate,
-        side: 'SELL',
-        symbol: sym,
-        shares: sellShares,
-        price: q.price,
-        reason,
-        pnl,
-        ...(holdHours ? { holdHours } : {}),
-        session: activeSession.session,
-        sessionLabel: isShort ? `${activeSession.label}·短線` : activeSession.label,
-      };
-      p.trades.unshift(tr);
-      executedTrades.push(tr);
-    } else if (ord.action === 'BUY') {
-      if (circuitBreakerActive) continue;
-      const currentEquity = p.cash + p.positions.reduce((s, x) => s + x.shares * x.lastPrice, 0);
-      const existing = p.positions.find((x) => x.symbol === sym);
-      const existingVal = existing ? existing.shares * q.price : 0;
-      const roomByCap = Math.max(0, currentEquity * maxSingleRatio - existingVal);
-      const desired = Math.max(0, Number(ord.amountUsd) || 0);
-      const spend = Math.round(Math.min(desired, p.cash, roomByCap) * 100) / 100;
-      if (spend < 25) continue;
-      const buyShares = Math.round((spend / q.price) * 10000) / 10000;
-      if (!(buyShares > 0)) continue;
-      const actualCost = Math.round(buyShares * q.price * 100) / 100;
-      if (actualCost > p.cash + 0.01) continue;
-      p.cash = Math.max(0, Math.round((p.cash - actualCost) * 100) / 100);
-      const ind = indicatorsMap[sym] || null;
-      const minStopFactor = isShort ? 0.962 : 0.92;
-      const maxStopFactor = isShort ? 0.988 : 0.995;
-      const ordStop = Number(ord.stopLoss) > 0 && Number(ord.stopLoss) <= q.price * maxStopFactor && Number(ord.stopLoss) >= q.price * minStopFactor
-        ? Math.round(Number(ord.stopLoss) * 100) / 100
-        : 0;
-      const minTpFactor = isShort ? 1.022 : 1.03;
-      const maxTpFactor = isShort ? 1.15 : 1.35;
-      const rawTp = Number(ord.takeProfit) >= q.price * minTpFactor && Number(ord.takeProfit) <= q.price * maxTpFactor
-        ? Math.round(Number(ord.takeProfit) * 100) / 100
-        : 0;
-      const effectiveRiskDist = ordStop > 0 ? (q.price - ordStop) : q.price * (isShort ? SHORT_TERM_DEFAULTS.stopLossPct / 100 : 0.04);
-      const ordTp = rawTp > 0 && (!isShort || (rawTp - q.price) >= effectiveRiskDist * 1.5) ? rawTp : 0;
+    });
+  }
 
-      if (existing) {
-        const totShares = Math.round((existing.shares + buyShares) * 10000) / 10000;
-        existing.avgCost = Math.round(((existing.shares * existing.avgCost + actualCost) / totShares) * 100) / 100;
-        existing.shares = totShares;
-        existing.lastPrice = q.price;
-        existing.prevClose = q.prevClose || existing.prevClose || q.price;
-        existing.dayChangePct = Number.isFinite(Number(q.changePct)) ? q.changePct : 0;
-        existing.priceSource = q.source || '實時報價';
-        existing.updatedAt = nowHkTime;
-        const bounded = attachRiskBounds({ ...existing, ...(ordStop ? { stopLoss: ordStop } : {}), ...(ordTp ? { takeProfit: ordTp } : {}) }, p.style, ind, nowMs);
-        Object.assign(existing, bounded);
-      } else {
-        const newPos = attachRiskBounds({
-          symbol: sym,
-          shares: buyShares,
-          avgCost: q.price,
-          lastPrice: q.price,
-          prevClose: q.prevClose || q.price,
-          dayChangePct: Number.isFinite(Number(q.changePct)) ? q.changePct : 0,
-          priceSource: q.source || '實時報價',
-          updatedAt: nowHkTime,
-          ...(ordStop ? { stopLoss: ordStop } : {}),
-          ...(ordTp ? { takeProfit: ordTp } : {}),
-        }, p.style, ind, nowMs);
-        p.positions.push(newPos);
-      }
-      const tr = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        date: hkDate,
-        side: 'BUY',
-        symbol: sym,
-        shares: buyShares,
-        price: q.price,
-        reason,
-        pnl: null,
-        session: activeSession.session,
-        sessionLabel: isShort ? `${activeSession.label}·短線` : activeSession.label,
-      };
-      p.trades.unshift(tr);
-      executedTrades.push(tr);
+  const indicatorsMap = {};
+  barResults.forEach((r, idx) => {
+    if (r.status !== 'fulfilled' || !r.value) return;
+    const sym = symbols[idx];
+    const ind = computeSessionIndicators(r.value, sym, activeSession, newsBySym[sym] || null);
+    if (ind) indicatorsMap[sym] = ind;
+  });
+
+  // 3) Pure deterministic rule-based trading cycle (ZERO LLM calls for scanning/scoring/decision)
+  const cycle = runDeterministicShortTermCycle({
+    portfolio: p,
+    quotes,
+    indicatorsMap,
+    screenerReport: screener,
+    sessionInfo: activeSession,
+    hasSignalFn: (k, ttlMs = 12 * 3600 * 1000) => hasSignalBeenProcessed(k, ttlMs, nowMs),
+    markSignalFn: (k, ts) => markSignalProcessed(k, ts),
+    nowMs,
+  });
+
+  // 4) Optional 1-sentence LLM explanation ONLY when a real virtual trade executed (never on no-trade scans!)
+  const ai = getGeminiClient();
+  if (cycle.executedTrades.length > 0 && ai) {
+    try {
+      const trSummary = cycle.executedTrades
+        .map((t) => `${t.side === 'BUY' ? '買入' : '平倉'} ${t.symbol} @ $${t.price.toFixed(2)}（${t.reason}）`)
+        .join('；');
+      const inter = await runGeminiInteraction(ai, {
+        model: 'gemini-helium',
+        preferLite: true,
+        system_instruction: '你係 OneCorp 投資長 Evelyn。用自然香港廣東話寫 1 句簡短解釋（30–50字內，零 Emoji，唔保證賺錢），淨係根據以下已執行嘅真實虛擬交易數據，唔准加任何未提供嘅價格或新聞。',
+        input: `時段：${activeSession.label}｜已執行：${trSummary}`,
+        generation_config: { thinking_level: 'minimal', max_output_tokens: 120 },
+        store: false,
+      }, 8000);
+      const txt = stripEmojis(String(inter?.output_text || '').trim());
+      if (txt) cycle.portfolio.lastSummary = txt.slice(0, 400);
+    } catch {
+      // Deterministic summary already populated — silently ignore optional LLM timeout/429
     }
   }
 
-  const followSignals = generateFollowSignals(indicatorsMap, 5);
-  const stats = computeTradingStats(p);
-  const scanReport = buildLastScanReport({
-    indicatorsMap,
-    symbolsScanned: symbols,
-    executedTrades,
-    circuitBreakerActive,
-    noTradeReason: !executedTrades.some((t) => t.side === 'BUY') && decision.summary ? String(decision.summary).slice(0, 140) : '',
-    checkedAt: nowHkTime,
-  });
-  p.lastScanReport = scanReport;
-  p.lastSignals = followSignals;
-  p.trades = p.trades.slice(0, 120);
-  const holdingsValue = Math.round(p.positions.reduce((s, x) => s + x.shares * x.lastPrice, 0) * 100) / 100;
-  const totalEquity = Math.round((p.cash + holdingsValue) * 100) / 100;
-  p.lastRunDate = hkDate;
-  p.lastRunAt = nowHk;
-  p.lastRunMs = Date.now();
-  p.quotesUpdatedAt = nowHkTime;
-  p.quotesUpdatedMs = p.lastRunMs;
-  p.lastSession = activeSession.label;
-  p.lastSessionKey = `${activeSession.usDate}:${activeSession.session}`;
-  p.lastSummary = stripEmojis(String(decision.summary || (executedTrades.length ? `已完成${activeSession.label}${isShort ? '短線' : ''}模擬買賣調整。` : `${activeSession.label}觀望（掃描 ${scanReport.scannedCount} 隻）：${scanReport.noTradeReason}`))).slice(0, 500);
-  const histIdx = p.dailyHistory.findIndex((h) => h.date === hkDate);
-  if (histIdx >= 0) p.dailyHistory[histIdx].equity = totalEquity;
-  else p.dailyHistory.push({ date: hkDate, equity: totalEquity });
-  p.dailyHistory = p.dailyHistory.slice(-90);
-
-  return { portfolio: p, executedTrades, totalEquity, holdingsValue, session: activeSession, signals: followSignals, stats, scanReport };
+  return {
+    ...cycle,
+    diagnostics: { ...getMarketDataDiagnostics(), ...getPersistenceStatus(), maxPositions: MAX_CONCURRENT_POSITIONS },
+  };
 }
 
 app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const watchSymbols = Array.isArray(body.watchSymbols) ? body.watchSymbols : [];
-  const sessionInfo = getUsMarketSession(Date.now());
+  const nowMs = Date.now();
+  const sessionInfo = getUsMarketSession(nowMs);
   try {
+    if (!evelynHydratedOnce) {
+      await hydrateEvelynState(readRuntimeJson, writeRuntimeJson).catch(() => null);
+      evelynHydratedOnce = true;
+    }
     const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
     const existingPaper = state.paperPortfolio && typeof state.paperPortfolio === 'object'
       ? sanitizePaperPortfolio(state.paperPortfolio)
@@ -5047,86 +4858,112 @@ app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {
       : null;
     const { merged, serverNewer } = mergePaperPortfoliosSafe(existingPaper, incomingPaper, Boolean(body.forceResetPaper));
     if (!merged) {
-      return res.json({ ok: true, portfolio: null, quotes: {}, session: sessionInfo, autoTradeStarted: false });
+      return res.json({
+        ok: true,
+        portfolio: null,
+        quotes: {},
+        session: sessionInfo,
+        autoTradeStarted: false,
+        diagnostics: { ...getMarketDataDiagnostics(), ...getPersistenceStatus(), maxPositions: MAX_CONCURRENT_POSITIONS },
+      });
     }
     const live = await markPortfolioLiveQuotes(merged, watchSymbols, sessionInfo);
-    const riskCheck = evaluateHardRiskExits(live.portfolio, live.quotes, sessionInfo, Date.now());
+    const riskCheck = evaluateHardRiskExits(
+      live.portfolio,
+      live.quotes,
+      { ...sessionInfo, applyFriction: true },
+      nowMs
+    );
     live.portfolio = riskCheck.portfolio;
-    const freshState = readRuntimeJson('reminders.json', state);
-    writeRuntimeJson('reminders.json', { ...freshState, paperPortfolio: live.portfolio });
+    if (riskCheck.executedTrades.length || Boolean(body.forceResetPaper)) {
+      await persistEvelynState(live.portfolio, readRuntimeJson, writeRuntimeJson).catch(() => null);
+    } else {
+      const freshState = readRuntimeJson('reminders.json', state);
+      writeRuntimeJson('reminders.json', { ...freshState, paperPortfolio: live.portfolio });
+    }
     if (riskCheck.executedTrades.length) {
       const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
       pending.paperPortfolio = live.portfolio;
       writeRuntimeJson('pending.json', pending);
-      const nowRiskMs = Date.now();
-      const hkRiskDate = new Date(nowRiskMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
-      const hkRiskTime = new Date(nowRiskMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', minute: '2-digit', hour12: false });
-      const tradeStr = riskCheck.executedTrades.map((t) => `${t.symbol}@$${t.price.toFixed(2)}(${t.exitType})`).join('；');
-      recordAutonomousOutput({
-        activity: {
-          id: `risk-${nowRiskMs}-${Math.random().toString(36).slice(2, 6)}`,
-          colleague: 'evelyn',
-          colleagueName: 'Evelyn',
-          role: '投資長·短線風控',
-          kind: 'trade',
-          title: `硬性止蝕／止盈觸發（${riskCheck.executedTrades.length} 筆）`,
-          summary: `${tradeStr}｜淨值 US$${riskCheck.totalEquity.toFixed(2)}`.slice(0, 120),
-          at: nowRiskMs,
-          hkDate: hkRiskDate,
-          hkTime: hkRiskTime,
-        },
-      });
+      const hkRiskDate = new Date(nowMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
+      const hkRiskTime = new Date(nowMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', minute: '2-digit', hour12: false });
+      for (const tr of riskCheck.executedTrades) {
+        const notice = buildTrioTradeNoticeSafe(tr, live.portfolio, sessionInfo, null);
+        recordAutonomousOutput({
+          activity: {
+            id: `risk-${nowMs}-${tr.symbol}`,
+            colleague: 'evelyn',
+            colleagueName: 'Evelyn',
+            role: '投資長·短線風控',
+            kind: 'trade',
+            title: notice.title,
+            summary: `${tr.symbol}@$${tr.price.toFixed(2)}(${tr.exitType}${tr.gapThroughStop ? '・跳空' : ''})｜淨值 US$${riskCheck.totalEquity.toFixed(2)}`.slice(0, 120),
+            at: nowMs,
+            hkDate: hkRiskDate,
+            hkTime: hkRiskTime,
+          },
+        });
+      }
     }
 
     let autoTradeStarted = false;
     let autoTradeReason = '';
     const autoTradeIfDue = body.autoTradeIfDue !== false;
     const forceRunNow = Boolean(body.forceRunNow) && Number(live.portfolio.initialCash || 0) > 0;
-    const autoCheck = shouldEvelynAutoTrade(live.portfolio, sessionInfo, Date.now());
-    if ((forceRunNow || (autoTradeIfDue && autoCheck.shouldRun)) && !evelynPaperRunning && getGeminiClient()) {
+    const allowExt = live.portfolio.extendedHours !== false;
+    const sessKey = `${sessionInfo.tradingDate}:${sessionInfo.session}`;
+    const lastDeepMs = getLastDeepScanMs(sessKey);
+    const intervalMin = sessionInfo.session === 'REGULAR' ? 4.5 : 14.5;
+    const dueByClock = sessionInfo.isTradeable && (allowExt || sessionInfo.session === 'REGULAR') && (nowMs - lastDeepMs >= intervalMin * 60 * 1000);
+    const autoStatus = !live.portfolio.enabled
+      ? '自動交易已暫停'
+      : !sessionInfo.isTradeable
+        ? sessionInfo.label
+        : (!allowExt && sessionInfo.session !== 'REGULAR')
+          ? '已設定只限正常盤自動交易'
+          : dueByClock
+            ? '等待執行本輪全美股規則掃描'
+            : sessionInfo.nextScanHint || '規則引擎守護中';
+
+    if ((forceRunNow || (autoTradeIfDue && live.portfolio.enabled && dueByClock)) && !evelynPaperRunning) {
       autoTradeStarted = true;
-      autoTradeReason = forceRunNow ? 'chat_force_run' : autoCheck.reason;
+      autoTradeReason = forceRunNow ? '手動即時評估' : `${sessionInfo.label}規則掃描`;
       evelynPaperRunning = true;
-      const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-      const runPortfolio = live.portfolio;
+      markDeepScanNow(sessKey, nowMs);
+      const hkDate = new Date(nowMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
       runEvelynPaperCycle({
-        portfolio: runPortfolio,
+        portfolio: live.portfolio,
         watchSymbols,
         hkDate,
         sessionInfo,
+        nowMs,
       })
-        .then((cycle) => {
+        .then(async (cycle) => {
           if (!cycle || !cycle.portfolio) return;
-          const latestState = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
-          writeRuntimeJson('reminders.json', { ...latestState, paperPortfolio: cycle.portfolio });
+          await persistEvelynState(cycle.portfolio, readRuntimeJson, writeRuntimeJson).catch(() => null);
           const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
           pending.paperPortfolio = cycle.portfolio;
           writeRuntimeJson('pending.json', pending);
-          if (cycle.executedTrades.length) {
-            const retPct = cycle.portfolio.initialCash > 0
-              ? (((cycle.totalEquity - cycle.portfolio.initialCash) / cycle.portfolio.initialCash) * 100).toFixed(2)
-              : '0.00';
-            const tradeStr = cycle.executedTrades
-              .map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`)
-              .join('；');
+          for (const tr of (cycle.executedTrades || [])) {
+            const notice = buildTrioTradeNoticeSafe(tr, cycle.portfolio, sessionInfo, null);
             const bgMs = Date.now();
             recordAutonomousOutput({
               activity: {
-                id: `trd-${bgMs}-${Math.random().toString(36).slice(2, 6)}`,
+                id: `trd-${bgMs}-${tr.symbol}-${tr.side}`,
                 colleague: 'evelyn',
                 colleagueName: 'Evelyn',
-                role: `投資長·${cycle.portfolio.style || '模擬倉'}`,
+                role: `投資長·${sessionInfo.label}短炒`,
                 kind: 'trade',
-                title: `Evelyn ${sessionInfo.label}自動交易（${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
-                summary: `${tradeStr}｜淨值 US$${cycle.totalEquity.toFixed(2)}`.slice(0, 120),
+                title: notice.title,
+                summary: `${tr.side === 'BUY' ? '買入' : '平倉'} ${tr.symbol}×${tr.shares}@$${tr.price.toFixed(2)}｜淨值 US$${cycle.totalEquity.toFixed(2)}`.slice(0, 120),
                 at: bgMs,
                 hkDate,
                 hkTime: new Date(bgMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', minute: '2-digit', hour12: false }),
               },
             });
             dispatchWebPush({
-              title: `Evelyn ${sessionInfo.label}自動交易（${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
-              body: `${tradeStr}｜淨值 US$${cycle.totalEquity.toFixed(2)}`,
+              title: notice.title,
+              body: notice.body,
               url: '/?view=tools&tool=watch',
             }).catch(() => {});
           }
@@ -5149,7 +4986,8 @@ app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {
       autoTradeStarted,
       autoTradeReason,
       autoTradeRunning: evelynPaperRunning,
-      autoStatus: autoCheck.reason,
+      autoStatus,
+      diagnostics: { ...getMarketDataDiagnostics(), ...getPersistenceStatus(), maxPositions: MAX_CONCURRENT_POSITIONS },
     });
   } catch (err) {
     console.error('Evelyn paper-live error:', err?.message || err);
@@ -5159,9 +4997,10 @@ app.post('/api/evelyn/paper-live', requireFirebaseAuth, async (req, res) => {
 
 app.post('/api/evelyn/paper-trade', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
-  const hkDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const nowMs = Date.now();
+  const hkDate = new Date(nowMs + 8 * 3600 * 1000).toISOString().slice(0, 10);
   const watchSymbols = Array.isArray(body.watchSymbols) ? body.watchSymbols : [];
-  const sessionInfo = getUsMarketSession(Date.now());
+  const sessionInfo = getUsMarketSession(nowMs);
   if (evelynPaperRunning) {
     return res.status(409).json({ error: 'Evelyn 已經喺度自動分析緊今輪買賣，請等幾秒自動更新。' });
   }
@@ -5172,35 +5011,29 @@ app.post('/api/evelyn/paper-trade', requireFirebaseAuth, async (req, res) => {
       watchSymbols,
       hkDate,
       sessionInfo,
+      nowMs,
     });
-    const state = readRuntimeJson('reminders.json', { events: [], duties: [], commuteAlerts: [], sent: {} });
-    writeRuntimeJson('reminders.json', { ...state, paperPortfolio: result.portfolio });
-    if (result.executedTrades.length) {
-      const retPct = result.portfolio.initialCash > 0
-        ? (((result.totalEquity - result.portfolio.initialCash) / result.portfolio.initialCash) * 100).toFixed(2)
-        : '0.00';
-      const tradeStr = result.executedTrades
-        .map((t) => `${t.side === 'BUY' ? '買入' : '賣出'} ${t.symbol}×${t.shares}@$${t.price.toFixed(2)}`)
-        .join('；');
-      const trMs = Date.now();
+    await persistEvelynState(result.portfolio, readRuntimeJson, writeRuntimeJson).catch(() => null);
+    for (const tr of (result.executedTrades || [])) {
+      const notice = buildTrioTradeNoticeSafe(tr, result.portfolio, sessionInfo, null);
       recordAutonomousOutput({
         activity: {
-          id: `trd-${trMs}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `trd-${nowMs}-${tr.symbol}-${tr.side}`,
           colleague: 'evelyn',
           colleagueName: 'Evelyn',
-          role: `投資長·${result.portfolio.style || '模擬倉'}`,
+          role: `投資長·${sessionInfo.label}短炒`,
           kind: 'trade',
-          title: `Evelyn ${sessionInfo.label}模擬交易（${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
-          summary: `${tradeStr}｜淨值 US$${result.totalEquity.toFixed(2)}`.slice(0, 120),
-          at: trMs,
+          title: notice.title,
+          summary: `${tr.side === 'BUY' ? '買入' : '平倉'} ${tr.symbol}×${tr.shares}@$${tr.price.toFixed(2)}｜淨值 US$${result.totalEquity.toFixed(2)}`.slice(0, 120),
+          at: nowMs,
           hkDate,
-          hkTime: new Date(trMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', minute: '2-digit', hour12: false }),
+          hkTime: new Date(nowMs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', minute: '2-digit', hour12: false }),
         },
       });
       if (body.pushNotify) {
         dispatchWebPush({
-          title: `Evelyn ${sessionInfo.label}模擬交易（${Number(retPct) >= 0 ? '+' : ''}${retPct}%）`,
-          body: `${tradeStr}｜淨值 US$${result.totalEquity.toFixed(2)}`,
+          title: notice.title,
+          body: notice.body,
           url: '/?view=tools&tool=watch',
         }).catch(() => {});
       }
