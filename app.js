@@ -1637,6 +1637,7 @@ async function runDuty(c){
         snapshot:buildClientAgentSnapshot(),
       },50000);
       if(res&&res.task){
+        if(res.lastDailyBazi)mergeDailyBaziPayload(res.lastDailyBazi);
         mergeAutonomousData([res.task],res.activity?[res.activity]:[]);
         renderAll();
         reportPage=0;
@@ -2429,11 +2430,78 @@ const SHICHEN_OPTIONS=[
   ["12","午時（11:00–12:59）"],["14","未時（13:00–14:59）"],["16","申時（15:00–16:59）"],
   ["18","酉時（17:00–18:59）"],["20","戌時（19:00–20:59）"],["22","亥時（21:00–22:59）"]
 ];
+let vanceTargetDateState={day:todayKey(),date:todayKey()};
+let autoVanceTriedDate="";
+let autoVanceRunning=false;
+
+function mergeDailyBaziPayload(payload){
+  if(!payload||typeof payload!=="object"||!payload.daily)return false;
+  const targetDate=String(payload.targetDate||todayKey()).slice(0,10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(targetDate))return false;
+  const prevDate=String(baziProfile?.lastDailyDate||"");
+  if(prevDate&&prevDate>targetDate)return false;
+  baziProfile={
+    ...(baziProfile||defaultBaziProfile()),
+    ...(payload.chart?{lastChart:payload.chart}:{}),
+    lastDaily:payload.daily,
+    lastDailyDate:targetDate,
+    lastTodayPillar:payload.todayPillar||baziProfile?.lastTodayPillar||"",
+  };
+  vanceTargetDateState={day:todayKey(),date:todayKey()};
+  store.set("baziProfile",baziProfile);
+  return true;
+}
+
+async function autoRefreshVanceToday(){
+  if(autoVanceRunning)return false;
+  if(typeof window.__onecorpIsVerifiedOwner!=="function"||!window.__onecorpIsVerifiedOwner())return false;
+  const curToday=todayKey();
+  const bp=baziProfile||defaultBaziProfile();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(bp.birthDate||"")))return false;
+  if(bp.lastDailyDate===curToday||autoVanceTriedDate===curToday)return false;
+  autoVanceTriedDate=curToday;
+  autoVanceRunning=true;
+  try{
+    const headers={"Content-Type":"application/json"};
+    if(window.__onecorpIdToken){const tok=await window.__onecorpIdToken(false);if(tok)headers.Authorization="Bearer "+tok}
+    const r=await fetchWithTimeout("/api/vance/bazi",{
+      method:"POST",
+      headers,
+      body:JSON.stringify({
+        mode:"daily",
+        birthDate:bp.birthDate,
+        birthHour:bp.birthHour===""||bp.birthHour===null||bp.birthHour===undefined?null:Number(bp.birthHour),
+        gender:bp.gender==="女"?"女":"男",
+        targetDate:curToday,
+        question:bp.question||"",
+      }),
+    },32000);
+    const j=await r.json().catch(()=>({}));
+    if(r.ok&&j.ok&&j.daily){
+      mergeDailyBaziPayload(j);
+      renderAll();
+      if($("#view-tools")?.classList.contains("active")&&toolTab==="extra"&&extraToolSub==="vance")renderTools();
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
+      return true;
+    }
+    autoVanceTriedDate="";
+    return false;
+  }catch{
+    autoVanceTriedDate="";
+    return false;
+  }finally{
+    autoVanceRunning=false;
+  }
+}
+
 function vanceBaziHtml(){
   const bp=baziProfile||defaultBaziProfile();
   const ch=bp.lastChart;
   const dy=bp.lastDaily;
-  const tDate=bp.lastDailyDate||todayKey();
+  const curToday=todayKey();
+  if(vanceTargetDateState.day!==curToday)vanceTargetDateState={day:curToday,date:curToday};
+  const tDate=vanceTargetDateState.date||curToday;
+  const isStaleDaily=Boolean(dy&&bp.lastDailyDate&&bp.lastDailyDate!==curToday);
   const chartBlock=ch?`
     <div class="subcard" style="margin-top:10px">
       <div class="gmp-sec-head" style="margin-bottom:8px">
@@ -2451,7 +2519,7 @@ function vanceBaziHtml(){
   const dailyBlock=dy?`
     <div class="subcard" style="margin-top:10px;border-color:rgba(227,180,92,.45)">
       <div class="gmp-sec-head" style="margin-bottom:6px">
-        <h4 style="margin:0;color:var(--gold-soft)">${uiIcon("spark","ui-ic-inline")}${esc(bp.lastDailyDate||todayKey())} 每日運程</h4>
+        <h4 style="margin:0;color:var(--gold-soft)">${uiIcon("spark","ui-ic-inline")}${esc(bp.lastDailyDate||curToday)} ${isStaleDaily?`運程紀錄（今日 ${curToday} 待更新）`:"每日運程"}</h4>
         <span class="bazi-score">${Number(dy.score)||78} 分</span>
       </div>
       ${bp.lastTodayPillar?`<p class="compact-hint-row">${uiIcon("calendar")}<span>流日：${esc(bp.lastTodayPillar)}</span></p>`:""}
@@ -2468,7 +2536,7 @@ function vanceBaziHtml(){
     </div>`:"";
   return`<div class="card">
     <h3>${uiIcon("compass","ui-ic-inline")}Master Vance｜八字 & 運程</h3>
-    <p class="compact-hint-row">${uiIcon("spark")}<span>揀出生日期與時辰，自動排四柱八字及圖示化運程卡。</span></p>
+    <p class="compact-hint-row">${uiIcon("spark")}<span>揀出生日期與時辰，自動跳去今日並推算四柱八字與運程卡。</span></p>
     <div class="form-grid-2" style="margin-bottom:8px">
       <label><small>${uiIcon("calendar","ui-ic-inline")}西曆出生日期 *</small><input id="vanceBirthDate" type="date" value="${esc(bp.birthDate||"")}"></label>
       <label><small>${uiIcon("user","ui-ic-inline")}性別</small><select id="vanceGender">
@@ -2487,12 +2555,14 @@ function vanceBaziHtml(){
       <button type="button" class="primary" id="vanceDailyBtn">${uiIcon("spark","ui-ic-inline")}算每日運程</button>
       <button type="button" id="vanceChartBtn">${uiIcon("compass","ui-ic-inline")}八字詳批</button>
     </div>
-    <p class="hint" id="vanceBaziStatus" style="margin:8px 0 0"></p>
+    <p class="hint" id="vanceBaziStatus" style="margin:8px 0 0">${autoVanceRunning?`Master Vance 自動推算緊今日（${curToday}）運程…`:""}</p>
     ${chartBlock}
     ${dailyBlock}
   </div>`;
 }
 function bindVanceBazi(refresh){
+  const tDateInput=$("#vanceTargetDate");
+  if(tDateInput)tDateInput.onchange=e=>{vanceTargetDateState={day:todayKey(),date:(e.target.value||todayKey()).trim()}};
   const runBazi=async(mode)=>{
     const birthDate=($("#vanceBirthDate")?.value||"").trim();
     const birthHour=$("#vanceBirthHour")?.value??"";
@@ -2509,8 +2579,8 @@ function bindVanceBazi(refresh){
     const dBtn=$("#vanceDailyBtn"),cBtn=$("#vanceChartBtn");
     if(dBtn)dBtn.disabled=true;
     if(cBtn)cBtn.disabled=true;
-    showSentToast(mode==="daily"?"✓ 已發出給 Master Vance 算運程":"✓ 已發出給 Master Vance 排八字");
-    if(st)st.textContent=mode==="daily"?"✓ 已發出請求！Master Vance 推算緊流日干支與今日運程…":"✓ 已發出請求！Master Vance 排緊四柱八字並撰寫命理詳批…";
+    showSentToast(mode==="daily"?"已發出給 Master Vance 算運程":"已發出給 Master Vance 排八字");
+    if(st)st.textContent=mode==="daily"?"已發出請求，Master Vance 推算緊流日干支與今日運程…":"已發出請求，Master Vance 排緊四柱八字並撰寫命理詳批…";
     try{
       let data=null,lastErr=null;
       for(let attempt=0;attempt<2;attempt++){
@@ -2547,10 +2617,12 @@ function bindVanceBazi(refresh){
         baziProfile.lastDaily=data.daily;
         baziProfile.lastDailyDate=data.targetDate||targetDate;
         baziProfile.lastTodayPillar=data.todayPillar||"";
+        vanceTargetDateState={day:todayKey(),date:data.targetDate||targetDate};
       }
       store.set("baziProfile",baziProfile);
+      window.OneCorpFeatures?.syncRemindersToServer?.().catch(()=>{});
       const reportText=mode==="daily"
-        ?`結論先行：${data.targetDate} 綜合運勢 ${data.daily?.score||78} 分（幸運色：${data.daily?.luckColor||"—"}｜吉方：${data.daily?.luckDir||"—"}｜幸運數字：${data.daily?.luckNumber||"—"}）。\n`+
+        ?`${data.targetDate} 綜合運勢 ${data.daily?.score||78} 分（幸運色：${data.daily?.luckColor||"—"}｜吉方：${data.daily?.luckDir||"—"}｜幸運數字：${data.daily?.luckNumber||"—"}）。\n`+
           `【四柱八字】年 ${data.chart?.yearPillar}｜月 ${data.chart?.monthPillar}｜日 ${data.chart?.dayPillar}｜時 ${data.chart?.hourPillar}（日主 ${data.chart?.dayMaster}）\n`+
           `【今日宜忌】宜：${data.daily?.suitable||"—"}｜忌：${data.daily?.avoid||"—"}\n`+
           (data.daily?.report||"")
@@ -2571,7 +2643,7 @@ function bindVanceBazi(refresh){
       renderAll();
       if(refresh)refresh();
       if(mode==="chart"){reportPage=0;openReport(task,"簡報")}
-      else{const st2=$("#vanceBaziStatus");if(st2)st2.textContent=`已完成 ${data.targetDate||targetDate} 運程計算，同時已存入 Master Vance 報告！`}
+      else{const st2=$("#vanceBaziStatus");if(st2)st2.textContent=`已完成 ${data.targetDate||targetDate} 運程計算，同時已存入 Master Vance 報告。`}
     }catch(e){
       if(st)st.textContent="推算失敗："+(e?.message||"請確認已登入雲端帳號後再試。");
     }finally{
@@ -4745,14 +4817,19 @@ function renderTools(){
     }else if(extraToolSub==="duties"){
       const realDuties=duties.map((d,i)=>({d,i})).filter(({d})=>SERVER_DUTY_IDS.has(d.id));
       const feedItems=Array.isArray(activityFeed)?activityFeed.slice(0,8):[];
+      const tDay=todayKey();
+      const ranTodaySet=new Set([
+        ...(Array.isArray(activityFeed)?activityFeed.filter(x=>x&&x.hkDate===tDay).map(x=>x.colleague):[]),
+        ...(Array.isArray(tasks)?tasks.filter(t=>t&&t.at&&new Date(t.at+8*3600*1000).toISOString().slice(0,10)===tDay&&String(t.id||"").startsWith("auto-")).map(t=>t.colleague):[]),
+      ]);
       const kindMap={proactive:["主動發現","proactive"],boardroom:["高管會議","boardroom"],trade:["短線交易","trade"],handoff:["跨部門接力",""],scheduled:["定時自動",""],heartbeat:["全公司巡查",""],manual_autonomous:["自動工作",""]};
       body.innerHTML=subBar+`<div class="card"><h3>全公司 11 位 AI 同事自動工作排程</h3>
-        <p class="hint">全部 11 位同事已接通真・自主工作引擎：到時間會真正讀取你嘅數據並用 Gemini 寫出報告、自動建任務卡同推播；撳「即刻做」會即時執行並聯動相關同事。</p>
+        <p class="hint">全部排程開關、推播訂閱、八字檔案同背景報告已同步至 Firebase Spark 免費雲端（重啟部署唔會清空）；到時間後端會自動執行、建任務卡同推播。撳「即刻做」會即時執行。</p>
         <div class="btn-grid-2" style="margin-bottom:10px">
           <button type="button" class="primary" id="dutyHeartbeatBtn" ${companyHeartbeatBusy?"disabled":""}>${companyHeartbeatBusy?"巡查中…":"一鍵巡公司（檢查異常）"}</button>
           <button type="button" id="dutyBoardroomBtn">召開高管會議</button>
         </div>
-        ${realDuties.map(({d,i})=>{const c=byId(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}</small></div>
+        ${realDuties.map(({d,i})=>{const c=byId(d.id);const doneToday=ranTodaySet.has(d.id);return`<div class="duty"><div><b>${c.name}</b><br><small>${c.duty}｜${esc(d.schedule)}${doneToday?"｜今日已自動執行":""}</small></div>
         <div class="row" style="flex:0 0 auto;align-items:center"><button class="compact-btn" data-run="${i}">即刻做</button>
         <button class="switch ${d.on?"on":""}" data-duty="${i}"><i></i></button></div></div>`}).join("")}
         ${feedItems.length?`<h4 style="margin:14px 0 8px">最近公司實況動態</h4><div class="live-feed-list">
@@ -4784,6 +4861,7 @@ function renderTools(){
     }else{
       body.innerHTML=subBar+vanceBaziHtml();
       bindVanceBazi(renderTools);
+      if(baziProfile?.birthDate&&baziProfile.lastDailyDate!==todayKey())autoRefreshVanceToday().catch(()=>{});
     }
     $$("[data-exsub]").forEach(b=>b.onclick=()=>{extraToolSub=b.dataset.exsub;renderTools()});
   }
@@ -5152,6 +5230,9 @@ window.__onecorpMergePendingDrafts=incoming=>{
 window.__onecorpGetWatchSymbols=()=>getAllTrackedSymbols();
 window.__onecorpGetPaperPortfolio=()=>paperPortfolio;
 window.__onecorpGetAgentSnapshot=()=>buildClientAgentSnapshot();
+window.__onecorpGetBaziProfile=()=>baziProfile;
+window.__onecorpMergeDailyBazi=payload=>mergeDailyBaziPayload(payload);
+window.__onecorpAutoRefreshVanceToday=()=>autoRefreshVanceToday();
 window.__onecorpMergeAutonomous=(newTasks,newActivities)=>mergeAutonomousData(newTasks,newActivities);
 window.__onecorpSyncEvelynLive=()=>syncEvelynLive({autoTradeIfDue:true,silent:true});
 window.__onecorpMergePendingPaper=incoming=>{

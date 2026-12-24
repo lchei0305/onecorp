@@ -5,6 +5,7 @@ const {
   WANTS_DIAGRAM_RE,
   MAX_SVG_BYTES,
   sanitizeDiagramSvg,
+  matchVerifiedFitnessExercise,
   buildFallbackDiagramSvg,
   generateSimpleDiagram,
 } = require('../lib/diagram-svg');
@@ -55,7 +56,8 @@ async function runTests() {
     const ryanRes = await generateSimpleDiagram({ ai: null, topic: '前膊訓練', colleagueId: 'ryan' });
     assert.strictEqual(ryanRes.ok, true);
     assert.strictEqual(ryanRes.fallback, true);
-    assert(ryanRes.svg.includes('前平舉') && ryanRes.svg.includes('同肩平'));
+    assert.strictEqual(ryanRes.verifiedTemplate, true);
+    assert(ryanRes.svg.includes('前平舉') && ryanRes.svg.includes('側面視角'));
     assert(!EMOJI_RE.test(ryanRes.svg));
 
     const evelynRes = await generateSimpleDiagram({ ai: null, topic: 'NVDA 突破止蝕圖', colleagueId: 'evelyn' });
@@ -65,21 +67,74 @@ async function runTests() {
     const lucasRes = await generateSimpleDiagram({ ai: null, topic: '開場分鏡草圖', colleagueId: 'lucas' });
     assert(lucasRes.ok && lucasRes.svg.includes('鏡 1 開場'));
 
-    // Malicious AI output must fall back seamlessly to safe template
-    const fallbackOnBadAi = await generateSimpleDiagram({
+    // Verified fitness poses bypass Gemini even if AI returns malicious/wrong SVG
+    let aiCalledForSquat = false;
+    const verifiedSquat = await generateSimpleDiagram({
       ai: {},
-      runGeminiUnified: async () => ({ output_text: '<svg><script>evil()</script><text>bad</text></svg>' }),
+      runGeminiUnified: async () => { aiCalledForSquat = true; return { output_text: '<svg><script>evil()</script><text>bad</text></svg>' }; },
       topic: '深蹲示範',
       colleagueId: 'ryan',
     });
-    assert.strictEqual(fallbackOnBadAi.ok, true);
-    assert.strictEqual(fallbackOnBadAi.fallback, true);
-    assert(fallbackOnBadAi.svg.includes('深蹲'));
-    assert(!/script/i.test(fallbackOnBadAi.svg));
+    assert.strictEqual(aiCalledForSquat, false, 'Verified squat must bypass Gemini');
+    assert.strictEqual(verifiedSquat.ok, true);
+    assert.strictEqual(verifiedSquat.source, '標準動作向量圖');
+    assert(verifiedSquat.svg.includes('深蹲'));
+    assert(!/script/i.test(verifiedSquat.svg));
 
     const genericSvg = buildFallbackDiagramSvg({ topic: '學習計劃步驟', colleagueId: 'alan' });
     assert(sanitizeDiagramSvg(genericSvg)?.includes('準備'));
-    return 'ryan/evelyn/lucas/alan + malicious AI fallback all clean';
+    return 'ryan/evelyn/lucas/alan + verified squat bypass all clean';
+  });
+
+  await check('Front raise bypasses wrong AI T-pose and all 7 verified gym poses render cleanly', async () => {
+    let aiCalled = false;
+    const frontRaise = await generateSimpleDiagram({
+      ai: {},
+      runGeminiUnified: async () => {
+        aiCalled = true;
+        return { output_text: '<svg viewBox="0 0 360 220"><rect width="360" height="220"/><line x1="80" y1="90" x2="280" y2="90"/><circle cx="180" cy="60" r="10"/><text>FAKE T-POSE</text></svg>' };
+      },
+      topic: '啞鈴前平舉（前膊）',
+      colleagueId: 'ryan',
+    });
+    assert.strictEqual(aiCalled, false, 'Front raise must bypass Gemini AI hallucination');
+    assert.strictEqual(frontRaise.source, '標準動作向量圖');
+    assert(frontRaise.svg.includes('側面視角'));
+    assert(frontRaise.svg.includes('向前舉至同肩平'));
+    assert(frontRaise.svg.includes('雙手向前舉（非向兩邊）'));
+    assert(!frontRaise.svg.includes('FAKE T-POSE'));
+
+    const cases = [
+      ['側平舉', 'lateral_raise', '正面視角'],
+      ['坐姿啞鈴肩推', 'shoulder_press', '肩推'],
+      ['後膊訓練', 'rear_delt', '俯身反向飛鳥'],
+      ['深蹲', 'squat', '深蹲'],
+      ['掌上壓', 'chest_press', '掌上壓'],
+      ['俯身划船', 'row', '俯身划船'],
+    ];
+    for (const [topic, expectedKey, expectedLabel] of cases) {
+      assert.strictEqual(matchVerifiedFitnessExercise(topic), expectedKey);
+      const res = await generateSimpleDiagram({ ai: null, topic, colleagueId: 'ryan' });
+      assert.strictEqual(res.ok, true);
+      assert(res.svg.includes(expectedLabel), `${topic} SVG missing "${expectedLabel}"`);
+      assert(!EMOJI_RE.test(res.svg), `${topic} SVG contains emoji`);
+    }
+
+    // Open-ended non-anatomy topic MUST still use Gemini when provided
+    let customAiCalled = false;
+    const customRes = await generateSimpleDiagram({
+      ai: {},
+      runGeminiUnified: async () => {
+        customAiCalled = true;
+        return { output_text: '<svg viewBox="0 0 360 220"><rect x="0" y="0" width="360" height="220" fill="#0b1220"/><rect x="20" y="60" width="90" height="60" fill="#132033"/><line x1="110" y1="90" x2="180" y2="90" stroke="#2dd4bf"/><text x="65" y="95" fill="#fff">按揭申請</text></svg>' };
+      },
+      topic: '買樓按揭流程圖',
+      colleagueId: 'claire',
+    });
+    assert.strictEqual(customAiCalled, true);
+    assert.strictEqual(customRes.source, 'AI 向量示意圖');
+    assert(customRes.svg.includes('按揭申請'));
+    return 'front_raise side-profile locked, 7/7 poses ok, custom flow uses AI';
   });
 
   await check('WANTS_DIAGRAM_RE matches Hong Kong Cantonese diagram requests', () => {
