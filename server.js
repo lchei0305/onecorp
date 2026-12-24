@@ -22,6 +22,7 @@ const { parseCantoneseIntent, CANTONESE_GUIDE } = require('./lib/cantonese-inten
 const { requestedStopKeyword, applyResolvedStop, isStopConsistent } = require('./lib/bus-alert-sync');
 const { lookupUrlsInText, searchWeb, sanitizeFakeFollowup, buildFallbackAnswer, isCounterQuestionOnly } = require('./lib/web-lookup');
 const { guardCompletionClaims, stripEmojis } = require('./lib/evidence-guard');
+const { generateSimpleDiagram } = require('./lib/diagram-svg');
 const { parseWeatherIntent, parseMapIntent, fetchWeatherReport, fetchMapReport } = require('./lib/weather-map');
 const { getUsMarketSession } = require('./lib/us-market-calendar');
 const {
@@ -1393,6 +1394,7 @@ function buildOneCorpToolRegistry() {
     fetchMapReport,
     searchWeb,
     getUsMarketSession,
+    generateSimpleDiagram: (opts) => generateSimpleDiagram({ ...opts, ai: getGeminiClient(), runGeminiUnified }),
     fetchImpl: fetch,
   });
 }
@@ -1450,13 +1452,21 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
 
   const latestFbMatch = effectivePrompt.match(/老闆最新意見或要記住嘅習慣：「([\s\S]*?)」/);
   const latestTurnText = latestFbMatch ? latestFbMatch[1].trim() : effectivePrompt;
+  const origOrderMatch = latestFbMatch ? effectivePrompt.match(/原本吩咐：「([\s\S]*?)」/) : null;
+  const prevReportMatch = latestFbMatch ? effectivePrompt.match(/上次匯報：「([\s\S]*?)」/) : null;
+  const followUpBits = [];
+  if (origOrderMatch && origOrderMatch[1].trim()) followUpBits.push(`原本話題：${origOrderMatch[1].trim().slice(0, 200)}`);
+  if (prevReportMatch && prevReportMatch[1].trim()) followUpBits.push(`上次討論重點：${prevReportMatch[1].trim().slice(0, 400)}`);
+  const enrichedContextText = followUpBits.length
+    ? `${followUpBits.join('\n')}${contextText ? `\n${contextText}` : ''}`.slice(0, 2800)
+    : contextText;
   const rawLat = body.userLat !== undefined && body.userLat !== null && body.userLat !== '' ? Number(body.userLat) : NaN;
   const rawLng = body.userLng !== undefined && body.userLng !== null && body.userLng !== '' ? Number(body.userLng) : NaN;
 
   const stateCtx = {
     todayIso,
     userPrompt: latestTurnText,
-    contextText,
+    contextText: enrichedContextText,
     userLat: Number.isFinite(rawLat) ? rawLat : null,
     userLng: Number.isFinite(rawLng) ? rawLng : null,
     state: {
@@ -1505,7 +1515,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
       toolRegistry,
       stateCtx,
       imageAttachment: attachedImage,
-      contextText,
+      contextText: enrichedContextText,
       clientRequestId,
       budgetMs: 28000,
     });
@@ -1539,6 +1549,7 @@ app.post('/api/gemini', requireFirebaseAuth, async (req, res) => {
     return res.json({
       text: stripEmojis(result.text),
       receipts: result.receipts || [],
+      diagrams: result.diagrams || [],
       statePatch: stateCtx.statePatch || {},
       collaborationTrace: result.collaborationTrace || [],
       taskState: result.taskState || 'done',
@@ -4597,7 +4608,7 @@ function buildTrioTradeNoticeSafe(trade, portfolio, sessionInfo, marcusCheck) {
   const equity = Math.round(((Number(portfolio?.cash) || 0) + holdingsVal) * 100) / 100;
   const evelynLine = isBuy
     ? `Evelyn(${sessLabel})：買入 ${trade.symbol} ${trade.shares}股 @ $${trade.price.toFixed(2)}，止蝕$${Number(trade.stopLoss || 0).toFixed(2)}／目標$${Number(trade.takeProfit || 0).toFixed(2)}`
-    : `Evelyn(${sessLabel})：平倉 ${trade.symbol} @ $${trade.price.toFixed(2)}（${trade.pnl >= 0 ? '+' : ''}$${Number(trade.pnl || 0).toFixed(2)}${trade.gapThroughStop ? '・跳空穿止蝕' : ''}）`;
+    : `Evelyn(${sessLabel})：平倉 ${trade.symbol} @ $${trade.price.toFixed(2)}（${trade.pnl >= 0 ? '+' : '-'}$${Math.abs(Number(trade.pnl || 0)).toFixed(2)}${trade.gapThroughStop ? '・跳空穿止蝕' : ''}）`;
   const marcusLine = isBuy
     ? `Marcus：${trade.marcusNote || marcusCheck?.note || `注碼$${(trade.shares * trade.price).toFixed(0)}`}，費$${Number(trade.feeUsd || 0).toFixed(2)}。`
     : `Marcus：費$${Number(trade.feeUsd || 0).toFixed(2)}滑價$${Number(trade.slippageUsd || 0).toFixed(2)}，淨值$${equity.toFixed(2)}。`;
@@ -4653,6 +4664,7 @@ function sanitizePaperPortfolio(raw) {
           id: String(t.id || Date.now()),
           date: String(t.date || '').slice(0, 20),
           ...(t.tradingDate ? { tradingDate: String(t.tradingDate).slice(0, 10) } : {}),
+          ...(Number(t.atMs) > 0 ? { atMs: Math.round(Number(t.atMs)) } : {}),
           side: t.side === 'SELL' ? 'SELL' : 'BUY',
           symbol: String(t.symbol).toUpperCase().slice(0, 12),
           shares: Math.round((Number(t.shares) || 0) * 10000) / 10000,
@@ -4665,7 +4677,9 @@ function sanitizePaperPortfolio(raw) {
           ...(Number(t.takeProfit) > 0 ? { takeProfit: Math.round(Number(t.takeProfit) * 100) / 100 } : {}),
           ...(Number(t.score) > 0 ? { score: Math.round(Number(t.score)) } : {}),
           reason: String(t.reason || '').slice(0, 220),
-          pnl: Number.isFinite(Number(t.pnl)) ? Math.round(Number(t.pnl) * 100) / 100 : null,
+          pnl: t.side === 'SELL' && t.pnl !== null && t.pnl !== undefined && t.pnl !== '' && Number.isFinite(Number(t.pnl))
+            ? Math.round(Number(t.pnl) * 100) / 100
+            : null,
           ...(Number.isFinite(Number(t.pnlPct)) ? { pnlPct: Math.round(Number(t.pnlPct) * 100) / 100 } : {}),
           ...(t.exitType ? { exitType: String(t.exitType).slice(0, 24) } : {}),
           ...(Number(t.holdHours) > 0 ? { holdHours: Math.round(Number(t.holdHours) * 100) / 100 } : {}),

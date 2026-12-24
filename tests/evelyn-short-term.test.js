@@ -708,7 +708,128 @@ async function runTests() {
     return 'REG+Alpaca=1m, PRE/AFTER=5m, 1Min->Yahoo fallback ok, 30s STOP_LOSS fired';
   });
 
-  console.log(`\nALL evelyn-short-term tests PASSED (${passed}/18)`);
+  // 19. All 4 styles (短線/穩健/平衡/進取) have distinct parameters, no TIME_STOP outside 短線, and trailing floor >= +0.6%
+  await check('All 4 trading styles differentiated & trailing profit lock >= +0.6%', () => {
+    const nowMs = Date.parse('2026-12-22T16:00:00Z');
+    const sess = getUsMarketSession(nowMs);
+    const ind = { symbol: 'AMD', score: 85, rsi14: 58, signal: 'BREAKOUT_LONG', signalLabel: '動能突破偏多', atr14: 0, tags: ['EMA9金叉'] };
+    const q = { AMD: { symbol: 'AMD', price: 100, bid: 99.98, ask: 100.02, spreadPct: 0.04, hasBidAsk: true, hasLiveTrade: true, stale: false, quoteTimeMs: nowMs, source: 'Alpaca IEX' } };
+    const opened = {};
+    for (const style of ['短線', '穩健', '平衡', '進取']) {
+      const res = runDeterministicShortTermCycle({
+        portfolio: { enabled: true, style, initialCash: 10000, cash: 10000, positions: [], trades: [], dailyHistory: [] },
+        quotes: q,
+        indicatorsMap: { AMD: ind },
+        sessionInfo: sess,
+        nowMs,
+      });
+      assert.strictEqual(res.executedTrades.length, 1, `${style} should open`);
+      opened[style] = { pos: res.portfolio.positions[0], tr: res.executedTrades[0] };
+    }
+    assert(opened['短線'].pos.stopLoss > opened['穩健'].pos.stopLoss, '短線 tighter stop than 穩健');
+    assert(opened['穩健'].pos.stopLoss > opened['平衡'].pos.stopLoss, '穩健 tighter stop than 平衡');
+    assert(opened['平衡'].pos.stopLoss > opened['進取'].pos.stopLoss, '平衡 tighter stop than 進取');
+    assert(opened['短線'].pos.takeProfit < opened['穩健'].pos.takeProfit, '短線 smaller TP than 穩健');
+    assert(opened['穩健'].pos.takeProfit < opened['平衡'].pos.takeProfit, '穩健 smaller TP than 平衡');
+    assert(opened['平衡'].pos.takeProfit < opened['進取'].pos.takeProfit, '平衡 smaller TP than 進取');
+    assert(opened['短線'].pos.trailingStopPct < opened['穩健'].pos.trailingStopPct);
+    assert(opened['穩健'].pos.trailingStopPct < opened['平衡'].pos.trailingStopPct);
+    assert(opened['平衡'].pos.trailingStopPct < opened['進取'].pos.trailingStopPct);
+    assert(opened['短線'].tr.sessionLabel.includes('短炒') && opened['穩健'].tr.sessionLabel.includes('穩健'));
+    assert(opened['平衡'].tr.sessionLabel.includes('平衡') && opened['進取'].tr.sessionLabel.includes('進取'));
+    assert(opened['穩健'].tr.notionalUsd < opened['短線'].tr.notionalUsd, '穩健 uses smaller sizing than 短線');
+    assert.strictEqual(opened['穩健'].pos.maxHoldHours, 0);
+    assert.strictEqual(opened['平衡'].pos.maxHoldHours, 0);
+    assert.strictEqual(opened['進取'].pos.maxHoldHours, 0);
+    assert(opened['短線'].pos.maxHoldHours > 0);
+
+    // Non-short styles must NOT trigger TIME_STOP even after 48 weekday hours
+    const tLate = nowMs + 72 * 3600 * 1000;
+    for (const style of ['穩健', '平衡', '進取']) {
+      const checkTime = evaluateHardRiskExits(
+        { enabled: true, style, initialCash: 10000, cash: 8500, positions: [{ symbol: 'AMD', shares: 10, avgCost: 100, lastPrice: 100.2, stopLoss: 94, takeProfit: 115, openedAtMs: nowMs, maxHoldHours: 24 }], trades: [], dailyHistory: [] },
+        { AMD: { price: 100.2, quoteTimeMs: tLate } },
+        getUsMarketSession(tLate),
+        tLate
+      );
+      assert.strictEqual(checkTime.executedTrades.length, 0, `${style} must ignore TIME_STOP`);
+    }
+
+    // Trailing stop profit floor >= avg * 1.006 once peak hits +2.4% (prevents net-loss trailing lock)
+    const trStep = evaluateHardRiskExits(
+      { enabled: true, style: '短線', initialCash: 10000, cash: 8500, positions: [{ symbol: 'METC', shares: 100, avgCost: 7.22, lastPrice: 7.22, stopLoss: 7.05, takeProfit: 7.8, trailingStopPct: 1.8, openedAtMs: nowMs, entryFeeUsd: 0.29 }], trades: [], dailyHistory: [] },
+      { METC: { price: 7.40, bid: 7.39, ask: 7.41, hasLiveTrade: true, quoteTimeMs: nowMs, source: 'Alpaca IEX' } },
+      { ...sess, applyFriction: true },
+      nowMs + 60000
+    );
+    const ratchetedStop = trStep.portfolio.positions[0].stopLoss;
+    assert(ratchetedStop >= Math.round(7.22 * 1.006 * 100) / 100, `Expected floor >= 7.26, got ${ratchetedStop}`);
+    const trExit = evaluateHardRiskExits(
+      trStep.portfolio,
+      { METC: { price: ratchetedStop, bid: ratchetedStop, ask: ratchetedStop + 0.01, hasLiveTrade: true, quoteTimeMs: nowMs + 120000, source: 'Alpaca IEX' } },
+      { ...sess, applyFriction: true },
+      nowMs + 120000
+    );
+    assert.strictEqual(trExit.executedTrades[0]?.exitType, 'TRAILING_STOP');
+    assert(trExit.executedTrades[0].pnl > 0, `Expected positive net PnL after friction, got ${trExit.executedTrades[0].pnl}`);
+    return `4 styles distinct, trailFloor=$${ratchetedStop} -> netPnL=+$${trExit.executedTrades[0].pnl}`;
+  });
+
+  // 20. Real multi-wave scalping cooldown (win 10m vs loss 20m) & BUY pnl:null
+  await check('Multi-wave win re-entry vs anti-whipsaw loss cooldown & BUY pnl:null', () => {
+    const t0 = Date.parse('2026-12-22T15:00:00Z');
+    const sess = getUsMarketSession(t0);
+    const indA = { symbol: 'NVDA', score: 84, rsi14: 58, signal: 'BREAKOUT_LONG', signalLabel: '動能突破偏多', atr14: 2.0, tags: ['突破'] };
+    const indB = { symbol: 'NVDA', score: 84, rsi14: 58, signal: 'PULLBACK_LONG', signalLabel: '回調低吸', atr14: 2.0, tags: ['回踩'] };
+    const mkQ = (ms) => ({ NVDA: { symbol: 'NVDA', price: 140, bid: 139.98, ask: 140.02, spreadPct: 0.03, hasBidAsk: true, hasLiveTrade: true, stale: false, quoteTimeMs: ms, source: 'Alpaca IEX' } });
+
+    // After winning exit: blocked at +5m, ALLOWED at +11m (even with same signal)
+    const winPort = {
+      enabled: true, style: '短線', initialCash: 10000, cash: 10000, positions: [], dailyHistory: [],
+      trades: [{ id: `risk-${t0}-NVDA-TAKE_PROFIT`, atMs: t0, date: '2026-12-22', tradingDate: '2026-12-22', side: 'SELL', symbol: 'NVDA', shares: 10, price: 140, pnl: 25, exitType: 'TAKE_PROFIT' }],
+    };
+    const winBlocked = runDeterministicShortTermCycle({ portfolio: winPort, quotes: mkQ(t0 + 5 * 60000), indicatorsMap: { NVDA: indA }, sessionInfo: sess, hasSignalFn: () => true, nowMs: t0 + 5 * 60000 });
+    assert.strictEqual(winBlocked.executedTrades.length, 0);
+    assert(winBlocked.scanReport.noTradeReason.includes('剛平倉短暫冷卻中'));
+    const winAllowed = runDeterministicShortTermCycle({ portfolio: winPort, quotes: mkQ(t0 + 11 * 60000), indicatorsMap: { NVDA: indA }, sessionInfo: sess, hasSignalFn: () => true, nowMs: t0 + 11 * 60000 });
+    assert.strictEqual(winAllowed.executedTrades.length, 1);
+    assert.strictEqual(winAllowed.executedTrades[0].pnl, null);
+    assert.strictEqual(winAllowed.executedTrades[0].atMs, t0 + 11 * 60000);
+
+    // After losing stop-out: blocked at +15m even if signal changed, ALLOWED at +21m
+    const lossPort = {
+      enabled: true, style: '短線', initialCash: 10000, cash: 10000, positions: [], dailyHistory: [],
+      trades: [{ id: `risk-${t0}-NVDA-STOP_LOSS`, atMs: t0, date: '2026-12-22', tradingDate: '2026-12-22', side: 'SELL', symbol: 'NVDA', shares: 10, price: 136, pnl: -8.08, exitType: 'STOP_LOSS' }],
+    };
+    const lossBlocked = runDeterministicShortTermCycle({ portfolio: lossPort, quotes: mkQ(t0 + 15 * 60000), indicatorsMap: { NVDA: indB }, sessionInfo: sess, nowMs: t0 + 15 * 60000 });
+    assert.strictEqual(lossBlocked.executedTrades.length, 0);
+    assert(lossBlocked.scanReport.noTradeReason.includes('剛止蝕防震盪冷卻中'));
+    const lossAllowed = runDeterministicShortTermCycle({ portfolio: lossPort, quotes: mkQ(t0 + 21 * 60000), indicatorsMap: { NVDA: indB }, sessionInfo: sess, nowMs: t0 + 21 * 60000 });
+    assert.strictEqual(lossAllowed.executedTrades.length, 1);
+
+    // Verify sanitizePaperPortfolio preserves null pnl for BUY and numeric pnl for SELL
+    const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    const sanMatch = serverSrc.match(/function sanitizePaperPortfolio\(raw\)\s*\{[\s\S]*?\n\}/);
+    assert(sanMatch, 'Found sanitizePaperPortfolio in server.js');
+    const sanCtx = vm.createContext({ Math, Number, String, Array, Boolean, Object, Date });
+    vm.runInContext(sanMatch[0], sanCtx);
+    const sanitized = sanCtx.sanitizePaperPortfolio({
+      initialCash: 10000,
+      cash: 8500,
+      style: '短線',
+      positions: [],
+      trades: [
+        { id: `buy-${t0}-NVDA-REGULAR`, atMs: t0, date: '2026-12-22', side: 'BUY', symbol: 'NVDA', shares: 5, price: 140, pnl: null },
+        { id: `risk-${t0}-NVDA-STOP_LOSS`, atMs: t0, date: '2026-12-22', side: 'SELL', symbol: 'NVDA', shares: 5, price: 138, pnl: -8.08 },
+      ],
+    });
+    assert.strictEqual(sanitized.trades[0].pnl, null, 'BUY pnl must stay null (not coerce to 0)');
+    assert.strictEqual(sanitized.trades[0].atMs, t0, 'atMs preserved');
+    assert.strictEqual(sanitized.trades[1].pnl, -8.08, 'SELL pnl preserved');
+    return 'win(+11m re-enter ok), loss(+15m blocked/+21m ok), BUY pnl=null';
+  });
+
+  console.log(`\nALL evelyn-short-term tests PASSED (${passed}/20)`);
 }
 
 runTests().catch((err) => {
