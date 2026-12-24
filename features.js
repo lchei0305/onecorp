@@ -1919,6 +1919,16 @@
     const morningBriefing = getMorningBriefingPrefs();
     const budgetStats = typeof window.__onecorpGetBudgetStats === "function" ? window.__onecorpGetBudgetStats() : null;
     const priceAlerts = typeof window.__onecorpGetPriceAlerts === "function" ? window.__onecorpGetPriceAlerts() : [];
+    const rawBazi = typeof window.__onecorpGetBaziProfile === "function" ? window.__onecorpGetBaziProfile() : null;
+    const baziProfile = rawBazi && typeof rawBazi === "object"
+      ? {
+          birthDate: String(rawBazi.birthDate || ""),
+          birthHour: rawBazi.birthHour === null || rawBazi.birthHour === undefined ? "" : String(rawBazi.birthHour),
+          gender: rawBazi.gender === "女" ? "女" : "男",
+          question: String(rawBazi.question || "").slice(0, 200),
+          lastDailyDate: String(rawBazi.lastDailyDate || "").slice(0, 10),
+        }
+      : null;
     const rawAgentSnap = typeof window.__onecorpGetAgentSnapshot === "function" ? window.__onecorpGetAgentSnapshot() : null;
     const agentSnapshot = rawAgentSnap
       ? {
@@ -1941,6 +1951,7 @@
         morningBriefing,
         budgetStats,
         priceAlerts,
+        ...(baziProfile && baziProfile.birthDate ? { baziProfile } : {}),
         ...(agentSnapshot ? { agentSnapshot } : {}),
         forceResetPaper: Boolean(opts && opts.forceResetPaper),
       },
@@ -3066,6 +3077,7 @@
       const newHealth = data.health && typeof data.health === "object" ? data.health : {};
       const healthDates = Object.keys(newHealth);
       const serverPaper = data.paperPortfolio && typeof data.paperPortfolio === "object" ? data.paperPortfolio : null;
+      const serverDailyBazi = data.lastDailyBazi && typeof data.lastDailyBazi === "object" ? data.lastDailyBazi : null;
       const newAutoTasks = Array.isArray(data.autonomousTasks) ? data.autonomousTasks : [];
       const newActivity = Array.isArray(data.activityFeed) ? data.activityFeed : [];
       const recentActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
@@ -3082,17 +3094,21 @@
       if (serverPaper && typeof window.__onecorpMergePendingPaper === "function") {
         if (window.__onecorpMergePendingPaper(serverPaper)) mergedCount += 1;
       }
+      if (serverDailyBazi && typeof window.__onecorpMergeDailyBazi === "function") {
+        if (window.__onecorpMergeDailyBazi(serverDailyBazi)) mergedCount += 1;
+      }
       if ((newAutoTasks.length || mergedActivities.length) && typeof window.__onecorpMergeAutonomous === "function") {
         mergedCount += window.__onecorpMergeAutonomous(newAutoTasks, mergedActivities);
       }
 
-      if (newDrafts.length || healthDates.length || serverPaper || newAutoTasks.length || newActivity.length) {
+      if (newDrafts.length || healthDates.length || serverPaper || serverDailyBazi || newAutoTasks.length || newActivity.length) {
         await apiJson("/api/shortcut/ack", {
           method: "POST",
           body: {
             draftIds: newDrafts.map((d) => d.id),
             healthDates,
             ackPaper: Boolean(serverPaper),
+            ...(serverDailyBazi?.targetDate ? { ackDailyBaziDate: serverDailyBazi.targetDate } : {}),
             taskIds: newAutoTasks.map((t) => t.id),
             activityIds: newActivity.map((a) => a.id),
           },
@@ -3129,6 +3145,9 @@
     }
     await pullServerPending(Boolean(forcePull));
     await syncRemindersToServer().catch(() => {});
+    if (typeof window.__onecorpAutoRefreshVanceToday === "function") {
+      window.__onecorpAutoRefreshVanceToday().catch(() => {});
+    }
     if (typeof window.__onecorpSyncEvelynLive === "function") {
       window.__onecorpSyncEvelynLive().catch(() => {});
     }

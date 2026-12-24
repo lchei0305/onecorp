@@ -42,6 +42,10 @@ const {
   persistEvelynState,
   hydratePendingDrafts,
   persistPendingDrafts,
+  hydrateRuntimeSchedule,
+  persistRuntimeSchedule,
+  hydrateAutonomousQueue,
+  persistAutonomousQueue,
   claimTickIdempotency,
   hasSignalBeenProcessed,
   markSignalProcessed,
@@ -140,7 +144,29 @@ function writeRuntimeJson(name, data) {
   fs.renameSync(tmp, file);
 }
 
-function recordAutonomousOutput({ task = null, activity = null } = {}) {
+let cloudRuntimeHydratedOnce = false;
+let cloudRuntimeHydratingPromise = null;
+
+async function ensureCloudRuntimeHydrated() {
+  if (cloudRuntimeHydratedOnce) return;
+  if (cloudRuntimeHydratingPromise) return cloudRuntimeHydratingPromise;
+  cloudRuntimeHydratingPromise = (async () => {
+    await Promise.all([
+      hydrateEvelynState(readRuntimeJson, writeRuntimeJson).catch(() => null),
+      hydratePendingDrafts(readRuntimeJson, writeRuntimeJson).catch(() => null),
+      hydrateRuntimeSchedule(readRuntimeJson, writeRuntimeJson).catch(() => null),
+      hydrateAutonomousQueue(readRuntimeJson, writeRuntimeJson).catch(() => null),
+    ]);
+    cloudRuntimeHydratedOnce = true;
+    evelynHydratedOnce = true;
+    pendingDraftsHydratedOnce = true;
+  })().finally(() => {
+    cloudRuntimeHydratingPromise = null;
+  });
+  return cloudRuntimeHydratingPromise;
+}
+
+function recordAutonomousOutput({ task = null, activity = null, lastDailyBazi = null } = {}) {
   try {
     const store = readRuntimeJson('agent_activity.json', { items: [], lastHeartbeatAt: null });
     const items = Array.isArray(store.items) ? store.items : [];
@@ -152,7 +178,7 @@ function recordAutonomousOutput({ task = null, activity = null } = {}) {
     store.updatedAt = new Date().toISOString();
     writeRuntimeJson('agent_activity.json', store);
 
-    if (task || activity) {
+    if (task || activity || lastDailyBazi) {
       const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
       if (task && task.id) {
         const prevTasks = Array.isArray(pending.autonomousTasks) ? pending.autonomousTasks : [];
@@ -162,7 +188,11 @@ function recordAutonomousOutput({ task = null, activity = null } = {}) {
         const prevActs = Array.isArray(pending.activityFeed) ? pending.activityFeed : [];
         pending.activityFeed = [activity, ...prevActs.filter((a) => a && a.id !== activity.id)].slice(0, 50);
       }
+      if (lastDailyBazi && typeof lastDailyBazi === 'object' && lastDailyBazi.targetDate) {
+        pending.lastDailyBazi = lastDailyBazi;
+      }
       writeRuntimeJson('pending.json', pending);
+      persistAutonomousQueue(readRuntimeJson).catch(() => null);
     }
   } catch (err) {
     console.warn('recordAutonomousOutput warning:', err?.message || err);
@@ -2413,10 +2443,7 @@ app.post('/api/health/sync', requireShortcutToken, (req, res) => {
 let pendingDraftsHydratedOnce = false;
 
 app.get('/api/shortcut/pending', requireFirebaseAuth, async (req, res) => {
-  if (!pendingDraftsHydratedOnce) {
-    await hydratePendingDrafts(readRuntimeJson, writeRuntimeJson).catch(() => null);
-    pendingDraftsHydratedOnce = true;
-  }
+  await ensureCloudRuntimeHydrated().catch(() => null);
   const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
   const actStore = readRuntimeJson('agent_activity.json', { items: [], lastHeartbeatAt: null });
   return res.json({
@@ -2425,6 +2452,7 @@ app.get('/api/shortcut/pending', requireFirebaseAuth, async (req, res) => {
     paperPortfolio: pending.paperPortfolio && typeof pending.paperPortfolio === 'object' ? pending.paperPortfolio : null,
     autonomousTasks: Array.isArray(pending.autonomousTasks) ? pending.autonomousTasks : [],
     activityFeed: Array.isArray(pending.activityFeed) ? pending.activityFeed : [],
+    lastDailyBazi: pending.lastDailyBazi && typeof pending.lastDailyBazi === 'object' ? pending.lastDailyBazi : null,
     recentActivity: Array.isArray(actStore.items) ? actStore.items.slice(0, 25) : [],
     lastHeartbeatAt: actStore.lastHeartbeatAt || null,
   });
@@ -2436,6 +2464,7 @@ app.post('/api/shortcut/ack', requireFirebaseAuth, async (req, res) => {
   const healthDates = new Set(Array.isArray(body.healthDates) ? body.healthDates.map(String) : []);
   const taskIds = new Set(Array.isArray(body.taskIds) ? body.taskIds.map(String) : []);
   const activityIds = new Set(Array.isArray(body.activityIds) ? body.activityIds.map(String) : []);
+  const ackDailyBaziDate = String(body.ackDailyBaziDate || '').trim();
 
   const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
   if (Array.isArray(pending.drafts) && draftIds.size) {
@@ -2455,9 +2484,15 @@ app.post('/api/shortcut/ack', requireFirebaseAuth, async (req, res) => {
   if (Array.isArray(pending.activityFeed) && activityIds.size) {
     pending.activityFeed = pending.activityFeed.filter((a) => !activityIds.has(String(a.id)));
   }
+  if (ackDailyBaziDate && pending.lastDailyBazi?.targetDate === ackDailyBaziDate) {
+    delete pending.lastDailyBazi;
+  }
   writeRuntimeJson('pending.json', pending);
   if (draftIds.size) {
     await persistPendingDrafts(pending.drafts || [], pending.recentFingerprints || []).catch(() => null);
+  }
+  if (taskIds.size || activityIds.size || ackDailyBaziDate) {
+    await persistAutonomousQueue(readRuntimeJson).catch(() => null);
   }
   return res.json({ ok: true });
 });
@@ -2949,7 +2984,8 @@ app.get('/api/push/vapid-public-key', requireFirebaseAuth, (req, res) => {
   return res.json({ publicKey });
 });
 
-app.post('/api/push/subscribe', requireFirebaseAuth, (req, res) => {
+app.post('/api/push/subscribe', requireFirebaseAuth, async (req, res) => {
+  await ensureCloudRuntimeHydrated().catch(() => null);
   const sub = req.body?.subscription;
   if (
     !sub ||
@@ -2974,15 +3010,18 @@ app.post('/api/push/subscribe', requireFirebaseAuth, (req, res) => {
     addedAt: new Date().toISOString(),
   });
   writeRuntimeJson('push.json', { subscriptions: filtered.slice(0, 10) });
+  await persistRuntimeSchedule(readRuntimeJson).catch(() => null);
   return res.json({ ok: true, count: Math.min(filtered.length, 10) });
 });
 
-app.delete('/api/push/subscribe', requireFirebaseAuth, (req, res) => {
+app.delete('/api/push/subscribe', requireFirebaseAuth, async (req, res) => {
+  await ensureCloudRuntimeHydrated().catch(() => null);
   const endpoint = String(req.body?.endpoint || '');
   const data = readRuntimeJson('push.json', { subscriptions: [] });
   const list = Array.isArray(data.subscriptions) ? data.subscriptions : [];
   const next = endpoint ? list.filter((s) => s && s.endpoint !== endpoint) : [];
   writeRuntimeJson('push.json', { subscriptions: next });
+  await persistRuntimeSchedule(readRuntimeJson).catch(() => null);
   return res.json({ ok: true, count: next.length });
 });
 
@@ -3438,6 +3477,7 @@ app.post('/api/bus/test-push', requireFirebaseAuth, async (req, res) => {
 });
 
 app.post('/api/push/sync-reminders', requireFirebaseAuth, async (req, res) => {
+  await ensureCloudRuntimeHydrated().catch(() => null);
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const rawEvents = Array.isArray(body.calendar) ? body.calendar : null;
   const rawDuties = Array.isArray(body.duties) ? body.duties : null;
@@ -3586,6 +3626,17 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, async (req, res) => {
         .filter((h) => h.alertTarget || h.alertStop || (h.alertBuyLow && h.alertBuyHigh))
     : (Array.isArray(existing.priceAlerts) ? existing.priceAlerts : []);
 
+  const rawBazi = body.baziProfile && typeof body.baziProfile === 'object' ? body.baziProfile : null;
+  const baziProfile = rawBazi && /^\d{4}-\d{2}-\d{2}$/.test(String(rawBazi.birthDate || '').trim())
+    ? {
+        birthDate: String(rawBazi.birthDate).trim().slice(0, 10),
+        birthHour: rawBazi.birthHour === null || rawBazi.birthHour === undefined ? '' : String(rawBazi.birthHour).slice(0, 4),
+        gender: rawBazi.gender === '女' ? '女' : '男',
+        question: String(rawBazi.question || '').slice(0, 200),
+        lastDailyDate: /^\d{4}-\d{2}-\d{2}$/.test(String(rawBazi.lastDailyDate || '')) ? String(rawBazi.lastDailyDate) : (existing.baziProfile?.lastDailyDate || ''),
+      }
+    : (existing.baziProfile && typeof existing.baziProfile === 'object' ? existing.baziProfile : null);
+
   const rawSnap = body.agentSnapshot && typeof body.agentSnapshot === 'object' ? body.agentSnapshot : null;
   const agentSnapshot = rawSnap
     ? {
@@ -3625,12 +3676,14 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, async (req, res) => {
     morningBriefing,
     budgetStats,
     priceAlerts,
+    ...(baziProfile ? { baziProfile } : {}),
     agentSnapshot,
     sent: existing.sent && typeof existing.sent === 'object' ? existing.sent : {},
     lastExternalCronAt: existing.lastExternalCronAt || null,
     lastInternalTickAt: existing.lastInternalTickAt || null,
     updatedAt: new Date().toISOString(),
   });
+  await persistRuntimeSchedule(readRuntimeJson).catch(() => null);
   if (Boolean(body.forceResetPaper) && paperPortfolio) {
     const pending = readRuntimeJson('pending.json', { drafts: [], health: {} });
     if (pending && pending.paperPortfolio) {
@@ -3651,7 +3704,8 @@ app.post('/api/push/sync-reminders', requireFirebaseAuth, async (req, res) => {
   });
 });
 
-app.get('/api/push/status', requireFirebaseAuth, (req, res) => {
+app.get('/api/push/status', requireFirebaseAuth, async (req, res) => {
+  await ensureCloudRuntimeHydrated().catch(() => null);
   const pushData = readRuntimeJson('push.json', { subscriptions: [] });
   const state = readRuntimeJson('reminders.json', { events: [], commuteAlerts: [], priceAlerts: [] });
   const subsCount = Array.isArray(pushData.subscriptions) ? pushData.subscriptions.length : 0;
@@ -3695,13 +3749,15 @@ function buildCompanySnapshotFromState(state = {}, overrides = {}) {
     healthSummary: overrides.healthSummary || snap.healthSummary || '',
     healthMeta: overrides.healthMeta || snap.healthMeta || {},
     baziSummary: overrides.baziSummary || snap.baziSummary || '',
+    baziProfile: overrides.baziProfile || state.baziProfile || null,
     pendingTasks: Array.isArray(overrides.pendingTasks) ? overrides.pendingTasks : (Array.isArray(snap.pendingTasks) ? snap.pendingTasks : []),
     agentMemories: Array.isArray(overrides.agentMemories) ? overrides.agentMemories : (Array.isArray(snap.agentMemories) ? snap.agentMemories : []),
     contextText: String(overrides.contextText || '').slice(0, 1800),
   };
 }
 
-app.get('/api/agent/activity', requireFirebaseAuth, (req, res) => {
+app.get('/api/agent/activity', requireFirebaseAuth, async (req, res) => {
+  await ensureCloudRuntimeHydrated().catch(() => null);
   const store = readRuntimeJson('agent_activity.json', { items: [], lastHeartbeatAt: null });
   return res.json({
     ok: true,
@@ -3719,6 +3775,7 @@ app.get('/api/agent/activity', requireFirebaseAuth, (req, res) => {
 });
 
 app.post('/api/agent/run-duty', requireFirebaseAuth, async (req, res) => {
+  await ensureCloudRuntimeHydrated().catch(() => null);
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const colleagueId = String(body.colleague || '').trim().toLowerCase();
   if (!AGENT_SPECS[colleagueId]) {
@@ -3736,16 +3793,69 @@ app.post('/api/agent/run-duty', requireFirebaseAuth, async (req, res) => {
   const spec = AGENT_SPECS[colleagueId];
   const handoffTo = body.withHandoff !== false ? spec.handoffOnAnomaly : [];
   try {
-    const out = await runAutonomousColleagueJob({
-      ai,
-      colleagueId,
-      customPrompt: typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 1200) : '',
-      triggerKind: 'manual_autonomous',
-      handoffTo,
-      snapshot,
-      hkDate,
-    });
-    recordAutonomousOutput(out);
+    const bp = snapshot.baziProfile;
+    let out;
+    let lastDailyBazi = null;
+    if (colleagueId === 'vance' && bp && /^\d{4}-\d{2}-\d{2}$/.test(String(bp.birthDate || ''))) {
+      const vRes = await computeVanceDailyFortune({
+        ai,
+        birthDate: bp.birthDate,
+        birthHour: bp.birthHour,
+        gender: bp.gender || '男',
+        targetDate: hkDate,
+        question: bp.question || '',
+      });
+      if (vRes.ok && vRes.daily) {
+        lastDailyBazi = { targetDate: hkDate, todayPillar: vRes.todayPillar, chart: vRes.chart, daily: vRes.daily };
+        const nowTs = Date.now();
+        const hkTime = new Date(nowTs).toLocaleTimeString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', minute: '2-digit', hour12: false });
+        const summaryLine = `${hkDate} 綜合運勢 ${vRes.daily.score} 分｜幸運色 ${vRes.daily.luckColor}｜吉方 ${vRes.daily.luckDir}`;
+        const report =
+          `${summaryLine}\n` +
+          `【四柱八字】年 ${vRes.chart.yearPillar}｜月 ${vRes.chart.monthPillar}｜日 ${vRes.chart.dayPillar}｜時 ${vRes.chart.hourPillar}（日主 ${vRes.chart.dayMaster}）\n` +
+          `【流日干支】${vRes.todayPillar}\n` +
+          `【今日宜忌】宜：${vRes.daily.suitable}｜忌：${vRes.daily.avoid}\n` +
+          `${vRes.daily.report}`;
+        out = {
+          task: {
+            id: `auto-vance-${hkDate}-${nowTs}`,
+            colleague: 'vance',
+            text: `Master Vance 每日運程（${hkDate}）`,
+            status: '已完成',
+            taskState: 'done',
+            at: nowTs,
+            relay: [],
+            feedback: [],
+            report,
+          },
+          activity: {
+            id: `act-vance-${hkDate}-${nowTs}`,
+            colleague: 'vance',
+            colleagueName: 'Master Vance',
+            role: '風水師',
+            kind: 'manual_autonomous',
+            title: `Master Vance 每日運程（${hkDate}）`,
+            summary: summaryLine.slice(0, 120),
+            taskId: `auto-vance-${hkDate}-${nowTs}`,
+            at: nowTs,
+            hkDate,
+            hkTime,
+          },
+        };
+      }
+    }
+    if (!out) {
+      out = await runAutonomousColleagueJob({
+        ai,
+        colleagueId,
+        customPrompt: typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 1200) : '',
+        triggerKind: 'manual_autonomous',
+        handoffTo,
+        snapshot,
+        hkDate,
+      });
+    }
+    recordAutonomousOutput({ ...out, lastDailyBazi });
     if (body.pushNotify && out.activity) {
       dispatchWebPush({
         title: `${spec.name} 自動工作完成`,
@@ -3753,7 +3863,7 @@ app.post('/api/agent/run-duty', requireFirebaseAuth, async (req, res) => {
         url: '/?view=tasks',
       }).catch(() => {});
     }
-    return res.json({ ok: true, ...out });
+    return res.json({ ok: true, ...out, ...(lastDailyBazi ? { lastDailyBazi } : {}) });
   } catch (err) {
     console.error('Agent run-duty error:', colleagueId, err?.message || err);
     return res.status(502).json({ error: err?.message || '執行同事自動工作失敗。' });
@@ -4056,10 +4166,7 @@ async function runCronChecks({ source = 'external' } = {}) {
   }
   cronChecksRunning = true;
   try {
-    if (!evelynHydratedOnce) {
-      await hydrateEvelynState(readRuntimeJson, writeRuntimeJson).catch(() => null);
-      evelynHydratedOnce = true;
-    }
+    await ensureCloudRuntimeHydrated().catch(() => null);
     const nowUtcMs = Date.now();
     const hkMs = nowUtcMs + 8 * 3600 * 1000;
     const hkDateObj = new Date(hkMs);
@@ -4152,7 +4259,7 @@ async function runCronChecks({ source = 'external' } = {}) {
     }
 
     // 2b) True Autonomous Scheduled Duties for ALL 11 colleagues (real AI analysis + Task Card + Activity Feed + Push)
-    // Cap AI jobs & enforce a soft time budget so external cron-job.org (30s timeout) never times out; remaining due jobs catch up next tick (120-min window).
+    // Cap AI jobs & enforce a soft time budget so external cron-job.org (30s timeout) never times out; remaining due jobs catch up next tick (240-min window).
     const cronStartMs = Date.now();
     const maxAiJobsThisTick = 2;
     const cronAiBudgetMs = source === 'external' ? 18000 : 25000;
@@ -4176,28 +4283,85 @@ async function runCronChecks({ source = 'external' } = {}) {
       const targetMin = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
       const diffMin = hkMinOfDay - targetMin;
       const dedupeKey = `duty:${d.id}:${hkDate}`;
-      if (diffMin >= 0 && diffMin <= 120 && !sentMap[dedupeKey]) {
+      if (diffMin >= 0 && diffMin <= 240 && !sentMap[dedupeKey]) {
         if (!hasAiBudget()) {
           deferredAiJobs++;
           continue;
         }
         try {
           const spec = AGENT_SPECS[d.id];
-          const out = await runAutonomousColleagueJob({
-            ai: aiClient,
-            colleagueId: d.id,
-            triggerKind: 'scheduled',
-            handoffTo: [],
-            snapshot: companySnapshot,
-            hkDate,
-          });
-          recordAutonomousOutput(out);
+          let out = null;
+          let pushTitle = `${spec.name} 自動完成：${spec.mission}（${targetHHMM}）`;
+          let pushUrl = '/?view=tasks';
+          let lastDailyBazi = null;
+
+          if (d.id === 'vance' && state.baziProfile?.birthDate && /^\d{4}-\d{2}-\d{2}$/.test(String(state.baziProfile.birthDate))) {
+            const vRes = await computeVanceDailyFortune({
+              ai: aiClient,
+              birthDate: state.baziProfile.birthDate,
+              birthHour: state.baziProfile.birthHour,
+              gender: state.baziProfile.gender || '男',
+              targetDate: hkDate,
+              question: state.baziProfile.question || '',
+            });
+            if (vRes.ok && vRes.daily) {
+              lastDailyBazi = { targetDate: hkDate, todayPillar: vRes.todayPillar, chart: vRes.chart, daily: vRes.daily };
+              const summaryLine = `${hkDate} 綜合運勢 ${vRes.daily.score} 分｜幸運色 ${vRes.daily.luckColor}｜吉方 ${vRes.daily.luckDir}｜宜 ${vRes.daily.suitable}`;
+              const report =
+                `${hkDate} 綜合運勢 ${vRes.daily.score} 分（幸運色：${vRes.daily.luckColor}｜吉方：${vRes.daily.luckDir}｜幸運數字：${vRes.daily.luckNumber}）。\n` +
+                `【四柱八字】年 ${vRes.chart.yearPillar}｜月 ${vRes.chart.monthPillar}｜日 ${vRes.chart.dayPillar}｜時 ${vRes.chart.hourPillar}（日主 ${vRes.chart.dayMaster}）\n` +
+                `【流日干支】${vRes.todayPillar}\n` +
+                `【今日宜忌】宜：${vRes.daily.suitable}｜忌：${vRes.daily.avoid}\n` +
+                `${vRes.daily.report}`;
+              out = {
+                task: {
+                  id: `auto-vance-${hkDate}`,
+                  colleague: 'vance',
+                  text: `Master Vance 每日運程（${hkDate}）`,
+                  status: '已完成',
+                  taskState: 'done',
+                  at: nowUtcMs,
+                  relay: [],
+                  feedback: [],
+                  report,
+                },
+                activity: {
+                  id: `act-vance-${hkDate}`,
+                  colleague: 'vance',
+                  colleagueName: 'Master Vance',
+                  role: '風水師',
+                  kind: 'scheduled',
+                  title: `Master Vance 每日運程（${hkDate}）`,
+                  summary: summaryLine.slice(0, 120),
+                  taskId: `auto-vance-${hkDate}`,
+                  at: nowUtcMs,
+                  hkDate,
+                  hkTime: hkTimeStr.slice(11, 16),
+                },
+              };
+              pushTitle = `Master Vance 今日運程（${vRes.daily.score} 分・${targetHHMM}）`;
+              pushUrl = '/?view=tools&tool=vance';
+              state.baziProfile = { ...state.baziProfile, lastDailyDate: hkDate };
+            }
+          }
+
+          if (!out) {
+            out = await runAutonomousColleagueJob({
+              ai: aiClient,
+              colleagueId: d.id,
+              triggerKind: 'scheduled',
+              handoffTo: [],
+              snapshot: companySnapshot,
+              hkDate,
+            });
+          }
+          recordAutonomousOutput({ ...out, lastDailyBazi });
           sentMap[dedupeKey] = nowUtcMs;
           autonomousRan++;
           const r = await dispatchWebPush({
-            title: `${spec.name} 自動完成：${spec.mission}（${targetHHMM}）`,
+            title: pushTitle,
             body: out.activity?.summary || `${spec.name} 已提交最新匯報。`,
-            url: '/?view=tasks',
+            url: pushUrl,
           });
           if (r.sent > 0) sentCount += r.sent;
         } catch (err) {
@@ -4560,6 +4724,9 @@ async function runCronChecks({ source = 'external' } = {}) {
 
     const nextState = {
       ...latestState,
+      ...(state.baziProfile?.lastDailyDate && state.baziProfile.lastDailyDate > String(latestState.baziProfile?.lastDailyDate || '')
+        ? { baziProfile: { ...(latestState.baziProfile || state.baziProfile), lastDailyDate: state.baziProfile.lastDailyDate } }
+        : {}),
       paperPortfolio: finalPaper,
       sent: mergedSent,
       ...(source === 'external' ? { lastExternalCronAt: nowUtcMs } : { lastInternalTickAt: nowUtcMs }),
@@ -4569,6 +4736,7 @@ async function runCronChecks({ source = 'external' } = {}) {
       const persisted = await persistEvelynState(finalPaper, readRuntimeJson, writeRuntimeJson).catch(() => null);
       if (persisted !== null) lastEvelynCloudPersistMs = nowUtcMs;
     }
+    await persistRuntimeSchedule(readRuntimeJson).catch(() => null);
     return {
       ok: true,
       source,
@@ -5466,6 +5634,158 @@ function computeBaZiChart(dateIso, hourNum) {
   };
 }
 
+function buildDeterministicDailyFortune(chart, todayChart, targetDate, gender = '男', question = '') {
+  const elemOfStem = { '甲': '木', '乙': '木', '丙': '火', '丁': '火', '戊': '土', '己': '土', '庚': '金', '辛': '金', '壬': '水', '癸': '水' };
+  const genMap = { '木': '火', '火': '土', '土': '金', '金': '水', '水': '木' };
+  const dayStem = String(chart?.dayPillar || '甲')[0] || '甲';
+  const flowStem = String(todayChart?.dayPillar || '甲')[0] || '甲';
+  const natalEl = elemOfStem[dayStem] || '木';
+  const flowEl = elemOfStem[flowStem] || '水';
+
+  let hash = 0;
+  const seed = `${targetDate}|${chart?.birthDate || ''}|${chart?.dayPillar || ''}|${todayChart?.dayPillar || ''}`;
+  for (let i = 0; i < seed.length; i++) {
+    hash = ((hash * 31) + seed.charCodeAt(i)) >>> 0;
+  }
+
+  let baseScore = 74;
+  let relationNote = '流日同原局節奏平穩，適合按部就班推進計劃。';
+  if (genMap[flowEl] === natalEl) {
+    baseScore = 84;
+    relationNote = `今日流日屬${flowEl}生扶你日主${natalEl}，貴人同精神能量較順。`;
+  } else if (flowEl === natalEl) {
+    baseScore = 79;
+    relationNote = `今日流日屬${flowEl}同你日主比和，自信心穩，適合自己拍板處理難題。`;
+  } else if (genMap[natalEl] === flowEl) {
+    baseScore = 76;
+    relationNote = `今日流日屬${flowEl}為你日主所生，創意與表達力活躍，但記得控制消耗。`;
+  } else {
+    baseScore = 69;
+    relationNote = `今日流日屬${flowEl}同原局有拉扯，大事宜先核對細節唔好心急。`;
+  }
+  const score = Math.max(64, Math.min(92, baseScore + ((hash % 9) - 4)));
+
+  const colorByEl = {
+    '木': ['墨綠色', '青色', '橄欖綠'],
+    '火': ['酒紅色', '暖橙色', '啡紅'],
+    '土': ['卡其色', '米黃色', '淺啡'],
+    '金': ['銀色', '白色', '灰白'],
+    '水': ['深藍色', '黑色', '湖水藍'],
+  };
+  const dirByEl = { '木': '正東', '火': '正南', '土': '西南', '金': '正西', '水': '正北' };
+  const numByEl = { '木': '3、8', '火': '2、7', '土': '5、10', '金': '4、9', '水': '1、6' };
+  const suitablePool = ['整理重點清單', '專注深造或覆盤', '同重要人選簡短對齊', '規劃未來一週預算', '提早做輕量伸展', '核對合約或細則'];
+  const avoidPool = ['衝動消費', '熬夜睇手機', '一時意氣爭拗', '唔核實就落決定', '過量飲咖啡因', '拖延收尾步驟'];
+
+  const luckColors = colorByEl[flowEl] || colorByEl['水'];
+  const luckColor = luckColors[hash % luckColors.length];
+  const luckDir = dirByEl[flowEl] || '東南';
+  const luckNumber = numByEl[flowEl] || '1、6';
+  const suitable = `${suitablePool[hash % suitablePool.length]}、${suitablePool[(hash + 2) % suitablePool.length]}`;
+  const avoid = `${avoidPool[(hash + 1) % avoidPool.length]}、${avoidPool[(hash + 4) % avoidPool.length]}`;
+  const focusLine = question ? `針對你想問嘅「${question.slice(0, 30)}」，今日適合先蒐集真資料再做決定。` : '先做好最關鍵一兩件大事，效率會比樣樣同時開更快。';
+
+  const report =
+    `${targetDate} 係 ${todayChart?.dayPillar || ''}流日（${flowEl}氣主導），整體節奏${score >= 82 ? '偏順' : score >= 75 ? '平穩' : '宜穩守'}。${relationNote}\n` +
+    `【事業與財運】${focusLine} 涉及金錢支出或交易前先計風險，唔好憑直覺加碼。\n` +
+    `【人緣與感情】講話保持直接溫和，有誤會當日講清，避免擺喺心入面猜度。\n` +
+    `【健康與心境】記得補水同留返二十分鐘靜心放鬆，早啲瞓幫明日叉電。\n` +
+    `【Master Vance 提點】方位${luckDir}、配搭${luckColor}做小提示，純屬傳統文化與娛樂參考，並不構成保證。`;
+
+  return {
+    score,
+    luckColor,
+    luckDir,
+    luckNumber,
+    suitable,
+    avoid,
+    report,
+  };
+}
+
+async function computeVanceDailyFortune({ ai = null, birthDate, birthHour = null, gender = '男', targetDate = '', question = '' } = {}) {
+  const safeTarget = /^\d{4}-\d{2}-\d{2}$/.test(String(targetDate || '').trim())
+    ? String(targetDate).trim()
+    : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+
+  let hourNum = null;
+  if (birthHour !== undefined && birthHour !== null && birthHour !== '') {
+    const parsedH = Number(birthHour);
+    if (Number.isInteger(parsedH) && parsedH >= 0 && parsedH <= 23) hourNum = parsedH;
+  }
+
+  const chart = computeBaZiChart(birthDate, hourNum);
+  if (!chart) return { ok: false, error: '請輸入正確嘅西曆出生日期（YYYY-MM-DD）。' };
+  const todayChart = computeBaZiChart(safeTarget, 12);
+  const todayPillar = `${todayChart.yearPillar}年 ${todayChart.monthPillar}月 ${todayChart.dayPillar}日`;
+  const baseline = buildDeterministicDailyFortune(chart, todayChart, safeTarget, gender, question);
+
+  if (!ai) {
+    return { ok: true, mode: 'daily', targetDate: safeTarget, todayPillar, chart, daily: baseline, usedFallback: true };
+  }
+
+  const elStr = Object.entries(chart.elements).map(([k, v]) => `${k}${v}`).join('、');
+  try {
+    const dailySchema = {
+      type: 'object',
+      properties: {
+        score: { type: 'number' },
+        luckColor: { type: 'string' },
+        luckDir: { type: 'string' },
+        luckNumber: { type: 'string' },
+        suitable: { type: 'string' },
+        avoid: { type: 'string' },
+        report: { type: 'string' },
+      },
+      required: ['score', 'luckColor', 'luckDir', 'suitable', 'avoid', 'report'],
+    };
+    const interaction = await runGeminiInteraction(ai, {
+      model: 'gemini-helium',
+      system_instruction:
+        '你係 OneCorp 風水命理師 Master Vance，精通傳統子平八字同流日干支生剋。用自然優雅嘅香港廣東話（繁體中文）回覆 Alex，理性務實、唔迷信恐嚇、唔用 Emoji、唔寫「結論先行：」模板，輸出嚴格 JSON。',
+      input:
+        `命主資料：Alex（${gender}），西曆出生 ${chart.birthDate}，生肖屬${chart.zodiac}\n` +
+        `四柱八字：年柱【${chart.yearPillar}】、月柱【${chart.monthPillar}】、日柱【${chart.dayPillar}】、時柱【${chart.hourPillar}】\n` +
+        `日主：${chart.dayMaster}｜五行分佈：${elStr}\n` +
+        `測算日期：${safeTarget}（流日干支：${todayPillar}）\n` +
+        (question ? `Alex 特別想問：${question}\n` : '') +
+        '請根據原局八字與今日流日干支作用，計算今日運程：\n' +
+        '- score：綜合運勢分數（55–98 整數）\n' +
+        '- luckColor：今日幸運顏色（簡短 2–6 字）\n' +
+        '- luckDir：今日吉方（例：東南／正北）\n' +
+        '- luckNumber：今日幸運數字（例：3、8）\n' +
+        '- suitable：今日宜（精簡 2–3 項）\n' +
+        '- avoid：今日忌（精簡 2–3 項）\n' +
+        '- report：嚴格用換行分隔！第一行直接用自然一句話概括今日氣場（唔好寫「結論先行：」）。\n之後逐行用\n【事業與財運】1–2句精簡重點\n【人緣與感情】1–2句精簡重點\n【健康與心境】1–2句精簡重點\n【Master Vance 提點】1句具體貼士並標明純屬娛樂參考。',
+      response_format: { type: 'text', mime_type: 'application/json', schema: dailySchema },
+      generation_config: { thinking_level: 'minimal', max_output_tokens: 750 },
+      store: false,
+    }, 22000);
+    const parsed = parseGeminiJson(interaction?.output_text || '{}');
+    const cleanReport = stripEmojis(String(parsed.report || baseline.report).replace(/^結論先行[：:\s]*/gm, '').trim());
+    return {
+      ok: true,
+      mode: 'daily',
+      targetDate: safeTarget,
+      todayPillar,
+      chart,
+      daily: {
+        score: Math.max(1, Math.min(100, Math.round(Number(parsed.score) || baseline.score))),
+        luckColor: stripEmojis(String(parsed.luckColor || baseline.luckColor).slice(0, 20)),
+        luckDir: stripEmojis(String(parsed.luckDir || baseline.luckDir).slice(0, 20)),
+        luckNumber: stripEmojis(String(parsed.luckNumber || baseline.luckNumber).slice(0, 20)),
+        suitable: stripEmojis(String(parsed.suitable || baseline.suitable).slice(0, 80)),
+        avoid: stripEmojis(String(parsed.avoid || baseline.avoid).slice(0, 80)),
+        report: cleanReport || baseline.report,
+      },
+      usedFallback: false,
+    };
+  } catch (err) {
+    console.warn('Vance daily Gemini fallback:', err?.message || err);
+    return { ok: true, mode: 'daily', targetDate: safeTarget, todayPillar, chart, daily: baseline, usedFallback: true };
+  }
+}
+
 app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const mode = body.mode === 'daily' ? 'daily' : 'chart';
@@ -5490,84 +5810,41 @@ app.post('/api/vance/bazi', requireFirebaseAuth, async (req, res) => {
   }
 
   const ai = getGeminiClient();
+
+  if (mode === 'daily') {
+    const dailyRes = await computeVanceDailyFortune({
+      ai,
+      birthDate,
+      birthHour: hourNum,
+      gender,
+      targetDate,
+      question,
+    });
+    if (!dailyRes.ok) return res.status(400).json({ error: dailyRes.error || '計算失敗。' });
+    return res.json(dailyRes);
+  }
+
   if (!ai) {
     return res.status(503).json({ error: '後端未設定 GEMINI_API_KEY，暫時未能由 Master Vance 解盤。' });
   }
 
   const elStr = Object.entries(chart.elements).map(([k, v]) => `${k}${v}`).join('、');
-  const todayChart = computeBaZiChart(targetDate, 12);
-
   try {
-    if (mode === 'daily') {
-      const dailySchema = {
-        type: 'object',
-        properties: {
-          score: { type: 'number' },
-          luckColor: { type: 'string' },
-          luckDir: { type: 'string' },
-          luckNumber: { type: 'string' },
-          suitable: { type: 'string' },
-          avoid: { type: 'string' },
-          report: { type: 'string' },
-        },
-        required: ['score', 'luckColor', 'luckDir', 'suitable', 'avoid', 'report'],
-      };
-      const interaction = await runGeminiInteraction(ai, {
-        model: 'gemini-helium',
-        system_instruction:
-          '你係 OneCorp 風水命理師 Master Vance，精通傳統子平八字同流日干支生剋。用優雅自然嘅香港繁體中文回覆老闆 Alex，理性務實、唔迷信恐嚇，輸出嚴格 JSON。',
-        input:
-          `命主資料：Alex（${gender}），西曆出生 ${chart.birthDate}，生肖屬${chart.zodiac}\n` +
-          `四柱八字：年柱【${chart.yearPillar}】、月柱【${chart.monthPillar}】、日柱【${chart.dayPillar}】、時柱【${chart.hourPillar}】\n` +
-          `日主：${chart.dayMaster}｜五行分佈：${elStr}\n` +
-          `測算日期：${targetDate}（流日干支：${todayChart.yearPillar}年 ${todayChart.monthPillar}月 ${todayChart.dayPillar}日）\n` +
-          (question ? `老闆特別想問：${question}\n` : '') +
-          '請根據原局八字與今日流日干支作用，計算今日運程：\n' +
-          '- score：綜合運勢分數（55–98 整數）\n' +
-          '- luckColor：今日幸運顏色（簡短 2–6 字）\n' +
-          '- luckDir：今日吉方（例：東南／正北）\n' +
-          '- luckNumber：今日幸運數字（例：3、8）\n' +
-          '- suitable：今日宜（精簡 2–3 項）\n' +
-          '- avoid：今日忌（精簡 2–3 項）\n' +
-          '- report：嚴格用換行分隔！第一行必為「結論先行：一句話總結。」\\n之後逐行用\\n【事業與財運】1–2句精簡重點\\n【人緣與感情】1–2句精簡重點\\n【健康與心境】1–2句精簡重點\\n【Master Vance 溫馨提點】1句具體貼士（絕唔好寫成大段長文）。',
-        response_format: { type: 'text', mime_type: 'application/json', schema: dailySchema },
-        generation_config: { thinking_level: 'minimal', max_output_tokens: 750 },
-        store: false,
-      }, 25000);
-      const parsed = parseGeminiJson(interaction?.output_text || '{}');
-      return res.json({
-        ok: true,
-        mode: 'daily',
-        targetDate,
-        todayPillar: `${todayChart.yearPillar}年 ${todayChart.monthPillar}月 ${todayChart.dayPillar}日`,
-        chart,
-        daily: {
-          score: Math.max(1, Math.min(100, Math.round(Number(parsed.score) || 78))),
-          luckColor: String(parsed.luckColor || '翠綠色').slice(0, 20),
-          luckDir: String(parsed.luckDir || '東南方').slice(0, 20),
-          luckNumber: String(parsed.luckNumber || '3、8').slice(0, 20),
-          suitable: String(parsed.suitable || '專注規劃、洽談合作').slice(0, 80),
-          avoid: String(parsed.avoid || '衝動消費、熬夜').slice(0, 80),
-          report: String(parsed.report || '').trim(),
-        },
-      });
-    }
-
     const interaction = await runGeminiInteraction(ai, {
       model: 'gemini-helium',
       system_instruction:
-        '你係 OneCorp 風水命理師 Master Vance，精通子平八字與傳統命理。用簡潔優雅嘅香港繁體中文為老闆 Alex 解盤（務實正面、每段只寫 2 句精簡重點，唔好寫長篇大論）。\n' +
-        '格式：第一行必為「結論先行：一句話概括核心格局與最大優勢。」\n' +
-        '之後每段單獨換行：\n【命局與日主性格】\n【五行喜忌與開運方向】\n【事業與財運格局】\n【感情人緣與健康養生】\n【2026 丙午流年重點與行動建議】',
+        '你係 OneCorp 風水命理師 Master Vance，精通子平八字與傳統命理。用簡潔優雅嘅香港廣東話（繁體中文）為 Alex 解盤（務實正面、每段只寫 2 句精簡重點、唔用 Emoji、唔寫「結論先行：」模板）。\n' +
+        '第一行直接用一句自然說話概括核心格局與最大優勢。\n' +
+        '之後每段單獨換行：\n【命局與日主性格】\n【五行喜忌與開運方向】\n【事業與財運格局】\n【感情人緣與健康養生】\n【2026 丙午流年重點與行動建議】\n（註明純屬傳統文化與娛樂參考）',
       input:
         `命主資料：Alex（${gender}），西曆出生 ${chart.birthDate}，生肖屬${chart.zodiac}\n` +
         `四柱八字：年柱【${chart.yearPillar}】、月柱【${chart.monthPillar}】、日柱【${chart.dayPillar}】、時柱【${chart.hourPillar}】\n` +
         `日主：${chart.dayMaster}｜五行分佈：${elStr}\n` +
-        (question ? `老闆特別想了解：${question}` : '請幫老闆詳批一生八字格局與今年流年運勢。'),
+        (question ? `Alex 特別想了解：${question}` : '請幫 Alex 詳批一生八字格局與今年流年運勢。'),
       generation_config: { thinking_level: 'minimal', max_output_tokens: 900 },
       store: false,
     }, 25000);
-    const report = (interaction?.output_text || '').trim();
+    const report = stripEmojis((interaction?.output_text || '').replace(/^結論先行[：:\s]*/gm, '').trim());
     if (!report) return res.status(502).json({ error: 'Master Vance 暫時未能完成解盤，請稍後再試。' });
     return res.json({ ok: true, mode: 'chart', chart, report });
   } catch (err) {
@@ -5819,6 +6096,8 @@ app.use(
 
 app.listen(PORT, HOST, () => {
   console.log(`OneCorp server running at http://${HOST}:${PORT}`);
+  // Immediately restore schedules, push subscriptions, Evelyn state, pending drafts & autonomous queue from free Firebase Spark Firestore
+  ensureCloudRuntimeHydrated().catch((e) => console.warn('Startup cloud hydrate warning:', e?.message || e));
   // Built-in 60-second background scheduler: checks live bus ETA alerts, calendar reminders, morning briefing & scheduled pushes automatically while server is running
   setTimeout(() => {
     runCronChecks({ source: 'internal' }).catch((e) => console.warn('Initial cron tick error:', e?.message || e));
